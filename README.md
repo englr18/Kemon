@@ -4,7 +4,7 @@ This repository currently contains two buildable skeletons for Kemon 1.0. Neithe
 features yet: there is no discovery, pairing, input injection, settings, account, cloud or
 telemetry. The phone screen is intentionally empty and the desktop tray menu is a placeholder.
 
-- `app/` — Android phone client: Kotlin + Jetpack Compose, package/application id `id.kemon`,
+- `app/` — Android Phone app: Kotlin + Jetpack Compose, package/application id `id.kemon`,
   minSdk 26 (Android 8.0).
 - `agent/` — desktop agent: one Rust binary for Windows and Linux, with a tray icon whose menu
   has only **Start**, **Stop** and **Quit**.
