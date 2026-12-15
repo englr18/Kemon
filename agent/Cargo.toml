@@ -1,0 +1,12 @@
+[package]
+name = "kemon-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Kemon desktop agent skeleton (tray placeholder only)"
+
+[dependencies]
+# The ksni backend implements StatusNotifierItem over D-Bus, so the agent
+# builds without GTK development packages and works on both X11 and Wayland.
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
+# Drives the platform message loop that the tray icon needs on Windows.
+winit = "0.30"
