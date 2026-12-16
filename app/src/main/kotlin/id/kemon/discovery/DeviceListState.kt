@@ -10,8 +10,12 @@ data class DeviceListEntry(
 
 /**
  * Immutable device-list model. Read the ordered rows through [devices].
- * `isPaired` and `lastUsedAtMs` are carried here so pairing and reconnect work
- * can populate them without changing the list's ordering rules.
+ *
+ * FR-01 only populates discovery results, so `isPaired` stays false and
+ * `lastUsedAtMs` stays null for every row: until FR-03/FR-04 supply that data,
+ * discovered PCs are effectively ordered by online status and name. The
+ * "last-used first" and paired-first tie-breaks are ready for those tickets
+ * but are not yet asserted by FR-01 behaviour.
  */
 data class DeviceListState(
     val entries: Map<String, DeviceListEntry> = emptyMap(),

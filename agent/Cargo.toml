@@ -2,7 +2,7 @@
 name = "kemon-agent"
 version = "0.1.0"
 edition = "2021"
-description = "Kemon desktop agent skeleton (tray placeholder only)"
+description = "Kemon desktop agent: mDNS/DNS-SD discovery and tray lifecycle"
 
 [dependencies]
 # Pure-Rust mDNS/DNS-SD responder (FR-01); no Avahi/Bonjour service required.

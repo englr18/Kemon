@@ -52,7 +52,7 @@ impl Agent {
 }
 
 /// A solid-colour square standing in for the real tray icon. Building it from
-/// raw RGBA keeps the skeleton free of image/asset dependencies.
+/// raw RGBA keeps the binary free of image/asset dependencies.
 fn placeholder_icon() -> Icon {
     const SIZE: u32 = 32;
     let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
@@ -89,7 +89,7 @@ impl ApplicationHandler for Agent {
         _window_id: winit::window::WindowId,
         _event: winit::event::WindowEvent,
     ) {
-        // The skeleton has no windows.
+        // The agent has no windows.
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

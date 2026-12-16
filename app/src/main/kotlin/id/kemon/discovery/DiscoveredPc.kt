@@ -10,5 +10,4 @@ data class DiscoveredPc(
     val host: String,
     val port: Int,
     val protocolVersion: Int,
-    val lastSeenAtMs: Long = 0L,
 )

@@ -86,8 +86,12 @@ FR-01 is covered by pure unit tests at two seams: the Rust advertisement payload
 (`cargo test` in `agent/`) and the Phone's TXT parser / device-list state
 (`./gradlew :app:testDebugUnitTest`). The `NsdManager` and `mdns-sd` adapters are verified by
 build plus a real-network check: an agent must appear in the Phone's device list within five
-seconds on the same subnet. Routers with AP isolation or blocked multicast require the FR-02
-manual IP connection; there is no internet relay.
+seconds on the same subnet. `cargo test -- --ignored` in `agent/` runs a timed mDNS browse
+against the real advertiser (needs a multicast-capable interface). Routers with AP isolation or
+blocked multicast require the FR-02 manual IP connection; there is no internet relay.
+
+The list model already carries paired/last-used fields, but FR-01 has no source for them: until
+FR-03/FR-04 populate them, discovered PCs are ordered by online status and name.
 
 The advertised port currently has no listening control server — pairing and input channels are
 FR-03 onwards.

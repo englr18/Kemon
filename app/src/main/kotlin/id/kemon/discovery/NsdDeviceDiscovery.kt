@@ -92,7 +92,7 @@ class NsdDeviceDiscovery(context: Context) {
                 @Suppress("DEPRECATION") // attributes still works on API 36; txtRecords is 34+.
                 val pc = DiscoveredPcParser.parse(service.serviceName, host, service.attributes)
                 if (pc != null) {
-                    onFound?.invoke(pc.copy(lastSeenAtMs = System.currentTimeMillis()))
+                    onFound?.invoke(pc)
                 } else {
                     onError?.invoke("Ignored ${service.serviceName}: incompatible advertisement")
                 }

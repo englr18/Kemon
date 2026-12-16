@@ -14,7 +14,4 @@ object DiscoveryProtocol {
 
     /** A Phone ignores advertisements whose TXT version it does not understand. */
     const val SUPPORTED_VERSION = 1
-
-    /** Used by the agent when `KEMON_PORT` is not set. */
-    const val DEFAULT_PORT = 47840
 }
