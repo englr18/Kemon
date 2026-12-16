@@ -1,8 +1,9 @@
 //! Kemon issue #16 spike.
 //!
-//! Linux is the only supported target: the code talks to the XDG RemoteDesktop
+//! Linux is the only supported platform: the code talks to the XDG RemoteDesktop
 //! portal and drives the returned EIS fd with the pure-Rust `reis` client.
-//! The pure decision logic lives in host-testable modules below.
+//! The pure decision logic lives in modules that can be tested on the PC used
+//! to author the spike.
 
 mod consent;
 mod inject;

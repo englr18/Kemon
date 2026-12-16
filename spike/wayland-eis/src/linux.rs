@@ -5,7 +5,7 @@ use std::{
     env,
     fmt::Display,
     os::{fd::AsRawFd, unix::net::UnixStream},
-    process::ExitCode,
+    process::{Command, ExitCode},
     time::Duration,
 };
 
@@ -30,6 +30,8 @@ use crate::{
     consent::{self, FailureKind},
     inject::{self, Step},
 };
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 struct Args {
@@ -94,6 +96,20 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
+/// One failure with its operator-facing class and the raw cause.
+#[derive(Debug)]
+struct SpikeError {
+    kind: FailureKind,
+    detail: String,
+}
+
+fn spike_error(kind: FailureKind, detail: impl Display) -> SpikeError {
+    SpikeError {
+        kind,
+        detail: detail.to_string(),
+    }
+}
+
 fn ashpd_kind(error: &AshpdError) -> FailureKind {
     match error {
         AshpdError::Response(ResponseError::Cancelled) => FailureKind::Denied,
@@ -103,11 +119,44 @@ fn ashpd_kind(error: &AshpdError) -> FailureKind {
     }
 }
 
-fn fail(kind: FailureKind, detail: impl Display) -> ExitCode {
-    eprintln!("{}", consent::outcome(kind).message);
-    eprintln!("Detail: {detail}");
-    eprintln!("RESULT: FAIL ({kind:?})");
+fn ashpd_error(context: &str, error: &AshpdError) -> SpikeError {
+    spike_error(ashpd_kind(error), format!("{context}: {error}"))
+}
+
+fn fail(error: SpikeError) -> ExitCode {
+    eprintln!("{}", consent::outcome(error.kind).message);
+    eprintln!("Detail: {}", error.detail);
+    eprintln!("RESULT: FAIL ({:?})", error.kind);
     ExitCode::FAILURE
+}
+
+fn compositor_version() -> String {
+    let desktop = env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let commands: &[&str] = if desktop.contains("gnome") {
+        &["gnome-shell"]
+    } else if desktop.contains("kde") {
+        &["plasmashell", "kwin_wayland"]
+    } else {
+        &[]
+    };
+    let mut versions = Vec::new();
+    for command in commands {
+        if let Ok(output) = Command::new(command).arg("--version").output() {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                if let Some(line) = stdout.lines().next() {
+                    versions.push(format!("{command} {line}"));
+                }
+            }
+        }
+    }
+    if versions.is_empty() {
+        "<unknown>".to_string()
+    } else {
+        versions.join("; ")
+    }
 }
 
 fn report_environment(portal_version: u32) {
@@ -123,6 +172,7 @@ fn report_environment(portal_version: u32) {
             env::var(key).unwrap_or_else(|_| "<unset>".into())
         );
     }
+    println!("Compositor version: {}", compositor_version());
     println!("RemoteDesktop portal interface version={portal_version}");
 }
 
@@ -135,7 +185,6 @@ struct SeatData {
 #[derive(Default)]
 struct DeviceData {
     name: Option<String>,
-    device_type: Option<ei::device::DeviceType>,
     interfaces: HashMap<String, reis::Object>,
 }
 
@@ -155,7 +204,9 @@ struct State {
     devices: HashMap<ei::Device, DeviceData>,
     /// Devices that finished setup and advertise pointer + button.
     ready: Vec<ei::Device>,
+    /// Last serial reported by EIS; passed to every emulated frame.
     last_serial: u32,
+    /// Increasing transaction id for `start_emulating`.
     sequence: u32,
     injected: bool,
     motion_frames: usize,
@@ -175,7 +226,7 @@ impl State {
         }
     }
 
-    fn handle_event(&mut self, event: ei::Event, context: &ei::Context) -> Result<(), String> {
+    fn handle_event(&mut self, event: ei::Event) -> Result<(), SpikeError> {
         match event {
             ei::Event::Connection(_connection, request) => match request {
                 ei::connection::Event::Seat { seat } => {
@@ -188,9 +239,7 @@ impl State {
                 _ => {}
             },
             ei::Event::Seat(seat, request) => {
-                let Some(data) = self.seats.get_mut(&seat) else {
-                    return Ok(());
-                };
+                let data = self.seats.entry(seat.clone()).or_default();
                 match request {
                     ei::seat::Event::Name { name } => {
                         data.name = Some(name.clone());
@@ -214,16 +263,14 @@ impl State {
                 }
             }
             ei::Event::Device(device, request) => {
-                let Some(data) = self.devices.get_mut(&device) else {
-                    return Ok(());
-                };
+                let data = self.devices.entry(device.clone()).or_default();
                 match request {
                     ei::device::Event::Name { name } => {
                         data.name = Some(name.clone());
                         println!("EIS device name: {name}");
                     }
                     ei::device::Event::DeviceType { device_type } => {
-                        data.device_type = Some(device_type);
+                        println!("EIS device type: {device_type:?}");
                     }
                     ei::device::Event::Interface { object } => {
                         println!("EIS device interface: {}", object.interface());
@@ -241,7 +288,7 @@ impl State {
                             );
                             if device.version() < 3 {
                                 // Older ei_device has no `resumed` handshake step.
-                                self.inject(device, context)?;
+                                self.inject(device)?;
                             } else {
                                 self.ready.push(device);
                             }
@@ -250,7 +297,7 @@ impl State {
                     ei::device::Event::Resumed { serial } => {
                         self.last_serial = serial;
                         if self.ready.contains(&device) {
-                            self.inject(device, context)?;
+                            self.inject(device)?;
                         }
                     }
                     ei::device::Event::Paused { serial } => {
@@ -265,7 +312,7 @@ impl State {
         Ok(())
     }
 
-    fn inject(&mut self, device: ei::Device, context: &ei::Context) -> Result<(), String> {
+    fn inject(&mut self, device: ei::Device) -> Result<(), SpikeError> {
         if self.injected {
             return Ok(());
         }
@@ -273,16 +320,17 @@ impl State {
             .devices
             .get(&device)
             .and_then(DeviceData::interface)
-            .ok_or("pointer interface disappeared before injection")?;
+            .ok_or_else(|| spike_error(FailureKind::Other, "pointer interface disappeared"))?;
         let button: ei::Button = self
             .devices
             .get(&device)
             .and_then(DeviceData::interface)
-            .ok_or("button interface disappeared before injection")?;
+            .ok_or_else(|| spike_error(FailureKind::Other, "button interface disappeared"))?;
 
-        let timestamp = monotonic_micros()?;
+        let base_timestamp = monotonic_micros()?;
         let serial = self.last_serial;
         let mut sequence = self.sequence;
+        let mut frame = 0u64;
 
         for step in inject::plan(self.motion_frames, 12.0) {
             match step {
@@ -299,14 +347,14 @@ impl State {
                         ButtonState::Released
                     },
                 ),
-                Step::Frame => device.frame(serial, timestamp),
+                Step::Frame => {
+                    device.frame(serial, base_timestamp + frame * 1_000);
+                    frame += 1;
+                }
                 Step::StopEmulating => device.stop_emulating(serial),
             }
         }
         self.sequence = sequence;
-        context
-            .flush()
-            .map_err(|e| format!("EIS flush failed: {e}"))?;
         self.injected = true;
         println!(
             "INJECTED: {} relative-motion frames + left press/release over ConnectToEIS/EIS",
@@ -316,47 +364,98 @@ impl State {
     }
 }
 
-fn monotonic_micros() -> Result<u64, String> {
+fn monotonic_micros() -> Result<u64, SpikeError> {
     let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     ts.tv_sec
         .try_into()
         .ok()
         .and_then(|secs: u64| secs.checked_mul(1_000_000))
         .and_then(|micros| micros.checked_add((ts.tv_nsec / 1_000) as u64))
-        .ok_or_else(|| "monotonic timestamp overflow".to_string())
+        .ok_or_else(|| spike_error(FailureKind::Other, "monotonic timestamp overflow"))
 }
 
-async fn run(args: Args) -> Result<(), (FailureKind, String)> {
+/// Consume EIS events until `deadline`, so a revocation during the hold window
+/// is still observed instead of being hidden by a blind sleep.
+async fn pump_events<S>(
+    events: &mut EiEventStream,
+    state: &mut State,
+    closed: &mut S,
+    context: &ei::Context,
+    deadline: tokio::time::Instant,
+    stop_when_injected: bool,
+) -> Result<(), SpikeError>
+where
+    S: futures_util::Stream<Item = HashMap<String, zbus::zvariant::OwnedValue>> + Unpin,
+{
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(remaining) => return Ok(()),
+            _ = closed.next() => {
+                return Err(spike_error(
+                    FailureKind::Revoked,
+                    "portal Session.Closed received (consent revoked or session ended)",
+                ));
+            }
+            message = events.next() => match message {
+                Some(Ok(PendingRequestResult::Request(event))) => {
+                    state.handle_event(event)?;
+                }
+                Some(Ok(PendingRequestResult::ParseError(message))) => {
+                    return Err(spike_error(FailureKind::Other, format!("EI parse error: {message}")));
+                }
+                Some(Ok(PendingRequestResult::InvalidObject(id))) => {
+                    eprintln!("Ignoring event for invalid EI object {id}");
+                }
+                Some(Err(error)) => {
+                    return Err(spike_error(consent::classify(&error.to_string()), format!("EIS I/O: {error}")));
+                }
+                None => {
+                    return Err(spike_error(
+                        FailureKind::Revoked,
+                        "EIS connection closed (session ended, compositor restarted, or consent revoked)",
+                    ));
+                }
+            },
+        }
+        context
+            .flush()
+            .map_err(|error| spike_error(FailureKind::Other, format!("EIS flush: {error}")))?;
+        if stop_when_injected && state.injected {
+            return Ok(());
+        }
+    }
+}
+
+async fn run(args: Args) -> Result<(), SpikeError> {
     let portal = RemoteDesktop::new()
         .await
-        .map_err(|e| (ashpd_kind(&e), format!("RemoteDesktop::new: {e}")))?;
+        .map_err(|error| ashpd_error("RemoteDesktop::new", &error))?;
     report_environment(portal.version());
-    let available = portal
-        .available_device_types()
-        .await
-        .map_err(|e| (ashpd_kind(&e), format!("AvailableDeviceTypes: {e}")))?;
-    println!("AvailableDeviceTypes={available:?}");
+
+    // Both ConnectToEIS and persist_mode/restore_token were added in v2.
     if portal.version() < 2 {
-        return Err((
+        return Err(spike_error(
             FailureKind::PortalTooOld,
             format!(
-                "RemoteDesktop v{} lacks ConnectToEIS (needs v2)",
+                "RemoteDesktop v{} lacks ConnectToEIS and persistence (both need v2)",
                 portal.version()
             ),
         ));
     }
-    if args.persist && portal.version() < 3 {
-        println!(
-            "NOTE: RemoteDesktop v{} predates persist_mode/restore_token (v3); \
-             persistence options may be ignored by this backend.",
-            portal.version()
-        );
-    }
+    let available = portal
+        .available_device_types()
+        .await
+        .map_err(|error| ashpd_error("AvailableDeviceTypes", &error))?;
+    println!("AvailableDeviceTypes={available:?}");
 
     let session = portal
         .create_session(CreateSessionOptions::default())
         .await
-        .map_err(|e| (ashpd_kind(&e), format!("CreateSession: {e}")))?;
+        .map_err(|error| ashpd_error("CreateSession", &error))?;
 
     let mut select =
         SelectDevicesOptions::default().set_devices(BitFlags::from(DeviceType::Pointer));
@@ -365,50 +464,52 @@ async fn run(args: Args) -> Result<(), (FailureKind, String)> {
     }
     if let Some(token) = args.restore_token.as_deref() {
         select = select.set_restore_token(token);
-        println!("Reusing restore token: {token}");
+        println!("Reusing the restore token supplied on the command line");
     }
     let select_request = portal
         .select_devices(&session, select)
         .await
-        .map_err(|e| (ashpd_kind(&e), format!("SelectDevices: {e}")))?;
+        .map_err(|error| ashpd_error("SelectDevices", &error))?;
     select_request
         .response()
-        .map_err(|e| (ashpd_kind(&e), format!("SelectDevices response: {e}")))?;
+        .map_err(|error| ashpd_error("SelectDevices response", &error))?;
 
     let start_request = portal
         .start(&session, None, StartOptions::default())
         .await
-        .map_err(|e| (ashpd_kind(&e), format!("Start: {e}")))?;
-    let selected = start_request.response().map_err(|e| {
-        (
-            ashpd_kind(&e),
-            format!("Start response (consent dialog): {e}"),
-        )
-    })?;
+        .map_err(|error| ashpd_error("Start", &error))?;
+    let selected = start_request
+        .response()
+        .map_err(|error| ashpd_error("Start response (consent dialog)", &error))?;
     println!("Selected devices: {:?}", selected.devices());
     match selected.restore_token() {
         Some(token) => println!("RESTORE_TOKEN={token}"),
         None => println!("RESTORE_TOKEN=<none> (pass --persist to request one)"),
     }
 
+    let mut closed = session
+        .receive_closed()
+        .await
+        .map_err(|error| ashpd_error("Session.ReceiveClosed", &error))?;
+
     let fd = portal
         .connect_to_eis(&session, ConnectToEISOptions::default())
         .await
-        .map_err(|e| (ashpd_kind(&e), format!("ConnectToEIS: {e}")))?;
+        .map_err(|error| ashpd_error("ConnectToEIS", &error))?;
     println!("ConnectToEIS returned fd {}", fd.as_raw_fd());
     let stream = UnixStream::from(fd);
     let context = ei::Context::new(stream)
-        .map_err(|e| (FailureKind::Other, format!("ei::Context::new: {e}")))?;
+        .map_err(|error| spike_error(FailureKind::Other, format!("ei::Context::new: {error}")))?;
 
     let mut events = EiEventStream::new(context.clone())
-        .map_err(|e| (FailureKind::Other, format!("EiEventStream::new: {e}")))?;
+        .map_err(|error| spike_error(FailureKind::Other, format!("EiEventStream::new: {error}")))?;
     let handshake = ei_handshake(
         &mut events,
         "kemon-wayland-spike",
         ei::handshake::ContextType::Sender,
     )
     .await
-    .map_err(|e| (FailureKind::Other, format!("EI handshake: {e}")))?;
+    .map_err(|error| spike_error(FailureKind::Other, format!("EI handshake: {error}")))?;
     let mut interfaces: Vec<_> = handshake.negotiated_interfaces.iter().collect();
     interfaces.sort_by_key(|(name, _)| *name);
     for (name, version) in interfaces {
@@ -420,33 +521,25 @@ async fn run(args: Args) -> Result<(), (FailureKind, String)> {
         handshake.serial,
         args.motion_frames,
     );
-    let _ = context.flush();
+    context
+        .flush()
+        .map_err(|error| spike_error(FailureKind::Other, format!("EIS flush: {error}")))?;
 
-    while !state.injected {
-        match events.next().await {
-            Some(Ok(PendingRequestResult::Request(event))) => {
-                state
-                    .handle_event(event, &context)
-                    .map_err(|detail| (FailureKind::Other, detail))?;
-            }
-            Some(Ok(PendingRequestResult::ParseError(message))) => {
-                return Err((FailureKind::Other, format!("EI parse error: {message}")));
-            }
-            Some(Ok(PendingRequestResult::InvalidObject(id))) => {
-                eprintln!("Ignoring event for invalid EI object {id}");
-            }
-            Some(Err(e)) => {
-                return Err((consent::classify(&e.to_string()), format!("EIS I/O: {e}")));
-            }
-            None => {
-                return Err((
-                    FailureKind::Revoked,
-                    "EIS connection closed before injection (session ended or consent revoked)"
-                        .to_string(),
-                ));
-            }
-        }
-        let _ = context.flush();
+    let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
+    pump_events(
+        &mut events,
+        &mut state,
+        &mut closed,
+        &context,
+        deadline,
+        true,
+    )
+    .await?;
+    if !state.injected {
+        return Err(spike_error(
+            FailureKind::Other,
+            "timed out waiting for a resumed EIS pointer device",
+        ));
     }
 
     if args.hold_secs > 0 {
@@ -454,7 +547,16 @@ async fn run(args: Args) -> Result<(), (FailureKind, String)> {
             "Holding open for {}s so the result is observable...",
             args.hold_secs
         );
-        std::thread::sleep(Duration::from_secs(args.hold_secs));
+        let hold_deadline = tokio::time::Instant::now() + Duration::from_secs(args.hold_secs);
+        pump_events(
+            &mut events,
+            &mut state,
+            &mut closed,
+            &context,
+            hold_deadline,
+            false,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -476,6 +578,6 @@ pub async fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Err((kind, detail)) => fail(kind, detail),
+        Err(error) => fail(error),
     }
 }

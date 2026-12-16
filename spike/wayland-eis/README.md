@@ -46,8 +46,9 @@ the process must print the visible `ERROR: ... consent was denied` line and
 back to `uinput`.
 
 To test revocation, start a persisted session, then revoke the portal
-permission from the shell/Settings while the process is held open. The EIS
-stream ends and the process prints `RESULT: FAIL (Revoked)`.
+permission from the shell/Settings while the process is held open. The spike
+keeps reading EIS events and the `Session.Closed` signal during the hold window;
+either one prints `RESULT: FAIL (Revoked)` instead of `RESULT: OK`.
 
 ## Run in a KDE Plasma Wayland session
 
@@ -58,8 +59,10 @@ same commands. Record the compositor/portal versions printed at startup.
 
 - `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, `DESKTOP_SESSION`,
   `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` — identifies the session under test.
-- `RemoteDesktop portal interface version=N` — from the D-Bus proxy; `ConnectToEIS`
-  needs N≥2, `persist_mode`/`restore_token` need N≥3.
+- `Compositor version:` — from `gnome-shell --version` or
+  `plasmashell --version` / `kwin_wayland --version`.
+- `RemoteDesktop portal interface version=N` — from the D-Bus proxy;
+  `ConnectToEIS`, `persist_mode` and `restore_token` all need N≥2.
 - `AvailableDeviceTypes`, EIS seats/capabilities/devices and negotiated
   interface versions.
 - `RESTORE_TOKEN=` — copy this for the reconnect run.
@@ -70,17 +73,18 @@ same commands. Record the compositor/portal versions printed at startup.
 - Only `ei_pointer.motion_relative` and `ei_button` are exercised. Keys
   (`ei_keyboard`), smooth/discrete scroll (`ei_scroll`) and absolute motion
   (`ei_pointer_absolute`) are not wired up.
-- `persist_mode` and `restore_token` are RemoteDesktop **v3** options; a v2-only
-  backend will ignore them even though `ConnectToEIS` works. The spike warns
-  when it sees v2.
-- Revocation is inferred from EIS EOF; the portal also emits a `Session.Closed`
-  D-Bus signal, which FR-12 should watch explicitly.
-- The EIS timestamp uses `CLOCK_MONOTONIC` microseconds (via `rustix`).
+- `persist_mode`, `restore_token` and `ConnectToEIS` were all added in
+  RemoteDesktop **v2**, so the v2 gate covers the full persistence round-trip.
+- Revocation is reported from either EIS EOF or the portal's `Session.Closed`
+  signal; EOF can also mean a compositor restart or an unrelated session end,
+  so the raw cause is printed alongside the classification.
+- Each EI frame gets its own `CLOCK_MONOTONIC` timestamp (via `rustix`), spaced
+  1 ms apart, so motion and the click are not seen as simultaneous.
 - The spike binds every capability the seat advertises, but only injects on a
   device that offers both `ei_pointer` and `ei_button`.
 
-## Testing on the authoring host
+## Testing on the Windows PC
 
-`cargo test` runs the host-safe unit tests (consent classification and the
-injection plan). `cargo check --target x86_64-unknown-linux-gnu` type-checks the
-real Linux code; linking and running happen on the VM.
+`cargo test` runs unit tests that work on any PC (consent classification and
+the injection plan). `cargo check --target x86_64-unknown-linux-gnu` type-checks
+the Linux code; linking and running happen on the VM.

@@ -5,8 +5,8 @@
 //! translated into a `uinput` fallback (SPEC.md section 7, ADR-0003).
 //!
 //! This module is deliberately free of Linux-only dependencies so the decision
-//! can be unit-tested on the authoring host. `linux.rs` maps concrete ashpd
-//! errors into a message before calling [`classify`].
+//! can be unit-tested on the Windows PC used to author the spike. `linux.rs`
+//! maps concrete ashpd errors into a message before calling [`classify`].
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
@@ -24,8 +24,10 @@ pub enum FailureKind {
 pub struct FailureOutcome {
     pub kind: FailureKind,
     pub message: &'static str,
-    /// Always false for consent failures: falling back to `uinput` would bypass
-    /// the user's explicit consent decision.
+    /// `true` only for a portal-version failure: ADR-0003 keeps `uinput` as an
+    /// explicit, documented opt-in fallback for PCs without portal v2. It is
+    /// `false` for denial or revocation, where any fallback would bypass the
+    /// user's consent decision.
     pub fallback_allowed: bool,
 }
 
@@ -36,7 +38,7 @@ pub fn classify(message: &str) -> FailureKind {
         FailureKind::Denied
     } else if lower.contains("revok") || lower.contains("not allowed") {
         FailureKind::Revoked
-    } else if lower.contains("requires version") || lower.contains("version") {
+    } else if lower.contains("requires version") {
         FailureKind::PortalTooOld
     } else {
         FailureKind::Other
@@ -45,16 +47,28 @@ pub fn classify(message: &str) -> FailureKind {
 
 /// Turn a failure class into the operator-facing outcome.
 pub fn outcome(kind: FailureKind) -> FailureOutcome {
-    let message = match kind {
-        FailureKind::Denied => "ERROR: RemoteDesktop consent was denied or cancelled; no input was injected. Will NOT fall back to uinput.",
-        FailureKind::Revoked => "ERROR: RemoteDesktop consent was revoked (session closed or EIS disconnected); input injection stopped. Will NOT fall back to uinput.",
-        FailureKind::PortalTooOld => "ERROR: RemoteDesktop portal does not support the required version (ConnectToEIS needs v2; persist_mode/restore_token need v3).",
-        FailureKind::Other => "ERROR: Wayland EIS spike failed; see the error above. Will NOT fall back to uinput.",
+    let (message, fallback_allowed) = match kind {
+        FailureKind::Denied => (
+            "ERROR: RemoteDesktop consent was denied or cancelled; no input was injected. Will NOT fall back to uinput.",
+            false,
+        ),
+        FailureKind::Revoked => (
+            "ERROR: RemoteDesktop consent was revoked (session closed or EIS disconnected); input injection stopped. Will NOT fall back to uinput.",
+            false,
+        ),
+        FailureKind::PortalTooOld => (
+            "ERROR: RemoteDesktop portal does not support the required version. ConnectToEIS and persist_mode/restore_token both require v2. uinput is an opt-in fallback only, never automatic (ADR-0003).",
+            true,
+        ),
+        FailureKind::Other => (
+            "ERROR: Wayland EIS spike failed; see the detail below. Will NOT fall back to uinput.",
+            false,
+        ),
     };
     FailureOutcome {
         kind,
         message,
-        fallback_allowed: false,
+        fallback_allowed,
     }
 }
 
@@ -93,8 +107,13 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_errors_are_not_misreported_as_denial() {
+    fn unrelated_errors_are_not_misreported_as_denial_or_version() {
         assert_eq!(classify("IO: connection reset by peer"), FailureKind::Other);
+        // A bare "version" substring must not be read as a portal-version error.
+        assert_eq!(
+            classify("Conversion of EI message failed"),
+            FailureKind::Other
+        );
     }
 
     #[test]
@@ -121,5 +140,11 @@ mod tests {
             result.message.contains("revoked"),
             "operator must see that consent was revoked"
         );
+    }
+
+    #[test]
+    fn only_portal_version_failure_admits_an_opt_in_fallback() {
+        assert!(outcome(FailureKind::PortalTooOld).fallback_allowed);
+        assert!(!outcome(FailureKind::Other).fallback_allowed);
     }
 }

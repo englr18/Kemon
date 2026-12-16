@@ -391,6 +391,7 @@ dependencies = [
  "reis",
  "rustix",
  "tokio",
+ "zbus",
 ]
 
 [[package]]
