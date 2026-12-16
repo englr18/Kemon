@@ -5,6 +5,8 @@ edition = "2021"
 description = "Kemon desktop agent skeleton (tray placeholder only)"
 
 [dependencies]
+# Pure-Rust mDNS/DNS-SD responder (FR-01); no Avahi/Bonjour service required.
+mdns-sd = "0.23"
 # The ksni backend implements StatusNotifierItem over D-Bus, so the agent
 # builds without GTK development packages and works on both X11 and Wayland.
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }

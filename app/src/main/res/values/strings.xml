@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Kemon</string>
+    <string name="devices_title">Devices</string>
+    <string name="no_pcs_found">No PCs found yet</string>
+    <string name="no_pcs_hint">Make sure the agent is running on the same Wi-Fi network.</string>
+    <string name="discovery_error">Discovery error: %1$s</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline">Offline</string>
 </resources>

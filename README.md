@@ -1,15 +1,15 @@
 # Kemon developer setup
 
-This repository currently contains two buildable skeletons for Kemon 1.0. Neither has product
-features yet: there is no discovery, pairing, input injection, settings, account, cloud or
-telemetry. The phone screen is intentionally empty and the desktop tray menu is a placeholder.
+This repository contains the Kemon 1.0 Phone app and desktop agent. FR-01 (mDNS device
+discovery) is implemented; pairing, input injection, settings, account, cloud and telemetry are
+not. The tray menu is still a placeholder.
 
 - `app/` — Android Phone app: Kotlin + Jetpack Compose, package/application id `id.kemon`,
-  minSdk 26 (Android 8.0).
-- `agent/` — desktop agent: one Rust binary for Windows and Linux, with a tray icon whose menu
-  has only **Start**, **Stop** and **Quit**.
+  minSdk 26 (Android 8.0). The device list discovers running agents via DNS-SD.
+- `agent/` — desktop agent: one Rust binary for Windows and Linux. It advertises itself over
+  mDNS while running and has a tray icon with **Start**, **Stop** and **Quit**.
 
-The product spec is [SPEC.md](./SPEC.md). The scaffold ticket is issue #15.
+The product spec is [SPEC.md](./SPEC.md). Discovery is issue #2; the scaffold is issue #15.
 
 ## Prerequisites
 
@@ -35,7 +35,9 @@ From the repository root:
 ```
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Launch **Kemon** from the
-device's app drawer; it opens to an empty Compose screen. To check a connected device:
+device's app drawer; the Devices screen lists PCs running the agent on the same network (usually
+within five seconds) with their online/offline status. Unit tests run with
+`./gradlew :app:testDebugUnitTest`. To check a connected device:
 
 ```sh
 adb devices
@@ -55,13 +57,21 @@ cargo build --release             # or `cargo run` for a debug build
 The single binary is `agent/target/release/kemon-agent.exe` on Windows and
 `agent/target/release/kemon-agent` on Linux. `Cargo.lock` is checked in for reproducibility.
 
+On startup the agent registers an mDNS/DNS-SD service `_kemon._tcp.local.` and withdraws it on
+exit. The TXT record carries only the PC name, the control port and the protocol version — no
+identity or pairing data, and discovery grants the Phone no input rights.
+
+The PC name comes from `COMPUTERNAME` (Windows) or `HOSTNAME` (Linux). The advertised port is
+`47840` by default and can be changed with `KEMON_PORT=<1-65535>`; the Phone reads it from the
+advertisement, so FR-02 manual entry will use the same value.
+
 Running the binary adds a tray icon with three entries:
 
-| Entry | Behaviour in this skeleton |
+| Entry | Behaviour |
 | --- | --- |
-| Start | No-op (the placeholder is already running); reserved for FR-10. |
-| Stop | Removes the tray icon and exits the process. |
-| Quit | Removes the tray icon and exits the process. |
+| Start | No-op: discovery runs whenever the agent is running; reserved for FR-10. |
+| Stop | Withdraws the advertisement, removes the tray icon and exits the process. |
+| Quit | Withdraws the advertisement, removes the tray icon and exits the process. |
 
 The Linux tray uses the StatusNotifierItem (D-Bus) backend, so it works on both X11 and Wayland
 without GTK development packages at build time. KDE shows the icon natively; GNOME needs the
@@ -72,7 +82,12 @@ so it cannot inject input into elevated windows or UAC prompts.
 
 ## Where feature work goes
 
-The first P0 feature, FR-01 (mDNS discovery), replaces the empty Compose screen and adds the
-agent's discovery advertisement. Tests are deliberately absent in this scaffold: the tray menu
-and empty screen are placeholders that FR-01/FR-10 will replace, so the first real TDD seams
-arrive with the first behaviour.
+FR-01 is covered by pure unit tests at two seams: the Rust advertisement payload / DNS labels
+(`cargo test` in `agent/`) and the Phone's TXT parser / device-list state
+(`./gradlew :app:testDebugUnitTest`). The `NsdManager` and `mdns-sd` adapters are verified by
+build plus a real-network check: an agent must appear in the Phone's device list within five
+seconds on the same subnet. Routers with AP isolation or blocked multicast require the FR-02
+manual IP connection; there is no internet relay.
+
+The advertised port currently has no listening control server — pairing and input channels are
+FR-03 onwards.

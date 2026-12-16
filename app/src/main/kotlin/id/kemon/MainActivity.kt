@@ -7,19 +7,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import id.kemon.ui.devices.DeviceListScreen
 import id.kemon.ui.theme.KemonTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Skeleton: no discovery, pairing, input injection or settings yet.
+        // FR-01: the device list discovers PCs through mDNS/DNS-SD. Pairing,
+        // input injection and settings are not implemented yet.
         setContent {
             KemonTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
-                ) { /* Empty screen. The first real screen replaces this content. */ }
+                ) { DeviceListScreen() }
             }
         }
     }

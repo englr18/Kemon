@@ -1,12 +1,15 @@
-//! Kemon desktop agent skeleton.
+//! Kemon desktop agent.
 //!
-//! This binary deliberately does no product work yet: no discovery, pairing,
-//! input injection, settings or telemetry. It only places a placeholder icon
-//! in the system tray with three menu entries — Start, Stop and Quit.
-//! Start and Stop reserve the agent lifecycle slots that FR-10 will fill; for
-//! now Stop and Quit both end the process.
+//! Implements FR-01: while the agent runs it advertises itself over mDNS/DNS-SD
+//! so a Phone on the same network can list it. Pairing, input injection,
+//! settings and telemetry are still absent; the tray menu remains a placeholder
+//! with Start, Stop and Quit.
+
+mod discovery;
 
 use std::time::{Duration, Instant};
+
+use discovery::{Advertiser, SERVICE_TYPE};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -25,10 +28,11 @@ struct Agent {
     stop_id: MenuId,
     quit_id: MenuId,
     tray: Option<TrayIcon>,
+    advertiser: Option<Advertiser>,
 }
 
 impl Agent {
-    fn new() -> Self {
+    fn new(advertiser: Option<Advertiser>) -> Self {
         let menu = Menu::new();
         let start = MenuItem::new(START_LABEL, true, None);
         let stop = MenuItem::new(STOP_LABEL, true, None);
@@ -42,6 +46,7 @@ impl Agent {
             stop_id: stop.id().clone(),
             quit_id: quit.id().clone(),
             tray: None,
+            advertiser,
         }
     }
 }
@@ -70,7 +75,7 @@ impl ApplicationHandler for Agent {
         self.tray = Some(
             TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("Kemon agent (skeleton)")
+                .with_tooltip("Kemon agent")
                 .with_icon(placeholder_icon())
                 .build()
                 .expect("failed to create tray icon"),
@@ -92,11 +97,14 @@ impl ApplicationHandler for Agent {
             if event.id == self.quit_id || event.id == self.stop_id {
                 eprintln!("Kemon agent stopping from tray menu");
                 self.tray.take();
+                if let Some(advertiser) = self.advertiser.take() {
+                    advertiser.stop();
+                }
                 event_loop.exit();
                 return;
             }
             if event.id == self.start_id {
-                eprintln!("Start requested (placeholder; the agent is already running)");
+                eprintln!("Start requested; discovery runs whenever the agent is running");
             }
         }
 
@@ -106,7 +114,21 @@ impl ApplicationHandler for Agent {
 
 fn main() {
     let event_loop = EventLoop::new().expect("failed to initialise event loop");
-    let mut agent = Agent::new();
+
+    let pc_name = discovery::pc_name();
+    let port = discovery::control_port();
+    let advertiser = match Advertiser::start(&pc_name, port) {
+        Ok(advertiser) => {
+            eprintln!("Advertising '{pc_name}' as {SERVICE_TYPE} on port {port}");
+            Some(advertiser)
+        }
+        Err(error) => {
+            eprintln!("mDNS advertisement unavailable: {error}");
+            None
+        }
+    };
+
+    let mut agent = Agent::new(advertiser);
     event_loop
         .run_app(&mut agent)
         .expect("tray event loop failed");
