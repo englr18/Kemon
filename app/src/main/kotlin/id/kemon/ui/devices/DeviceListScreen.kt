@@ -2,97 +2,204 @@ package id.kemon.ui.devices
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.R
 import id.kemon.discovery.DeviceListEntry
+import id.kemon.ui.components.KemonCard
+import id.kemon.ui.components.KemonCardVariant
+import id.kemon.ui.components.KemonConnectionStatus
+import id.kemon.ui.components.KemonIconTile
+import id.kemon.ui.components.KemonPresenceDot
+import id.kemon.ui.components.KemonStatusBadge
+import id.kemon.ui.theme.KemonDimens
+import id.kemon.ui.theme.KemonTheme
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * FR-01 device list with the Sage & Lime theme applied. Discovery is owned by
+ * [DeviceListViewModel] exactly as before; only presentation changed.
+ */
 @Composable
 fun DeviceListScreen(viewModel: DeviceListViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
     val devices = state.devices()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text(stringResource(R.string.devices_title)) })
-        },
-    ) { padding ->
-        if (devices.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.no_pcs_found),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = stringResource(R.string.no_pcs_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                state.discoveryError?.let { message ->
-                    Text(
-                        text = stringResource(R.string.discovery_error, message),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        } else {
-            LazyColumn(modifier = Modifier.padding(padding)) {
-                items(items = devices, key = { it.pc.instanceId }) { entry ->
-                    DeviceRow(entry)
-                }
+    Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    horizontal = KemonDimens.PageMargin,
+                    vertical = KemonDimens.GutterXl,
+                ),
+            verticalArrangement = Arrangement.spacedBy(KemonDimens.Section),
+        ) {
+            DeviceListHeader()
+            SectionHeader(
+                title = stringResource(R.string.available_on_wifi),
+                trailing = stringResource(R.string.mdns_active),
+            )
+            if (devices.isEmpty()) {
+                EmptyState(state.discoveryError)
+            } else {
+                devices.forEach { entry -> DeviceRow(entry) }
             }
         }
     }
 }
 
 @Composable
+private fun DeviceListHeader() {
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+    ) {
+        KemonIconTile(
+            size = KemonDimens.IconTileSmall,
+            containerColor = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Mouse,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column {
+            Text(
+                text = stringResource(R.string.app_name),
+                style = type.headlineMedium,
+                color = colors.onSurface,
+            )
+            Text(
+                text = stringResource(R.string.app_subtitle),
+                style = type.monoSmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, trailing: String? = null) {
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = title, style = type.labelMedium, color = colors.onSurfaceVariant)
+        if (trailing != null) {
+            Text(text = trailing, style = type.labelSmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
 private fun DeviceRow(entry: DeviceListEntry) {
-    val online = stringResource(
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    // FR-01 discovery only reports online/offline; reconnecting has no source yet.
+    val status = if (entry.isOnline) {
+        KemonConnectionStatus.Connected
+    } else {
+        KemonConnectionStatus.Disconnected
+    }
+    val statusLabel = stringResource(
         if (entry.isOnline) R.string.status_online else R.string.status_offline,
     )
-    Column {
-        ListItem(
-            headlineContent = { Text(entry.pc.name) },
-            supportingContent = {
-                Text("${entry.pc.host}:${entry.pc.port} · v${entry.pc.protocolVersion}")
-            },
-            trailingContent = {
-                Text(
-                    text = online,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (entry.isOnline) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    },
+
+    KemonCard(variant = KemonCardVariant.Action) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+        ) {
+            KemonIconTile {
+                Icon(
+                    imageVector = Icons.Filled.DesktopWindows,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
                 )
-            },
-            modifier = Modifier.heightIn(min = 72.dp),
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+                ) {
+                    Text(
+                        text = entry.pc.name,
+                        style = type.titleMedium,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    KemonPresenceDot(status = status, contentDescription = statusLabel)
+                }
+                Text(
+                    text = "${entry.pc.host}:${entry.pc.port} · v${entry.pc.protocolVersion}",
+                    style = type.monoSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            KemonStatusBadge(status = status, label = statusLabel)
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(error: String?) {
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = KemonDimens.Section * 2),
+        verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = stringResource(R.string.no_pcs_found),
+            style = type.headlineMedium,
+            color = colors.onSurface,
         )
-        HorizontalDivider()
+        Text(
+            text = stringResource(R.string.no_pcs_hint),
+            style = type.bodyMedium,
+            color = colors.onSurfaceVariant,
+        )
+        if (error != null) {
+            Text(
+                text = stringResource(R.string.discovery_error, error),
+                style = type.bodyMedium,
+                color = colors.error,
+            )
+        }
     }
 }

@@ -2,6 +2,9 @@
 <resources>
     <string name="app_name">Kemon</string>
     <string name="devices_title">Devices</string>
+    <string name="app_subtitle">Local Wi-Fi · 5 GHz</string>
+    <string name="available_on_wifi">Available on Wi-Fi</string>
+    <string name="mdns_active">mDNS active</string>
     <string name="no_pcs_found">No PCs found yet</string>
     <string name="no_pcs_hint">Make sure the agent is running on the same Wi-Fi network.</string>
     <string name="discovery_error">Discovery error: %1$s</string>
