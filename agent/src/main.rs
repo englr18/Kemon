@@ -12,10 +12,10 @@ mod discovery;
 mod pairing;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use cert::Identity;
-use control::{ControlServer, PairingDialog, Shared};
+use control::{lan_address, now_ms, ControlServer, PairingDialog, Shared};
 use discovery::{Advertiser, SERVICE_TYPE};
 use pairing::{qr_with_value_png, QrPayload};
 use rand::RngCore;
@@ -34,13 +34,6 @@ const REVOKE_LABEL: &str = "Revoke paired devices";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-}
-
 /// Platform-specific application data directory for the persisted identity.
 fn data_dir() -> std::path::PathBuf {
     if cfg!(windows) {
@@ -57,10 +50,13 @@ fn data_dir() -> std::path::PathBuf {
     }
 }
 
-/// Show the QR (with the six-digit value drawn beside it) in the platform's
-/// default image viewer. This is the PC-side pairing dialog: the QR is primary,
-/// the numeric code is the fallback, and one tray click is the confirmation.
-fn show_pairing_dialog(payload: &QrPayload, value: &str) {
+/// The PC-side confirmation dialog: an HTML page opened in the platform's
+/// default browser showing the Phone's Display Name, the Verification Value
+/// and the QR (which has the same value drawn beside it). QR is primary, the
+/// numeric code is the fallback, and one tray click is the confirmation.
+fn show_pairing_dialog(payload: &QrPayload, value: &str, display_name: &str) {
+    use base64::Engine as _;
+
     let png = match qr_with_value_png(payload, value) {
         Ok(png) => png,
         Err(error) => {
@@ -68,12 +64,29 @@ fn show_pairing_dialog(payload: &QrPayload, value: &str) {
             return;
         }
     };
-    let path = std::env::temp_dir().join("kemon-pairing.png");
-    if let Err(error) = std::fs::write(&path, png) {
-        eprintln!("Could not write pairing QR: {error}");
+    let safe_name = display_name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+         <title>Kemon pairing</title>\
+         <body style=\"font-family:sans-serif;max-width:640px;margin:48px auto;line-height:1.5\">\
+         <h1>Confirm pairing</h1>\
+         <p>Phone: <strong>{safe_name}</strong></p>\
+         <p>Verification code: <strong style=\"font-family:monospace;font-size:32px;letter-spacing:4px\">{value}</strong></p>\
+         <p>Scan this QR with the Phone, or enter the code above.</p>\
+         <img alt=\"Pairing QR code\" style=\"border:1px solid #ccc\" \
+         src=\"data:image/png;base64,{}\"></body></html>",
+        base64::engine::general_purpose::STANDARD.encode(png),
+    );
+    let path = std::env::temp_dir().join("kemon-pairing.html");
+    if let Err(error) = std::fs::write(&path, html) {
+        eprintln!("Could not write pairing dialog: {error}");
         return;
     }
-    eprintln!("Pairing Verification Value: {value} (QR at {})", path.display());
+    eprintln!("Pairing dialog shown for '{display_name}'; Verification Value: {value}");
 
     #[cfg(windows)]
     let result = std::process::Command::new("cmd")
@@ -85,7 +98,7 @@ fn show_pairing_dialog(payload: &QrPayload, value: &str) {
         .spawn();
 
     if let Err(error) = result {
-        eprintln!("Could not open the pairing image viewer: {error}");
+        eprintln!("Could not open the pairing dialog: {error}");
     }
 }
 
@@ -260,14 +273,15 @@ fn main() {
         }
     };
 
-    let identity = match Identity::load_or_create(&data_dir()) {
+    let identity_dir = data_dir();
+    let identity = match Identity::load_or_create(&identity_dir) {
         Ok(identity) => identity,
         Err(error) => {
             eprintln!("Could not initialise the PC identity: {error:?}");
             return;
         }
     };
-    let shared = Arc::new(Shared::new(identity.fingerprint()));
+    let shared = Arc::new(Shared::new(identity.fingerprint(), identity_dir.clone()));
     {
         let pc_name = pc_name.clone();
         let port = port;
@@ -277,12 +291,11 @@ fn main() {
                 nonce: dialog.nonce,
                 value: dialog.value.clone(),
                 pc_fp: dialog.pc_fp,
-                host: "localhost".into(),
+                host: lan_address(),
                 port,
                 name: pc_name.clone(),
             };
-            eprintln!("Pairing request from '{}'", dialog.display_name);
-            show_pairing_dialog(&payload, &dialog.value);
+            show_pairing_dialog(&payload, &dialog.value, &dialog.display_name);
         }));
     }
     shared.on_paired.lock().unwrap().push(Box::new(move |device| {

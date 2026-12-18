@@ -42,8 +42,6 @@ class PairingAttempt private constructor(
         return SubmitOutcome.Wrong(attemptsRemaining)
     }
 
-    fun close() { open = false }
-
     companion object {
         const val TTL_MS: Long = 120_000L
         const val MAX_WRONG_CODES: Int = 5

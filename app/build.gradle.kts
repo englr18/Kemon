@@ -50,6 +50,8 @@ dependencies {
     implementation(libs.mlkit.barcode.scanning)
     implementation(libs.bouncycastle.prov)
     implementation(libs.bouncycastle.pkix)
+    // TLS 1.3 on API 26-28, where the platform stack has no TLS 1.3.
+    implementation(libs.conscrypt.android)
 
     testImplementation(libs.junit)
 }

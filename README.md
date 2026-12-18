@@ -102,4 +102,5 @@ machine (two-minute expiry, five wrong codes, fresh value per attempt, no global
 the Paired Device store (identity-bound, cosmetic Display Name, revocation allows re-pairing)
 and the control handshake (mutual verification, no Paired Device on mismatch, pairing traffic
 gated away from the input injector). Both the Rust and Kotlin suites assert the same test
-vector, so the two platforms cannot silently drift apart.
+vector and the same camelCase wire field names, so the two platforms cannot silently drift
+apart on the SAS or the handshake messages.

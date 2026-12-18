@@ -69,8 +69,12 @@ class DeviceIdentity internal constructor(
      * verification in [PairingController], not from a CA (ADR-0001).
      */
     fun sslContext(): SSLContext {
-        val context = runCatching { SSLContext.getInstance("TLSv1.3") }
-            .getOrElse { SSLContext.getInstance("TLS") }
+        // Conscrypt supplies TLS 1.3 even on API 26-28, where the platform
+        // stack stops at 1.2. The PC server accepts TLS 1.3 only.
+        val context = SSLContext.getInstance(
+            "TLSv1.3",
+            org.conscrypt.Conscrypt.newProviderBuilder().build(),
+        )
         val trustAll = object : javax.net.ssl.X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}

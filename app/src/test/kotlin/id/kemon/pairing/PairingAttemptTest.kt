@@ -28,7 +28,7 @@ class PairingAttemptTest {
 
         val fresh = PairingAttempt.open(1_002L, ByteArray(16) { 9 })
         assertEquals(PairingAttempt.MAX_WRONG_CODES, fresh.attemptsRemaining)
-        assertNotEqualsSame(expected, fresh.value(ByteArray(32) { 1 }, ByteArray(32) { 2 }))
+        org.junit.Assert.assertNotEquals(expected, fresh.value(ByteArray(32) { 1 }, ByteArray(32) { 2 }))
         assertEquals(
             SubmitOutcome.Accepted,
             fresh.submit(1_003L, fresh.value(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
@@ -45,5 +45,4 @@ class PairingAttemptTest {
         assertFalse(attempt.pcConfirm(3L))
     }
 
-    private fun assertNotEqualsSame(a: String, b: String) = org.junit.Assert.assertNotEquals(a, b)
 }

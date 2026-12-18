@@ -8,7 +8,7 @@
 use crate::cert::Identity;
 use crate::pairing::{
     channel_gate, fingerprint, movement_key, verification_value, ChannelGate, MessageKind,
-    PairedDevice, PairingAttempt, SubmitOutcome, MAX_WRONG_CODES,
+    PairedDevice, PairingAttempt, SubmitOutcome, ATTEMPT_TTL_MS, MAX_WRONG_CODES,
 };
 use base64::Engine as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
@@ -25,7 +25,7 @@ use std::time::Duration;
 pub const PROTOCOL_VERSION: u8 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type")]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum Inbound {
     #[serde(rename = "hello")]
     Hello {
@@ -42,7 +42,7 @@ pub enum Inbound {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type")]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum Outbound {
     #[serde(rename = "offer")]
     Offer { v: u8, nonce: String },
@@ -76,10 +76,24 @@ pub struct PairingDialog {
     pub pc_fp: [u8; 32],
 }
 
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("pc_fp", &self.pc_fp)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Process-local pairing state shared by the tray actions and every connection.
 pub struct Shared {
     pub attempt: Mutex<Option<PairingAttempt>>,
-    pub paired: Mutex<Option<PairedDevice>>,
+    /// Durable authorizations, keyed by Device Identity. A Display Name never
+    /// replaces an entry; a reinstalled Phone gets a second entry.
+    pub paired: Mutex<Vec<PairedDevice>>,
+    data_dir: std::path::PathBuf,
+    /// Set only once the dialog with the Display Name and Verification Value
+    /// has been shown; the PC confirmation cannot precede it.
+    pub dialog_shown: Mutex<bool>,
     pub pc_fp: [u8; 32],
     pub on_offer: Mutex<Vec<Box<dyn Fn(PairingDialog) + Send + Sync>>>,
     pub on_paired: Mutex<Vec<Box<dyn Fn(PairedDevice) + Send + Sync>>>,
@@ -87,10 +101,13 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(pc_fp: [u8; 32]) -> Self {
+    pub fn new(pc_fp: [u8; 32], data_dir: std::path::PathBuf) -> Self {
+        let paired = load_paired(&data_dir);
         Self {
             attempt: Mutex::new(None),
-            paired: Mutex::new(None),
+            paired: Mutex::new(paired),
+            data_dir,
+            dialog_shown: Mutex::new(false),
             pc_fp,
             on_offer: Mutex::new(Vec::new()),
             on_paired: Mutex::new(Vec::new()),
@@ -100,21 +117,17 @@ impl Shared {
 
     /// Called by the tray's explicit "Show pairing code" action only.
     pub fn open_attempt(&self, now_ms: u128, nonce: [u8; 16]) -> PairingAttempt {
-        use rand::RngCore;
-        let nonce = if nonce == [0u8; 16] {
-            let mut generated = [0u8; 16];
-            rand::rngs::OsRng.fill_bytes(&mut generated);
-            generated
-        } else {
-            nonce
-        };
         let attempt = PairingAttempt::open(now_ms, nonce);
+        *self.dialog_shown.lock().unwrap() = false;
         *self.attempt.lock().unwrap() = Some(attempt.clone());
         attempt
     }
 
     /// Called by the tray's single explicit "Confirm pairing" action.
     pub fn pc_confirm(&self, now_ms: u128) -> bool {
+        if !*self.dialog_shown.lock().unwrap() {
+            return false;
+        }
         match self.attempt.lock().unwrap().as_mut() {
             Some(attempt) => attempt.pc_confirm(now_ms),
             None => false,
@@ -122,13 +135,39 @@ impl Shared {
     }
 
     pub fn has_paired_device(&self) -> bool {
-        self.paired.lock().unwrap().is_some()
+        !self.paired.lock().unwrap().is_empty()
     }
 
     pub fn revoke(&self) {
-        // Revocation removes the Paired Device; the same Phone may pair again
-        // later with a fresh attempt (FR-11). Nothing is remembered here.
-        *self.paired.lock().unwrap() = None;
+        // Revocation removes every Paired Device and drops its Sessions; the
+        // same Phone may pair again later with a fresh attempt (FR-11).
+        *self.paired.lock().unwrap() = Vec::new();
+        save_paired(&self.data_dir, &[]);
+    }
+
+    fn remember(&self, device: PairedDevice) {
+        let mut paired = self.paired.lock().unwrap();
+        paired.retain(|existing| existing.device_id != device.device_id);
+        paired.push(device);
+        save_paired(&self.data_dir, &paired);
+    }
+}
+
+fn paired_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("paired.json")
+}
+
+fn load_paired(dir: &std::path::Path) -> Vec<PairedDevice> {
+    std::fs::read_to_string(paired_file(dir))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_paired(dir: &std::path::Path, devices: &[PairedDevice]) {
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(text) = serde_json::to_string_pretty(devices) {
+        let _ = std::fs::write(paired_file(dir), text);
     }
 }
 
@@ -193,6 +232,7 @@ pub fn handle_message(shared: &Shared, session: &mut Session, now_ms: u128, line
             for callback in shared.on_offer.lock().unwrap().iter() {
                 callback(dialog.clone());
             }
+            *shared.dialog_shown.lock().unwrap() = true;
             session.phone_cert_der = Some(cert_der);
             session.phone_fp = Some(phone_fp);
             session.display_name = display_name;
@@ -239,10 +279,14 @@ pub fn handle_message(shared: &Shared, session: &mut Session, now_ms: u128, line
             }
         }
         Inbound::Confirm { .. } => {
-            let attempt_guard = shared.attempt.lock().unwrap();
+            let mut attempt_guard = shared.attempt.lock().unwrap();
             let Some(attempt) = attempt_guard.as_ref() else {
                 return error("no-open-attempt");
             };
+            if attempt.is_expired(now_ms) || !attempt.is_open() {
+                *attempt_guard = None;
+                return error("attempt-expired");
+            }
             if !session.value_accepted {
                 return error("submit-required");
             }
@@ -262,7 +306,7 @@ pub fn handle_message(shared: &Shared, session: &mut Session, now_ms: u128, line
                 created_at_ms: now_ms,
             };
             drop(attempt_guard);
-            *shared.paired.lock().unwrap() = Some(device.clone());
+            shared.remember(device.clone());
             for callback in shared.on_paired.lock().unwrap().iter() {
                 callback(device.clone());
             }
@@ -299,6 +343,7 @@ fn hex(bytes: &[u8]) -> String {
 #[derive(Debug)]
 struct CapturingVerifier {
     peer: Arc<Mutex<Option<Vec<u8>>>>,
+    shared: Arc<Shared>,
 }
 
 impl ClientCertVerifier for CapturingVerifier {
@@ -312,6 +357,20 @@ impl ClientCertVerifier for CapturingVerifier {
         _intermediates: &[CertificateDer<'_>],
         _now: UnixTime,
     ) -> Result<ClientCertVerified, TlsError> {
+        // Reject channels from unpaired devices at the TLS layer itself,
+        // except during an open Pairing Attempt (SPEC section 5/12).
+        let attempt_open = self
+            .shared
+            .attempt
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|attempt| attempt.is_open());
+        if !attempt_open && !self.shared.has_paired_device() {
+            return Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ));
+        }
         *self.peer.lock().unwrap() = Some(end_entity.as_ref().to_vec());
         Ok(ClientCertVerified::assertion())
     }
@@ -366,9 +425,13 @@ fn supported_schemes() -> Vec<SignatureScheme> {
     ]
 }
 
-fn server_config(identity: &Identity, peer: Arc<Mutex<Option<Vec<u8>>>>) -> Result<Arc<rustls::ServerConfig>, ControlError> {
+fn server_config(
+    identity: &Identity,
+    peer: Arc<Mutex<Option<Vec<u8>>>>,
+    shared: Arc<Shared>,
+) -> Result<Arc<rustls::ServerConfig>, ControlError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let verifier = Arc::new(CapturingVerifier { peer });
+    let verifier = Arc::new(CapturingVerifier { peer, shared });
     let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_client_cert_verifier(verifier)
         .with_single_cert(
@@ -468,12 +531,14 @@ impl ControlServer {
         identity: Identity,
         shared: Arc<Shared>,
     ) -> Result<Self, ControlError> {
-        let listener = TcpListener::bind(("127.0.0.1", port))?;
+        // Bind all local interfaces: mDNS advertises the LAN address, and a
+        // Phone on the same subnet must be able to reach the control server.
+        let listener = TcpListener::bind(("0.0.0.0", port))?;
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let peer = Arc::new(Mutex::new(None));
-        let config = server_config(&identity, peer.clone())?;
+        let config = server_config(&identity, peer.clone(), shared.clone())?;
         let thread_stop = stop.clone();
         let thread = thread::spawn(move || {
             while !thread_stop.load(Ordering::Relaxed) {
@@ -519,7 +584,23 @@ impl Drop for ControlServer {
     }
 }
 
-fn now_ms() -> u128 {
+/// Best-effort LAN address for the QR payload. Connecting a UDP socket does
+/// not send any packets; it only asks the OS which interface would be used.
+pub fn lan_address() -> String {
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if socket.connect("8.8.8.8:80").is_ok() {
+            if let Ok(address) = socket.local_addr() {
+                let ip = address.ip();
+                if !ip.is_loopback() && ip.is_ipv4() {
+                    return ip.to_string();
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_owned()
+}
+
+pub fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -593,13 +674,23 @@ mod tests {
     use super::*;
     use rustls::ClientConnection;
 
+    use std::sync::atomic::AtomicU64;
+    static TEST_DIR_N: AtomicU64 = AtomicU64::new(0);
+
+    fn new_shared() -> Shared {
+        let n = TEST_DIR_N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kemon-shared-{}-{}", std::process::id(), n));
+        Shared::new(fingerprint(b"pc cert"), dir)
+    }
+
     fn nonce() -> [u8; 16] {
         [1u8; 16]
     }
 
     fn setup() -> (Shared, u128) {
-        let shared = Shared::new(fingerprint(b"pc cert"));
+        let shared = new_shared();
         shared.open_attempt(0, nonce());
+        *shared.dialog_shown.lock().unwrap() = true;
         (shared, 1_000)
     }
 
@@ -625,8 +716,36 @@ mod tests {
     }
 
     #[test]
+    fn wire_messages_use_the_camel_case_field_names_from_the_protocol_doc() {
+        let hello = serde_json::to_value(Inbound::Hello {
+            v: PROTOCOL_VERSION,
+            display_name: "Phone".into(),
+            phone_cert: "AQID".into(),
+        })
+        .unwrap();
+        assert_eq!(hello["displayName"], "Phone");
+        assert_eq!(hello["phoneCert"], "AQID");
+
+        let result = serde_json::to_value(Outbound::SubmitResult {
+            v: PROTOCOL_VERSION,
+            accepted: true,
+            attempts_remaining: 5,
+            reason: None,
+        })
+        .unwrap();
+        assert_eq!(result["attemptsRemaining"], 5);
+
+        let success = serde_json::to_value(Outbound::Success {
+            v: PROTOCOL_VERSION,
+            device_id: "aa".into(),
+        })
+        .unwrap();
+        assert_eq!(success["deviceId"], "aa");
+    }
+
+    #[test]
     fn hello_without_an_open_attempt_is_rejected() {
-        let shared = Shared::new(fingerprint(b"pc cert"));
+        let shared = new_shared();
         let mut session = Session {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
@@ -692,7 +811,7 @@ mod tests {
             handle_message(&shared, &mut session, now, &confirm()),
             error("awaiting-pc-confirm"),
         );
-        assert!(shared.paired.lock().unwrap().is_none());
+        assert!(shared.paired.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -721,10 +840,39 @@ mod tests {
                 device_id: super::hex(&phone_fp),
             }],
         );
-        let paired = shared.paired.lock().unwrap().clone().expect("paired device");
+        let paired = shared.paired.lock().unwrap().first().cloned().expect("paired device");
         assert_eq!(paired.device_id, phone_fp);
         assert_eq!(paired.display_name, "Phone");
         assert!(!callbacks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pc_confirmation_cannot_precede_the_dialog() {
+        let shared = new_shared();
+        shared.open_attempt(0, nonce());
+        assert!(!shared.pc_confirm(1_000));
+        *shared.dialog_shown.lock().unwrap() = true;
+        assert!(shared.pc_confirm(1_001));
+    }
+
+    #[test]
+    fn a_confirm_after_expiry_is_rejected() {
+        let (shared, _now) = setup();
+        let mut session = Session {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &hello(&cert));
+        let phone_fp = fingerprint(b"phone cert");
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        handle_message(&shared, &mut session, 1_000, &submit(&expected));
+        assert!(shared.pc_confirm(1_001));
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000 + ATTEMPT_TTL_MS, &confirm()),
+            error("attempt-expired"),
+        );
+        assert!(shared.paired.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -734,7 +882,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kemon-ctl-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let identity = Identity::load_or_create(&dir).expect("identity");
-        let shared = Arc::new(Shared::new(identity.fingerprint()));
+        let shared = Arc::new(Shared::new(identity.fingerprint(), dir.clone()));
         shared.open_attempt(now_ms(), nonce());
         let server = ControlServer::start(0, identity.clone(), shared.clone()).expect("server");
 
@@ -747,7 +895,12 @@ mod tests {
         let client_fp = fingerprint(&client_cert_der);
         let config = test_client_config(client_cert_der.clone(), client_key_der);
 
-        let mut stream = TcpStream::connect(server.local_addr()).expect("connect");
+        // The server binds all interfaces; the test dials loopback.
+        let test_addr = std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            server.local_addr().port(),
+        );
+        let mut stream = TcpStream::connect(test_addr).expect("connect");
         let mut conn = ClientConnection::new(config, ServerName::try_from("localhost").unwrap())
             .expect("client connection");
         conn.complete_io(&mut stream).expect("handshake");

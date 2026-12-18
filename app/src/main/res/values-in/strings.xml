@@ -20,11 +20,11 @@
     <string name="pairing_connect">Hubungkan</string>
     <string name="pairing_waiting">Menunggu konfirmasi dari PC…</string>
     <string name="pairing_success">Berhasil dipasangkan</string>
-    <string name="pairing_mismatch">Kode tidak cocok dengan sertifikat PC. Pasangan gagal.</string>
+    <string name="pairing_mismatch">Kode tidak cocok dengan sertifikat PC. Tutup dialog, buka pasangan kembali di PC, lalu coba lagi.</string>
     <string name="pairing_wrong_code">Kode salah. Periksa PC dan coba lagi.</string>
     <string name="pairing_expired">Kode kedaluwarsa. Buka pasangan kembali di PC.</string>
     <string name="pairing_qr_mismatch">QR tidak cocok dengan PC ini. Pasangan gagal.</string>
-    <string name="pairing_error">Pasangan gagal: %1$s</string>
+    <string name="pairing_error">Pasangan gagal (%1$s). Pastikan agen berjalan di Wi-Fi yang sama, lalu coba lagi.</string>
     <string name="pairing_attempts_remaining">%1$d percobaan tersisa</string>
     <string name="pairing_camera_denied">Izin kamera diperlukan untuk memindai QR.</string>
     <string name="pairing_host">Alamat PC</string>

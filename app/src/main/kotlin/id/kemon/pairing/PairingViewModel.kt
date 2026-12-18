@@ -23,7 +23,7 @@ data class PairingUiState(
 /** Owns one pairing flow and persists Paired Devices across restarts. */
 class PairingViewModel(application: Application) : AndroidViewModel(application) {
     private val app: Application get() = getApplication()
-    private val identity = DeviceIdentity.loadOrCreate(app, deviceName())
+    private val identity = DeviceIdentity.loadOrCreate(app, phoneDisplayName())
     private val store = SharedPreferencesPairedDeviceStore(app)
     private val _state = MutableStateFlow(PairingUiState())
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
@@ -90,6 +90,6 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         else -> app.getString(R.string.pairing_error, reason)
     }
 
-    private fun deviceName(): String =
+    private fun phoneDisplayName(): String =
         android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Phone"
 }

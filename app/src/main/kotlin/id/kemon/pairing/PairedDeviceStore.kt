@@ -22,7 +22,6 @@ interface PairedDeviceStore {
     fun findByDeviceId(deviceId: ByteArray): PairedDevice?
     fun save(device: PairedDevice)
     fun revoke(deviceId: ByteArray)
-    fun clear()
 }
 
 class InMemoryPairedDeviceStore : PairedDeviceStore {
@@ -31,7 +30,6 @@ class InMemoryPairedDeviceStore : PairedDeviceStore {
     override fun findByDeviceId(deviceId: ByteArray): PairedDevice? = devices[deviceId.idHex()]
     override fun save(device: PairedDevice) { devices[device.idHex] = device }
     override fun revoke(deviceId: ByteArray) { devices.remove(deviceId.idHex()) }
-    override fun clear() = devices.clear()
 }
 
 /** JSON-in-SharedPreferences store; survives restarts and IP/network changes. */
@@ -59,8 +57,6 @@ class SharedPreferencesPairedDeviceStore(context: Context) : PairedDeviceStore {
         write(all().filterNot { it.deviceId.contentEquals(deviceId) })
     }
 
-    override fun clear() = prefs.edit().remove(KEY).apply()
-
     private fun write(devices: List<PairedDevice>) {
         val array = JSONArray()
         devices.forEach { array.put(toJson(it)) }
@@ -87,7 +83,6 @@ class SharedPreferencesPairedDeviceStore(context: Context) : PairedDeviceStore {
 
     companion object {
         private const val KEY = "devices"
-        private fun ByteArray.idHex(): String = joinToString("") { "%02x".format(it) }
     }
 }
 

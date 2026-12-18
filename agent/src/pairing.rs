@@ -306,14 +306,11 @@ impl PairingAttempt {
         }
     }
 
-    pub fn close(&mut self) {
-        self.open = false;
-    }
 }
 
 /// A durable authorization bound to the Phone's Device Identity (its
 /// certificate fingerprint). The Display Name is cosmetic only.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PairedDevice {
     pub device_id: [u8; 32],
     pub display_name: String,

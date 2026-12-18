@@ -132,6 +132,7 @@ fun PairingScreen(
                     onValueChange = { input -> code = input.filter(Char::isDigit).take(6) },
                     label = { Text(stringResource(R.string.pairing_code_label)) },
                     singleLine = true,
+                    textStyle = KemonTheme.typography.monoLarge,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                         keyboardType = KeyboardType.NumberPassword,
                     ),
@@ -143,7 +144,7 @@ fun PairingScreen(
                         val parsedPort = portText.toIntOrNull() ?: return@KemonButton
                         viewModel.pairWithCode(address, parsedPort, code)
                     },
-                    enabled = code.length == 6 && parsedPort(address),
+                    enabled = code.length == 6 && address.isNotBlank() && portText.toIntOrNull() != null,
                 )
             }
 
@@ -177,8 +178,6 @@ fun PairingScreen(
         }
     }
 }
-
-private fun parsedPort(address: String): Boolean = address.isNotBlank()
 
 /** CameraX preview + ML Kit barcode analysis, released with the composable. */
 @Composable
