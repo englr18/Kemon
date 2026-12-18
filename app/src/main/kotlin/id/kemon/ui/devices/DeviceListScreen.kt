@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.R
 import id.kemon.discovery.DeviceListEntry
+import id.kemon.discovery.DiscoveredPc
+import id.kemon.ui.components.KemonButton
+import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonCard
 import id.kemon.ui.components.KemonCardVariant
 import id.kemon.ui.components.KemonConnectionStatus
@@ -40,7 +43,10 @@ import id.kemon.ui.theme.KemonTheme
  * [DeviceListViewModel] exactly as before; only presentation changed.
  */
 @Composable
-fun DeviceListScreen(viewModel: DeviceListViewModel = viewModel()) {
+fun DeviceListScreen(
+    onPair: (DiscoveredPc) -> Unit = {},
+    viewModel: DeviceListViewModel = viewModel(),
+) {
     val state by viewModel.state.collectAsState()
     val devices = state.devices()
 
@@ -64,7 +70,7 @@ fun DeviceListScreen(viewModel: DeviceListViewModel = viewModel()) {
             if (devices.isEmpty()) {
                 EmptyState(state.discoveryError)
             } else {
-                devices.forEach { entry -> DeviceRow(entry) }
+                devices.forEach { entry -> DeviceRow(entry, onPair) }
             }
         }
     }
@@ -122,7 +128,7 @@ private fun SectionHeader(title: String, trailing: String? = null) {
 }
 
 @Composable
-private fun DeviceRow(entry: DeviceListEntry) {
+private fun DeviceRow(entry: DeviceListEntry, onPair: (DiscoveredPc) -> Unit) {
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
     // FR-01 discovery only reports online/offline; reconnecting has no source yet.
@@ -170,6 +176,12 @@ private fun DeviceRow(entry: DeviceListEntry) {
             }
             KemonStatusBadge(status = status, label = statusLabel)
         }
+        KemonButton(
+            text = stringResource(R.string.pair_device),
+            onClick = { onPair(entry.pc) },
+            variant = KemonButtonVariant.Secondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

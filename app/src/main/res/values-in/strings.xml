@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kemon</string>
+    <string name="devices_title">Perangkat</string>
+    <string name="app_subtitle">Wi-Fi lokal · 5 GHz</string>
+    <string name="available_on_wifi">Tersedia di Wi-Fi</string>
+    <string name="mdns_active">mDNS aktif</string>
+    <string name="no_pcs_found">Belum ada PC ditemukan</string>
+    <string name="no_pcs_hint">Pastikan agen berjalan di jaringan Wi-Fi yang sama.</string>
+    <string name="discovery_error">Galat penemuan: %1$s</string>
+    <string name="status_online">Daring</string>
+    <string name="status_offline">Luring</string>
+
+    <string name="pair_device">Pasangkan perangkat</string>
+    <string name="pairing_title">Pasangkan dengan PC</string>
+    <string name="pairing_subtitle">Buka pasangan di PC, lalu pindai QR atau masukkan kode.</string>
+    <string name="pairing_qr_tab">Pindai QR</string>
+    <string name="pairing_code_tab">Masukkan kode</string>
+    <string name="pairing_code_label">Kode enam digit</string>
+    <string name="pairing_connect">Hubungkan</string>
+    <string name="pairing_waiting">Menunggu konfirmasi dari PC…</string>
+    <string name="pairing_success">Berhasil dipasangkan</string>
+    <string name="pairing_mismatch">Kode tidak cocok dengan sertifikat PC. Pasangan gagal.</string>
+    <string name="pairing_wrong_code">Kode salah. Periksa PC dan coba lagi.</string>
+    <string name="pairing_expired">Kode kedaluwarsa. Buka pasangan kembali di PC.</string>
+    <string name="pairing_qr_mismatch">QR tidak cocok dengan PC ini. Pasangan gagal.</string>
+    <string name="pairing_error">Pasangan gagal: %1$s</string>
+    <string name="pairing_attempts_remaining">%1$d percobaan tersisa</string>
+    <string name="pairing_camera_denied">Izin kamera diperlukan untuk memindai QR.</string>
+    <string name="pairing_host">Alamat PC</string>
+    <string name="pairing_port">Porta</string>
+    <string name="pairing_back">Kembali</string>
+</resources>

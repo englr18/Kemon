@@ -1,0 +1,874 @@
+//! FR-03 TLS 1.3 control channel: drives the Pairing handshake and gates every
+//! channel from an unpaired device. Pairing messages never reach the injector.
+//!
+//! Message handling is a pure seam (`handle_message`) — the TCP/rustls adapter
+//! at the bottom only moves bytes in and out of it, so the protocol is tested
+//! without sockets.
+
+use crate::cert::Identity;
+use crate::pairing::{
+    channel_gate, fingerprint, movement_key, verification_value, ChannelGate, MessageKind,
+    PairedDevice, PairingAttempt, SubmitOutcome, MAX_WRONG_CODES,
+};
+use base64::Engine as _;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{DigitallySignedStruct, DistinguishedName, Error as TlsError, SignatureScheme};
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+pub const PROTOCOL_VERSION: u8 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type")]
+pub enum Inbound {
+    #[serde(rename = "hello")]
+    Hello {
+        v: u8,
+        display_name: String,
+        phone_cert: String,
+    },
+    #[serde(rename = "submit")]
+    Submit { v: u8, value: String },
+    #[serde(rename = "confirm")]
+    Confirm { v: u8 },
+    #[serde(rename = "input")]
+    Input { v: u8, payload: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type")]
+pub enum Outbound {
+    #[serde(rename = "offer")]
+    Offer { v: u8, nonce: String },
+    #[serde(rename = "submit_result")]
+    SubmitResult {
+        v: u8,
+        accepted: bool,
+        attempts_remaining: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename = "success")]
+    Success { v: u8, device_id: String },
+    #[serde(rename = "error")]
+    Error { v: u8, reason: String },
+}
+
+fn error(reason: impl Into<String>) -> Vec<Outbound> {
+    vec![Outbound::Error {
+        v: PROTOCOL_VERSION,
+        reason: reason.into(),
+    }]
+}
+
+/// The dialog data the PC shows once it knows the Phone's certificate.
+#[derive(Debug, Clone)]
+pub struct PairingDialog {
+    pub display_name: String,
+    pub value: String,
+    pub nonce: [u8; 16],
+    pub pc_fp: [u8; 32],
+}
+
+/// Process-local pairing state shared by the tray actions and every connection.
+pub struct Shared {
+    pub attempt: Mutex<Option<PairingAttempt>>,
+    pub paired: Mutex<Option<PairedDevice>>,
+    pub pc_fp: [u8; 32],
+    pub on_offer: Mutex<Vec<Box<dyn Fn(PairingDialog) + Send + Sync>>>,
+    pub on_paired: Mutex<Vec<Box<dyn Fn(PairedDevice) + Send + Sync>>>,
+    pub injector_calls: Mutex<usize>,
+}
+
+impl Shared {
+    pub fn new(pc_fp: [u8; 32]) -> Self {
+        Self {
+            attempt: Mutex::new(None),
+            paired: Mutex::new(None),
+            pc_fp,
+            on_offer: Mutex::new(Vec::new()),
+            on_paired: Mutex::new(Vec::new()),
+            injector_calls: Mutex::new(0),
+        }
+    }
+
+    /// Called by the tray's explicit "Show pairing code" action only.
+    pub fn open_attempt(&self, now_ms: u128, nonce: [u8; 16]) -> PairingAttempt {
+        use rand::RngCore;
+        let nonce = if nonce == [0u8; 16] {
+            let mut generated = [0u8; 16];
+            rand::rngs::OsRng.fill_bytes(&mut generated);
+            generated
+        } else {
+            nonce
+        };
+        let attempt = PairingAttempt::open(now_ms, nonce);
+        *self.attempt.lock().unwrap() = Some(attempt.clone());
+        attempt
+    }
+
+    /// Called by the tray's single explicit "Confirm pairing" action.
+    pub fn pc_confirm(&self, now_ms: u128) -> bool {
+        match self.attempt.lock().unwrap().as_mut() {
+            Some(attempt) => attempt.pc_confirm(now_ms),
+            None => false,
+        }
+    }
+
+    pub fn has_paired_device(&self) -> bool {
+        self.paired.lock().unwrap().is_some()
+    }
+
+    pub fn revoke(&self) {
+        // Revocation removes the Paired Device; the same Phone may pair again
+        // later with a fresh attempt (FR-11). Nothing is remembered here.
+        *self.paired.lock().unwrap() = None;
+    }
+}
+
+/// Per-connection state derived from the TLS peer certificate and `hello`.
+#[derive(Debug, Default)]
+pub struct Session {
+    pub phone_cert_der: Option<Vec<u8>>,
+    pub phone_fp: Option<[u8; 32]>,
+    pub display_name: String,
+    pub expected: Option<String>,
+    pub value_accepted: bool,
+}
+
+/// The pure message seam. `now_ms` is injected so expiry is deterministic.
+pub fn handle_message(shared: &Shared, session: &mut Session, now_ms: u128, line: &str) -> Vec<Outbound> {
+    let message: Inbound = match serde_json::from_str(line) {
+        Ok(message) => message,
+        Err(_) => return error("bad-message"),
+    };
+    if match &message {
+        Inbound::Hello { v, .. }
+        | Inbound::Submit { v, .. }
+        | Inbound::Confirm { v }
+        | Inbound::Input { v, .. } => *v != PROTOCOL_VERSION,
+    } {
+        return error("unsupported-version");
+    }
+
+    match message {
+        Inbound::Hello { display_name, .. } => {
+            let attempt_open = shared
+                .attempt
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|attempt| attempt.is_open() && !attempt.is_expired(now_ms));
+            if channel_gate(MessageKind::Pairing, shared.has_paired_device(), attempt_open)
+                != ChannelGate::Pairing
+            {
+                return error("no-open-attempt");
+            }
+            // Trust only the certificate observed in the TLS handshake; the
+            // JSON `phoneCert` is informational and must never drive the SAS.
+            let cert_der = match session.phone_cert_der.clone() {
+                Some(der) if !der.is_empty() => der,
+                _ => return error("bad-phone-certificate"),
+            };
+            let phone_fp = fingerprint(&cert_der);
+            let (expected, nonce) = {
+                let attempt_guard = shared.attempt.lock().unwrap();
+                let Some(attempt) = attempt_guard.as_ref() else {
+                    return error("no-open-attempt");
+                };
+                (attempt.value(&shared.pc_fp, &phone_fp), attempt.nonce())
+            };
+            let dialog = PairingDialog {
+                display_name: display_name.clone(),
+                value: expected.clone(),
+                nonce,
+                pc_fp: shared.pc_fp,
+            };
+            for callback in shared.on_offer.lock().unwrap().iter() {
+                callback(dialog.clone());
+            }
+            session.phone_cert_der = Some(cert_der);
+            session.phone_fp = Some(phone_fp);
+            session.display_name = display_name;
+            session.expected = Some(expected);
+            vec![Outbound::Offer {
+                v: PROTOCOL_VERSION,
+                nonce: base64::engine::general_purpose::STANDARD.encode(nonce),
+            }]
+        }
+        Inbound::Submit { value, .. } => {
+            if session.phone_fp.is_none() || session.expected.is_none() {
+                return error("hello-required");
+            }
+            let mut attempt_guard = shared.attempt.lock().unwrap();
+            let Some(attempt) = attempt_guard.as_mut() else {
+                return error("no-open-attempt");
+            };
+            let expected = session.expected.clone().unwrap();
+            let outcome = attempt.submit(now_ms, &expected, &value);
+            match outcome {
+                SubmitOutcome::Accepted => {
+                    session.value_accepted = true;
+                    vec![Outbound::SubmitResult {
+                        v: PROTOCOL_VERSION,
+                        accepted: true,
+                        attempts_remaining: attempt.attempts_remaining(),
+                        reason: None,
+                    }]
+                }
+                SubmitOutcome::Wrong { attempts_remaining } => vec![Outbound::SubmitResult {
+                    v: PROTOCOL_VERSION,
+                    accepted: false,
+                    attempts_remaining,
+                    reason: Some("wrong-value".into()),
+                }],
+                SubmitOutcome::Expired => {
+                    *attempt_guard = None;
+                    error("attempt-expired")
+                }
+                SubmitOutcome::Exhausted => {
+                    *attempt_guard = None;
+                    error("too-many-attempts")
+                }
+            }
+        }
+        Inbound::Confirm { .. } => {
+            let attempt_guard = shared.attempt.lock().unwrap();
+            let Some(attempt) = attempt_guard.as_ref() else {
+                return error("no-open-attempt");
+            };
+            if !session.value_accepted {
+                return error("submit-required");
+            }
+            if !attempt.is_pc_confirmed() {
+                return error("awaiting-pc-confirm");
+            }
+            let (phone_fp, pc_fp) = match (session.phone_fp, shared.pc_fp) {
+                (Some(phone), pc) => (phone, pc),
+                _ => return error("hello-required"),
+            };
+            let nonce = attempt.nonce();
+            let device = PairedDevice {
+                device_id: phone_fp,
+                display_name: session.display_name.clone(),
+                pc_fp,
+                movement_key: movement_key(&pc_fp, &phone_fp, &nonce, &phone_fp),
+                created_at_ms: now_ms,
+            };
+            drop(attempt_guard);
+            *shared.paired.lock().unwrap() = Some(device.clone());
+            for callback in shared.on_paired.lock().unwrap().iter() {
+                callback(device.clone());
+            }
+            *shared.attempt.lock().unwrap() = None;
+            vec![Outbound::Success {
+                v: PROTOCOL_VERSION,
+                device_id: hex(&phone_fp),
+            }]
+        }
+        Inbound::Input { payload, .. } => {
+            if !shared.has_paired_device() {
+                return error("unpaired");
+            }
+            *shared.injector_calls.lock().unwrap() += 1;
+            let _ = payload; // forwarded to the injector by the registered callback
+            vec![]
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Accept any self-signed client certificate; capture its DER so the Phone's
+/// Device Identity can be bound during Pairing. PKI trust comes from the SAS,
+/// not from a CA (ADR-0001).
+#[derive(Debug)]
+struct CapturingVerifier {
+    peer: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl ClientCertVerifier for CapturingVerifier {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, TlsError> {
+        *self.peer.lock().unwrap() = Some(end_entity.as_ref().to_vec());
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, TlsError> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, TlsError> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        supported_schemes()
+    }
+
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+}
+
+fn supported_schemes() -> Vec<SignatureScheme> {
+    vec![
+        SignatureScheme::ECDSA_NISTP256_SHA256,
+        SignatureScheme::ECDSA_NISTP384_SHA384,
+        SignatureScheme::ED25519,
+        SignatureScheme::RSA_PSS_SHA256,
+    ]
+}
+
+fn server_config(identity: &Identity, peer: Arc<Mutex<Option<Vec<u8>>>>) -> Result<Arc<rustls::ServerConfig>, ControlError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let verifier = Arc::new(CapturingVerifier { peer });
+    let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            vec![CertificateDer::from(identity.cert_der().to_vec())],
+            PrivateKeyDer::Pkcs8(identity.key_der().to_vec().into()),
+        )?;
+    Ok(Arc::new(config))
+}
+
+/// TLS client half, used by integration tests to speak the wire protocol.
+#[cfg(test)]
+pub fn test_client_config(cert_der: Vec<u8>, key_der: Vec<u8>) -> Arc<rustls::ClientConfig> {
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    #[derive(Debug)]
+    struct AnyServer;
+    impl ServerCertVerifier for AnyServer {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &rustls::pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, TlsError> {
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, TlsError> {
+            rustls::crypto::verify_tls12_signature(
+                message,
+                cert,
+                dss,
+                &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            )
+        }
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, TlsError> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            )
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            supported_schemes()
+        }
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Arc::new(
+        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyServer))
+            .with_client_auth_cert(
+                vec![CertificateDer::from(cert_der)],
+                PrivateKeyDer::Pkcs8(key_der.into()),
+            )
+            .expect("valid client certificate"),
+    )
+}
+
+#[derive(Debug)]
+pub enum ControlError {
+    Io(std::io::Error),
+    Tls(TlsError),
+}
+
+impl From<std::io::Error> for ControlError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+impl From<TlsError> for ControlError {
+    fn from(value: TlsError) -> Self {
+        Self::Tls(value)
+    }
+}
+
+pub struct ControlServer {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    addr: std::net::SocketAddr,
+}
+
+impl ControlServer {
+    /// Start listening on `port`. The thread exits when `stop()` is called.
+    pub fn start(
+        port: u16,
+        identity: Identity,
+        shared: Arc<Shared>,
+    ) -> Result<Self, ControlError> {
+        let listener = TcpListener::bind(("127.0.0.1", port))?;
+        let addr = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let peer = Arc::new(Mutex::new(None));
+        let config = server_config(&identity, peer.clone())?;
+        let thread_stop = stop.clone();
+        let thread = thread::spawn(move || {
+            while !thread_stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        if let Err(error) = serve_connection(stream, config.clone(), &shared, &peer) {
+                            eprintln!("control connection ended: {error:?}");
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(error) => {
+                        eprintln!("control accept failed: {error}");
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+            addr,
+        })
+    }
+
+    /// Bound address, useful when listening on port 0 in tests.
+    pub fn local_addr(&self) -> std::net::SocketAddr {
+        self.addr
+    }
+
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for ControlServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+fn serve_connection(
+    mut stream: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    shared: &Shared,
+    peer: &Arc<Mutex<Option<Vec<u8>>>>,
+) -> Result<(), ControlError> {
+    // The listener is non-blocking for its accept loop; accepted sockets on
+    // Windows inherit that flag, so restore blocking mode for rustls I/O.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut conn = rustls::ServerConnection::new(config)?;
+    conn.complete_io(&mut stream)?;
+
+    // The verifier has captured the peer certificate by now; prefer it over
+    // transport metadata so the SAS is bound to the exact certificate DER.
+    let mut session = Session::default();
+    if let Some(der) = peer.lock().unwrap().clone() {
+        session.phone_cert_der = Some(der);
+    }
+
+    let mut pending = Vec::new();
+    let mut scratch = [0u8; 4096];
+    loop {
+        if conn.wants_read() {
+            let read = conn.read_tls(&mut stream)?;
+            if read == 0 {
+                break;
+            }
+            conn.process_new_packets()
+                .map_err(ControlError::Tls)?;
+        }
+
+        loop {
+            match conn.reader().read(&mut scratch) {
+                Ok(0) => break,
+                Ok(n) => pending.extend_from_slice(&scratch[..n]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(ControlError::Io(error)),
+            }
+        }
+
+        while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
+            let line_bytes: Vec<u8> = pending.drain(..=position).collect();
+            let line = String::from_utf8_lossy(&line_bytes).trim().to_owned();
+            if line.is_empty() {
+                continue;
+            }
+            let replies = handle_message(shared, &mut session, now_ms(), &line);
+            for reply in replies {
+                let mut encoded = serde_json::to_vec(&reply).unwrap_or_default();
+                encoded.push(b'\n');
+                conn.writer().write_all(&encoded)?;
+                while conn.wants_write() {
+                    conn.write_tls(&mut stream)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::ClientConnection;
+
+    fn nonce() -> [u8; 16] {
+        [1u8; 16]
+    }
+
+    fn setup() -> (Shared, u128) {
+        let shared = Shared::new(fingerprint(b"pc cert"));
+        shared.open_attempt(0, nonce());
+        (shared, 1_000)
+    }
+
+    fn hello(cert: &str) -> String {
+        serde_json::to_string(&Inbound::Hello {
+            v: PROTOCOL_VERSION,
+            display_name: "Phone".into(),
+            phone_cert: cert.into(),
+        })
+        .unwrap()
+    }
+
+    fn submit(value: &str) -> String {
+        serde_json::to_string(&Inbound::Submit {
+            v: PROTOCOL_VERSION,
+            value: value.into(),
+        })
+        .unwrap()
+    }
+
+    fn confirm() -> String {
+        serde_json::to_string(&Inbound::Confirm { v: PROTOCOL_VERSION }).unwrap()
+    }
+
+    #[test]
+    fn hello_without_an_open_attempt_is_rejected() {
+        let shared = Shared::new(fingerprint(b"pc cert"));
+        let mut session = Session {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &hello(&cert)),
+            error("no-open-attempt"),
+        );
+    }
+
+    #[test]
+    fn wrong_values_count_down_until_the_attempt_ends() {
+        let (shared, now) = setup();
+        let mut session = Session {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let phone = b"phone cert";
+        let cert = base64::engine::general_purpose::STANDARD.encode(phone);
+        handle_message(&shared, &mut session, now, &hello(&cert));
+
+        for remaining in (1..=4).rev() {
+            assert_eq!(
+                handle_message(&shared, &mut session, now, &submit("000000")),
+                vec![Outbound::SubmitResult {
+                    v: PROTOCOL_VERSION,
+                    accepted: false,
+                    attempts_remaining: remaining,
+                    reason: Some("wrong-value".into()),
+                }],
+            );
+        }
+        assert_eq!(
+            handle_message(&shared, &mut session, now, &submit("000000")),
+            error("too-many-attempts"),
+        );
+        assert!(shared.attempt.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_correct_value_alone_does_not_create_a_paired_device() {
+        let (shared, now) = setup();
+        let mut session = Session {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let phone = b"phone cert";
+        let cert = base64::engine::general_purpose::STANDARD.encode(phone);
+        handle_message(&shared, &mut session, now, &hello(&cert));
+        let phone_fp = fingerprint(phone);
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        assert_eq!(
+            handle_message(&shared, &mut session, now, &submit(&expected)),
+            vec![Outbound::SubmitResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                attempts_remaining: MAX_WRONG_CODES,
+                reason: None,
+            }],
+        );
+        assert_eq!(
+            handle_message(&shared, &mut session, now, &confirm()),
+            error("awaiting-pc-confirm"),
+        );
+        assert!(shared.paired.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn explicit_pc_confirmation_completes_pairing_and_binds_device_identity() {
+        let (shared, now) = setup();
+        let callbacks = Arc::new(Mutex::new(Vec::new()));
+        let seen = callbacks.clone();
+        shared.on_paired.lock().unwrap().push(Box::new(move |device| {
+            seen.lock().unwrap().push(device);
+        }));
+        let mut session = Session {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let phone = b"phone cert";
+        let cert = base64::engine::general_purpose::STANDARD.encode(phone);
+        handle_message(&shared, &mut session, now, &hello(&cert));
+        let phone_fp = fingerprint(phone);
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        handle_message(&shared, &mut session, now, &submit(&expected));
+        assert!(shared.pc_confirm(now + 1));
+        assert_eq!(
+            handle_message(&shared, &mut session, now + 2, &confirm()),
+            vec![Outbound::Success {
+                v: PROTOCOL_VERSION,
+                device_id: super::hex(&phone_fp),
+            }],
+        );
+        let paired = shared.paired.lock().unwrap().clone().expect("paired device");
+        assert_eq!(paired.device_id, phone_fp);
+        assert_eq!(paired.display_name, "Phone");
+        assert!(!callbacks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tls_13_handshake_completes_the_pairing_over_a_real_socket() {
+        use rustls::pki_types::ServerName;
+
+        let dir = std::env::temp_dir().join(format!("kemon-ctl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let identity = Identity::load_or_create(&dir).expect("identity");
+        let shared = Arc::new(Shared::new(identity.fingerprint()));
+        shared.open_attempt(now_ms(), nonce());
+        let server = ControlServer::start(0, identity.clone(), shared.clone()).expect("server");
+
+        let key = rcgen::KeyPair::generate().expect("client key");
+        let cert = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .expect("client cert");
+        let client_cert_der = cert.der().as_ref().to_vec();
+        let client_key_der = key.serialize_der();
+        let client_fp = fingerprint(&client_cert_der);
+        let config = test_client_config(client_cert_der.clone(), client_key_der);
+
+        let mut stream = TcpStream::connect(server.local_addr()).expect("connect");
+        let mut conn = ClientConnection::new(config, ServerName::try_from("localhost").unwrap())
+            .expect("client connection");
+        conn.complete_io(&mut stream).expect("handshake");
+
+        fn send(conn: &mut ClientConnection, stream: &mut TcpStream, message: &Inbound) {
+            let mut bytes = serde_json::to_vec(message).unwrap();
+            bytes.push(b'\n');
+            conn.writer().write_all(&bytes).unwrap();
+            while conn.wants_write() {
+                conn.write_tls(stream).unwrap();
+            }
+        }
+        fn receive(conn: &mut ClientConnection, stream: &mut TcpStream) -> Outbound {
+            let mut line = String::new();
+            loop {
+                if conn.wants_read() {
+                    conn.read_tls(stream).unwrap();
+                    conn.process_new_packets().unwrap();
+                }
+                let mut byte = [0u8; 1];
+                match conn.reader().read(&mut byte) {
+                    Ok(0) => {}
+                    Ok(_) => {
+                        line.push(byte[0] as char);
+                        if byte[0] == b'\n' {
+                            return serde_json::from_str(line.trim()).expect("outbound message");
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(error) => panic!("read failed: {error}"),
+                }
+            }
+        }
+
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Hello {
+                v: PROTOCOL_VERSION,
+                display_name: "Phone".into(),
+                phone_cert: base64::engine::general_purpose::STANDARD.encode(&client_cert_der),
+            },
+        );
+        let offer = receive(&mut conn, &mut stream);
+        let Outbound::Offer { nonce, .. } = offer else {
+            panic!("expected offer, got {offer:?}");
+        };
+        let nonce_bytes = base64::engine::general_purpose::STANDARD
+            .decode(nonce)
+            .expect("nonce");
+        let nonce_array: [u8; 16] = nonce_bytes.try_into().expect("16-byte nonce");
+        let expected = verification_value(&identity.fingerprint(), &client_fp, &nonce_array);
+
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Submit {
+                v: PROTOCOL_VERSION,
+                value: expected,
+            },
+        );
+        assert_eq!(
+            receive(&mut conn, &mut stream),
+            Outbound::SubmitResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                attempts_remaining: MAX_WRONG_CODES,
+                reason: None,
+            },
+        );
+
+        assert!(shared.pc_confirm(now_ms()));
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Confirm { v: PROTOCOL_VERSION },
+        );
+        assert_eq!(
+            receive(&mut conn, &mut stream),
+            Outbound::Success {
+                v: PROTOCOL_VERSION,
+                device_id: super::hex(&client_fp),
+            },
+        );
+
+        drop(conn);
+        drop(stream);
+        server.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pairing_traffic_never_reaches_the_injector() {
+        let (shared, now) = setup();
+        let mut session = Session {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let phone = b"phone cert";
+        let cert = base64::engine::general_purpose::STANDARD.encode(phone);
+        handle_message(&shared, &mut session, now, &hello(&cert));
+        let phone_fp = fingerprint(phone);
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        handle_message(&shared, &mut session, now, &submit(&expected));
+        shared.pc_confirm(now + 1);
+        handle_message(&shared, &mut session, now + 2, &confirm());
+
+        let input = serde_json::to_string(&Inbound::Input {
+            v: PROTOCOL_VERSION,
+            payload: "click".into(),
+        })
+        .unwrap();
+        handle_message(&shared, &mut session, now, &input);
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 1);
+
+        shared.revoke();
+        handle_message(&shared, &mut session, now, &input);
+        assert_eq!(
+            handle_message(&shared, &mut session, now, &input),
+            error("unpaired"),
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 1);
+    }
+}

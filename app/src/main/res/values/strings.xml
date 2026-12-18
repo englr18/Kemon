@@ -10,4 +10,25 @@
     <string name="discovery_error">Discovery error: %1$s</string>
     <string name="status_online">Online</string>
     <string name="status_offline">Offline</string>
+
+    <!-- FR-03 Pairing -->
+    <string name="pair_device">Pair device</string>
+    <string name="pairing_title">Pair with PC</string>
+    <string name="pairing_subtitle">Open pairing on the PC, then scan its QR or enter the code.</string>
+    <string name="pairing_qr_tab">Scan QR</string>
+    <string name="pairing_code_tab">Enter code</string>
+    <string name="pairing_code_label">Six-digit code</string>
+    <string name="pairing_connect">Connect</string>
+    <string name="pairing_waiting">Waiting for the PC to confirm…</string>
+    <string name="pairing_success">Paired successfully</string>
+    <string name="pairing_mismatch">The code does not match the PC certificate. Pairing failed.</string>
+    <string name="pairing_wrong_code">Wrong code. Check the PC and try again.</string>
+    <string name="pairing_expired">The code expired. Open pairing again on the PC.</string>
+    <string name="pairing_qr_mismatch">The QR code does not match this PC. Pairing failed.</string>
+    <string name="pairing_error">Pairing failed: %1$s</string>
+    <string name="pairing_attempts_remaining">%1$d attempts remaining</string>
+    <string name="pairing_camera_denied">Camera permission is needed to scan a QR code.</string>
+    <string name="pairing_host">PC address</string>
+    <string name="pairing_port">Port</string>
+    <string name="pairing_back">Back</string>
 </resources>

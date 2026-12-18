@@ -1,15 +1,18 @@
 # Kemon developer setup
 
 This repository contains the Kemon 1.0 Phone app and desktop agent. FR-01 (mDNS device
-discovery) is implemented; pairing, input injection, settings, account, cloud and telemetry are
-not. The tray menu is still a placeholder.
+discovery) and FR-03 (Pairing) are implemented; input injection, settings, account, cloud and
+telemetry are not.
 
 - `app/` — Android Phone app: Kotlin + Jetpack Compose, package/application id `id.kemon`,
-  minSdk 26 (Android 8.0). The device list discovers running agents via DNS-SD.
+  minSdk 26 (Android 8.0). The device list discovers running agents via DNS-SD and a Phone can
+  pair by scanning the PC's QR code or entering its six-digit code.
 - `agent/` — desktop agent: one Rust binary for Windows and Linux. It advertises itself over
-  mDNS while running and has a tray icon with **Start**, **Stop** and **Quit**.
+  mDNS, runs a TLS 1.3 control server for Pairing, and has a tray icon for the pairing actions.
 
-The product spec is [SPEC.md](./SPEC.md). Discovery is issue #2; the scaffold is issue #15.
+The product spec is [SPEC.md](./SPEC.md); the cross-platform pairing wire format and
+Verification Value algorithm are in [docs/protocol/pairing.md](./docs/protocol/pairing.md).
+Discovery is issue #2; Pairing is issue #4; the scaffold is issue #15.
 
 ## Prerequisites
 
@@ -93,5 +96,10 @@ blocked multicast require the FR-02 manual IP connection; there is no internet r
 The list model already carries paired/last-used fields, but FR-01 has no source for them: until
 FR-03/FR-04 populate them, discovered PCs are ordered by online status and name.
 
-The advertised port currently has no listening control server — pairing and input channels are
-FR-03 onwards.
+FR-03 is covered by pure unit tests at the seams in `docs/protocol/pairing.md`: the
+Verification Value derivation (with a fixed cross-language vector), the Pairing Attempt state
+machine (two-minute expiry, five wrong codes, fresh value per attempt, no global lockout),
+the Paired Device store (identity-bound, cosmetic Display Name, revocation allows re-pairing)
+and the control handshake (mutual verification, no Paired Device on mismatch, pairing traffic
+gated away from the input injector). Both the Rust and Kotlin suites assert the same test
+vector, so the two platforms cannot silently drift apart.
