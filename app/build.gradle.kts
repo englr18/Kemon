@@ -54,4 +54,5 @@ dependencies {
     implementation(libs.conscrypt.android)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.junit)
 }

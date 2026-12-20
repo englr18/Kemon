@@ -17,11 +17,42 @@ sealed class PairingResult {
     data class Failure(val reason: String, val attemptsRemaining: Int? = null) : PairingResult()
 }
 
+sealed class BeginResult {
+    data class Started(
+        val nonce: ByteArray,
+        val pcFp: ByteArray,
+        /** Kept internal for the Phone's local check; never shown to the user. */
+        val expectedValue: String,
+    ) : BeginResult()
+    data class Failure(val reason: String) : BeginResult()
+}
+
+sealed class SubmitResult {
+    data object Accepted : SubmitResult()
+    data class Failure(val reason: String, val attemptsRemaining: Int? = null) : SubmitResult()
+}
+
+private class LiveSession(
+    val nonce: ByteArray,
+    val pcFp: ByteArray,
+    val expected: String,
+    val deadlineMs: Long,
+)
+
 /**
- * Drives one pairing over a [ControlChannel]. The Phone verifies the entered or
- * scanned value against the value it derives from both fingerprints **before**
- * submitting it; a mismatch fails immediately and creates no Paired Device.
- * Pairing traffic is never passed to the injector callback.
+ * Drives one pairing over one [ControlChannel] in stages:
+ *
+ * 1. [begin] connects and sends `hello` as soon as the user opens pairing on
+ *    the Phone. The PC can then show its dialog with the Display Name, the
+ *    Verification Value and the QR before the user enters anything.
+ * 2. [submit] verifies the entered/scanned value locally against the value
+ *    derived from both fingerprints, then sends `submit` on the same channel.
+ * 3. [waitForConfirmation] repeats `confirm` until the PC's single explicit
+ *    tray confirmation arrives or the attempt expires — so clicking Confirm
+ *    after the Phone submitted is not a race.
+ *
+ * A mismatch or any failure creates no Paired Device, and pairing traffic is
+ * never passed to the injector callback.
  */
 class PairingController(
     private val channel: ControlChannel,
@@ -29,14 +60,11 @@ class PairingController(
     private val store: PairedDeviceStore,
     private val injector: (String) -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val pause: (Long) -> Unit = { Thread.sleep(it) },
 ) {
-    fun pair(
-        host: String,
-        port: Int,
-        value: String,
-        scannedNonce: ByteArray? = null,
-        scannedPcFp: ByteArray? = null,
-    ): PairingResult {
+    private var session: LiveSession? = null
+
+    fun begin(host: String, port: Int): BeginResult {
         try {
             channel.connect(host, port)
             channel.send(
@@ -46,68 +74,121 @@ class PairingController(
                     Base64.getEncoder().encodeToString(identity.certificateDer),
                 ),
             )
-
             val offer = channel.receive()
             if (offer !is ControlMessage.Offer) {
-                return fail("no-open-attempt")
+                return beginFailure("no-open-attempt")
             }
             val nonce = runCatching { Base64.getDecoder().decode(offer.nonce) }.getOrNull()
-                ?: return fail("bad-nonce")
-            if (nonce.size != 16) return fail("bad-nonce")
+                ?: return beginFailure("bad-nonce")
+            if (nonce.size != 16) return beginFailure("bad-nonce")
 
             val pcFp = VerificationValue.fingerprint(channel.peerCertificateDer())
-            if (scannedNonce != null && !scannedNonce.contentEquals(nonce)) {
-                return fail("qr-nonce-mismatch")
-            }
-            if (scannedPcFp != null && !scannedPcFp.contentEquals(pcFp)) {
-                return fail("qr-certificate-mismatch")
-            }
-
             val expected = VerificationValue.derive(pcFp, identity.fingerprint, nonce)
-            // Local mutual check: never trust the displayed value alone.
-            if (!value.contentEquals(expected)) {
-                return fail("verification-value-mismatch")
-            }
-
-            channel.send(ControlMessage.Submit(ControlMessage.PROTOCOL_VERSION, value))
-            when (val result = channel.receive()) {
-                is ControlMessage.SubmitResult -> {
-                    if (!result.accepted) {
-                        return fail("wrong-value", result.attemptsRemaining)
-                    }
-                }
-                is ControlMessage.Error -> return fail(result.reason)
-                else -> return fail("unexpected-reply")
-            }
-
-            channel.send(ControlMessage.Confirm(ControlMessage.PROTOCOL_VERSION))
-            when (val result = channel.receive()) {
-                is ControlMessage.Success -> {
-                    val device = PairedDevice(
-                        deviceId = identity.fingerprint,
-                        displayName = identity.displayName,
-                        pcFp = pcFp,
-                        movementKey = VerificationValue.movementKey(
-                            pcFp, identity.fingerprint, nonce, identity.fingerprint,
-                        ),
-                        createdAtMs = clock(),
-                    )
-                    store.save(device)
-                    return PairingResult.Success(device)
-                }
-                is ControlMessage.Error -> return fail(result.reason)
-                else -> return fail("unexpected-reply")
-            }
-        } finally {
-            channel.close()
+            session = LiveSession(
+                nonce = nonce,
+                pcFp = pcFp,
+                expected = expected,
+                deadlineMs = clock() + PairingAttempt.TTL_MS,
+            )
+            return BeginResult.Started(nonce, pcFp, expected)
+        } catch (error: Exception) {
+            return beginFailure(error.message ?: "connection-failed")
         }
     }
 
-    private fun fail(
-        reason: String,
-        attemptsRemaining: Int? = null,
-    ): PairingResult.Failure {
-        // No Paired Device is created on any failure, and no input is injected.
-        return PairingResult.Failure(reason, attemptsRemaining)
+    fun submit(
+        value: String,
+        scannedNonce: ByteArray? = null,
+        scannedPcFp: ByteArray? = null,
+    ): SubmitResult {
+        val active = session ?: return SubmitResult.Failure("no-session")
+        if (scannedNonce != null && !scannedNonce.contentEquals(active.nonce)) {
+            return SubmitResult.Failure("qr-nonce-mismatch")
+        }
+        if (scannedPcFp != null && !scannedPcFp.contentEquals(active.pcFp)) {
+            return SubmitResult.Failure("qr-certificate-mismatch")
+        }
+        // The Phone never trusts the displayed value alone.
+        if (!value.contentEquals(active.expected)) {
+            return SubmitResult.Failure("verification-value-mismatch")
+        }
+        return try {
+            channel.send(ControlMessage.Submit(ControlMessage.PROTOCOL_VERSION, value))
+            when (val reply = channel.receive()) {
+                is ControlMessage.SubmitResult -> if (reply.accepted) {
+                    SubmitResult.Accepted
+                } else {
+                    SubmitResult.Failure("wrong-value", reply.attemptsRemaining)
+                }
+                is ControlMessage.Error -> SubmitResult.Failure(reply.reason)
+                else -> SubmitResult.Failure("unexpected-reply")
+            }
+        } catch (error: Exception) {
+            SubmitResult.Failure(error.message ?: "connection-failed")
+        }
+    }
+
+    /** Retry `confirm` until the PC confirms or the attempt expires. */
+    fun waitForConfirmation(): PairingResult {
+        val active = session ?: return PairingResult.Failure("no-session")
+        return try {
+            while (clock() < active.deadlineMs) {
+                channel.send(ControlMessage.Confirm(ControlMessage.PROTOCOL_VERSION))
+                when (val reply = channel.receive()) {
+                    is ControlMessage.Success -> {
+                        val device = PairedDevice(
+                            deviceId = identity.fingerprint,
+                            displayName = identity.displayName,
+                            pcFp = active.pcFp,
+                            movementKey = VerificationValue.movementKey(
+                                active.pcFp, identity.fingerprint, active.nonce, identity.fingerprint,
+                            ),
+                            createdAtMs = clock(),
+                        )
+                        store.save(device)
+                        finish()
+                        return PairingResult.Success(device)
+                    }
+                    is ControlMessage.Error if reply.reason == "awaiting-pc-confirm" -> {
+                        pause(CONFIRM_RETRY_MS)
+                    }
+                    is ControlMessage.Error -> {
+                        val reason = reply.reason
+                        finish()
+                        return PairingResult.Failure(reason)
+                    }
+                    else -> {
+                        finish()
+                        return PairingResult.Failure("unexpected-reply")
+                    }
+                }
+            }
+            finish()
+            PairingResult.Failure("attempt-expired")
+        } catch (error: Exception) {
+            val reason = error.message ?: "connection-failed"
+            finish()
+            PairingResult.Failure(reason)
+        }
+    }
+
+    /** Abandon an in-progress pairing (e.g. the user leaves the screen). */
+    fun cancel() {
+        finish()
+    }
+
+    private fun beginFailure(reason: String): BeginResult.Failure {
+        channel.close()
+        session = null
+        return BeginResult.Failure(reason)
+    }
+
+    private fun finish() {
+        channel.close()
+        session = null
+    }
+
+    companion object {
+        private const val CONFIRM_RETRY_MS = 500L
     }
 }

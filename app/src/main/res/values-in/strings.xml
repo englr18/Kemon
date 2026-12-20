@@ -19,6 +19,8 @@
     <string name="pairing_code_label">Kode enam digit</string>
     <string name="pairing_connect">Hubungkan</string>
     <string name="pairing_waiting">Menunggu konfirmasi dari PC…</string>
+    <string name="pairing_connecting">Menghubungkan ke PC…</string>
+    <string name="pairing_waiting_for_value">Terhubung. Menunggu kode atau QR dari PC…</string>
     <string name="pairing_success">Berhasil dipasangkan</string>
     <string name="pairing_mismatch">Kode tidak cocok dengan sertifikat PC. Tutup dialog, buka pasangan kembali di PC, lalu coba lagi.</string>
     <string name="pairing_wrong_code">Kode salah. Periksa PC dan coba lagi.</string>

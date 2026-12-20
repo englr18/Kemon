@@ -66,8 +66,12 @@ fun PairingScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var useQr by remember { mutableStateOf(true) }
     var code by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf(host) }
-    var portText by remember { mutableStateOf(port.toString()) }
+
+    // Open the TLS connection and say `hello` immediately, so the PC can show
+    // its dialog before the user has a code or QR to enter.
+    LaunchedEffect(host, port) { viewModel.start(host, port) }
+
+    val canEnter = state.phase == PairingPhase.WaitingForValue || state.phase == PairingPhase.Verifying
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
@@ -95,61 +99,13 @@ fun PairingScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm)) {
-                KemonButton(
-                    text = stringResource(R.string.pairing_qr_tab),
-                    onClick = { useQr = true },
-                    variant = if (useQr) KemonButtonVariant.Primary else KemonButtonVariant.Secondary,
-                )
-                KemonButton(
-                    text = stringResource(R.string.pairing_code_tab),
-                    onClick = { useQr = false },
-                    variant = if (useQr) KemonButtonVariant.Secondary else KemonButtonVariant.Primary,
-                )
-            }
-
-            if (useQr) {
-                QrScanner { raw ->
-                    QrPayload.decode(raw)?.let(viewModel::pairWithQr)
-                }
-            } else {
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    label = { Text(stringResource(R.string.pairing_host)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = portText,
-                    onValueChange = { portText = it.filter(Char::isDigit) },
-                    label = { Text(stringResource(R.string.pairing_port)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { input -> code = input.filter(Char::isDigit).take(6) },
-                    label = { Text(stringResource(R.string.pairing_code_label)) },
-                    singleLine = true,
-                    textStyle = KemonTheme.typography.monoLarge,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType = KeyboardType.NumberPassword,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                KemonButton(
-                    text = stringResource(R.string.pairing_connect),
-                    onClick = {
-                        val parsedPort = portText.toIntOrNull() ?: return@KemonButton
-                        viewModel.pairWithCode(address, parsedPort, code)
-                    },
-                    enabled = code.length == 6 && address.isNotBlank() && portText.toIntOrNull() != null,
-                )
-            }
-
             when (state.phase) {
                 PairingPhase.Connecting -> Text(
+                    text = stringResource(R.string.pairing_connecting),
+                    style = KemonTheme.typography.bodyMedium,
+                    color = KemonTheme.colors.onSurfaceVariant,
+                )
+                PairingPhase.WaitingForPc -> Text(
                     text = stringResource(R.string.pairing_waiting),
                     style = KemonTheme.typography.bodyMedium,
                     color = KemonTheme.colors.onSurfaceVariant,
@@ -173,7 +129,46 @@ fun PairingScreen(
                         )
                     }
                 }
-                PairingPhase.Idle, PairingPhase.Verifying -> Unit
+                PairingPhase.Idle, PairingPhase.Verifying, PairingPhase.WaitingForValue -> Unit
+            }
+
+            if (canEnter) {
+                Row(horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm)) {
+                    KemonButton(
+                        text = stringResource(R.string.pairing_qr_tab),
+                        onClick = { useQr = true },
+                        variant = if (useQr) KemonButtonVariant.Primary else KemonButtonVariant.Secondary,
+                    )
+                    KemonButton(
+                        text = stringResource(R.string.pairing_code_tab),
+                        onClick = { useQr = false },
+                        variant = if (useQr) KemonButtonVariant.Secondary else KemonButtonVariant.Primary,
+                    )
+                }
+
+                if (useQr) {
+                    QrScanner { raw ->
+                        QrPayload.decode(raw)?.let(viewModel::submitQr)
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { input -> code = input.filter(Char::isDigit).take(6) },
+                        label = { Text(stringResource(R.string.pairing_code_label)) },
+                        singleLine = true,
+                        textStyle = KemonTheme.typography.monoLarge,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = KeyboardType.NumberPassword,
+                        ),
+                        enabled = state.phase == PairingPhase.WaitingForValue,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    KemonButton(
+                        text = stringResource(R.string.pairing_connect),
+                        onClick = { viewModel.submitCode(code) },
+                        enabled = code.length == 6 && state.phase == PairingPhase.WaitingForValue,
+                    )
+                }
             }
         }
     }

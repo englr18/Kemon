@@ -32,21 +32,42 @@ class PairingControllerTest {
         Base64.getEncoder().encodeToString(nonce),
     )
 
+    private fun accepted() = ControlMessage.SubmitResult(
+        ControlMessage.PROTOCOL_VERSION,
+        true,
+        PairingAttempt.MAX_WRONG_CODES,
+    )
+
+    private fun success() = ControlMessage.Success(
+        ControlMessage.PROTOCOL_VERSION,
+        identity.fingerprint.joinToString("") { "%02x".format(it) },
+    )
+
     @Test
-    fun `a verified pairing stores the device and never injects input`() {
+    fun `hello is sent before any code is entered and the dialog can then be shown`() {
+        val store = InMemoryPairedDeviceStore()
+        val channel = FakeChannel(pcCert, listOf(offer(), accepted(), success()))
+        val controller = PairingController(channel, identity, store, clock = { 10L })
+
+        val begun = controller.begin("192.168.1.20", 47840)
+
+        assertTrue(begun is BeginResult.Started)
+        assertEquals(expected, (begun as BeginResult.Started).expectedValue)
+        assertEquals(1, channel.sent.size)
+        assertTrue(channel.sent.single() is ControlMessage.Hello)
+        assertTrue(store.all().isEmpty())
+    }
+
+    @Test
+    fun `the full flow stores a paired device and never injects input`() {
         val store = InMemoryPairedDeviceStore()
         val injected = mutableListOf<String>()
-        val channel = FakeChannel(
-            pcCert,
-            listOf(
-                offer(),
-                ControlMessage.SubmitResult(1, true, 5),
-                ControlMessage.Success(1, identity.idHexString()),
-            ),
-        )
+        val channel = FakeChannel(pcCert, listOf(offer(), accepted(), success()))
         val controller = PairingController(channel, identity, store, injected::add, clock = { 99L })
 
-        val result = controller.pair("192.168.1.20", 47840, expected)
+        controller.begin("host", 47840)
+        assertEquals(SubmitResult.Accepted, controller.submit(expected))
+        val result = controller.waitForConfirmation()
 
         assertTrue(result is PairingResult.Success)
         val device = (result as PairingResult.Success).device
@@ -55,20 +76,24 @@ class PairingControllerTest {
         assertEquals(99L, device.createdAtMs)
         assertEquals(1, store.all().size)
         assertTrue(injected.isEmpty())
+        assertTrue(channel.sent.filterIsInstance<ControlMessage.Confirm>().size == 1)
         assertTrue(channel.closed)
     }
 
     @Test
-    fun `a mismatched value fails immediately without creating a paired device`() {
+    fun `a mismatch fails at submit without creating a paired device`() {
         val store = InMemoryPairedDeviceStore()
         val channel = FakeChannel(pcCert, listOf(offer()))
         val controller = PairingController(channel, identity, store)
 
-        val result = controller.pair("host", 47840, "000000")
+        controller.begin("host", 47840)
 
-        assertEquals(PairingResult.Failure("verification-value-mismatch"), result)
-        assertTrue(store.all().isEmpty())
+        assertEquals(
+            SubmitResult.Failure("verification-value-mismatch"),
+            controller.submit("000000"),
+        )
         assertTrue(channel.sent.none { it is ControlMessage.Submit })
+        assertTrue(store.all().isEmpty())
     }
 
     @Test
@@ -80,45 +105,87 @@ class PairingControllerTest {
         )
         val controller = PairingController(channel, identity, store)
 
-        assertEquals(
-            PairingResult.Failure("wrong-value", 4),
-            controller.pair("host", 47840, expected),
-        )
+        controller.begin("host", 47840)
+
+        assertEquals(SubmitResult.Failure("wrong-value", 4), controller.submit(expected))
         assertTrue(store.all().isEmpty())
     }
 
     @Test
-    fun `pairing is rejected when no attempt is open and input is never injected`() {
+    fun `scanning a different nonce or certificate fails before submit`() {
         val store = InMemoryPairedDeviceStore()
-        val injected = mutableListOf<String>()
+        val nonceChannel = FakeChannel(pcCert, listOf(offer()))
+        val nonceController = PairingController(nonceChannel, identity, store)
+        nonceController.begin("host", 47840)
+        assertEquals(
+            SubmitResult.Failure("qr-nonce-mismatch"),
+            nonceController.submit(expected, ByteArray(16) { 9 }),
+        )
+
+        val fpChannel = FakeChannel(pcCert, listOf(offer()))
+        val fpController = PairingController(fpChannel, identity, store)
+        fpController.begin("host", 47840)
+        assertEquals(
+            SubmitResult.Failure("qr-certificate-mismatch"),
+            fpController.submit(expected, null, ByteArray(32) { 9 }),
+        )
+    }
+
+    @Test
+    fun `phone retrying confirm after submitting succeeds once the pc confirms`() {
+        val store = InMemoryPairedDeviceStore()
+        val channel = FakeChannel(
+            pcCert,
+            listOf(
+                offer(),
+                accepted(),
+                ControlMessage.Error(1, "awaiting-pc-confirm"),
+                success(),
+            ),
+        )
+        val controller = PairingController(channel, identity, store, clock = { 1_000L }, pause = {})
+
+        controller.begin("host", 47840)
+        assertEquals(SubmitResult.Accepted, controller.submit(expected))
+        val result = controller.waitForConfirmation()
+
+        assertTrue(result is PairingResult.Success)
+        assertEquals(2, channel.sent.filterIsInstance<ControlMessage.Confirm>().size)
+        assertEquals(1, store.all().size)
+    }
+
+    @Test
+    fun `confirm retries stop when the attempt expires`() {
+        val store = InMemoryPairedDeviceStore()
+        val channel = FakeChannel(
+            pcCert,
+            listOf(offer(), accepted(), ControlMessage.Error(1, "awaiting-pc-confirm")),
+        )
+        var time = 0L
+        val controller = PairingController(
+            channel,
+            identity,
+            store,
+            clock = { time += 60_000L; time },
+            pause = {},
+        )
+
+        controller.begin("host", 47840)
+        assertEquals(SubmitResult.Accepted, controller.submit(expected))
+
+        assertEquals(PairingResult.Failure("attempt-expired"), controller.waitForConfirmation())
+        assertTrue(store.all().isEmpty())
+    }
+
+    @Test
+    fun `pairing with no open attempt is rejected before the value is needed`() {
+        val store = InMemoryPairedDeviceStore()
         val channel = FakeChannel(pcCert, listOf(ControlMessage.Error(1, "no-open-attempt")))
-        val controller = PairingController(channel, identity, store, injected::add)
 
         assertEquals(
-            PairingResult.Failure("no-open-attempt"),
-            controller.pair("host", 47840, expected),
+            BeginResult.Failure("no-open-attempt"),
+            PairingController(channel, identity, store).begin("host", 47840),
         )
-        assertTrue(injected.isEmpty())
         assertTrue(store.all().isEmpty())
     }
-
-    @Test
-    fun `a scanned nonce or certificate that does not match the handshake fails`() {
-        val store = InMemoryPairedDeviceStore()
-        val wrongNonce = FakeChannel(pcCert, listOf(offer()))
-        assertEquals(
-            PairingResult.Failure("qr-nonce-mismatch"),
-            PairingController(wrongNonce, identity, store)
-                .pair("host", 47840, expected, scannedNonce = ByteArray(16) { 9 }),
-        )
-        val wrongFp = FakeChannel(pcCert, listOf(offer()))
-        assertEquals(
-            PairingResult.Failure("qr-certificate-mismatch"),
-            PairingController(wrongFp, identity, store)
-                .pair("host", 47840, expected, scannedPcFp = ByteArray(32) { 9 }),
-        )
-    }
-
-    private fun DeviceIdentity.idHexString() =
-        fingerprint.joinToString("") { "%02x".format(it) }
 }

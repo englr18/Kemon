@@ -20,6 +20,8 @@
     <string name="pairing_code_label">Six-digit code</string>
     <string name="pairing_connect">Connect</string>
     <string name="pairing_waiting">Waiting for the PC to confirm…</string>
+    <string name="pairing_connecting">Connecting to the PC…</string>
+    <string name="pairing_waiting_for_value">Connected. Waiting for the code or QR on the PC…</string>
     <string name="pairing_success">Paired successfully</string>
     <string name="pairing_mismatch">The code does not match the PC certificate. Close the dialog, reopen pairing on the PC and try again.</string>
     <string name="pairing_wrong_code">Wrong code. Check the PC and try again.</string>

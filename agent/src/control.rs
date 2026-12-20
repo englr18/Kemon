@@ -815,6 +815,45 @@ mod tests {
     }
 
     #[test]
+    fn phone_confirm_before_the_pc_click_still_succeeds_after_the_click() {
+        let (shared, now) = setup();
+        let mut session = Session {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        handle_message(&shared, &mut session, now, &hello(&cert));
+        let phone_fp = fingerprint(b"phone cert");
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        assert_eq!(
+            handle_message(&shared, &mut session, now, &submit(&expected)),
+            vec![Outbound::SubmitResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                attempts_remaining: MAX_WRONG_CODES,
+                reason: None,
+            }],
+        );
+        assert_eq!(
+            handle_message(&shared, &mut session, now + 1, &confirm()),
+            error("awaiting-pc-confirm"),
+        );
+        assert!(shared.paired.lock().unwrap().is_empty());
+
+        // The PC clicks Confirm after the Phone already submitted. The Phone
+        // retries Confirm on the same connection and succeeds.
+        assert!(shared.pc_confirm(now + 2));
+        assert_eq!(
+            handle_message(&shared, &mut session, now + 3, &confirm()),
+            vec![Outbound::Success {
+                v: PROTOCOL_VERSION,
+                device_id: super::hex(&phone_fp),
+            }],
+        );
+        assert_eq!(shared.paired.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn explicit_pc_confirmation_completes_pairing_and_binds_device_identity() {
         let (shared, now) = setup();
         let callbacks = Arc::new(Mutex::new(Vec::new()));

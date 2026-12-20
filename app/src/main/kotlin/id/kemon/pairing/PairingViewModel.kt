@@ -3,15 +3,25 @@ package id.kemon.pairing
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import id.kemon.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import id.kemon.R
 
-enum class PairingPhase { Idle, Connecting, Verifying, Success, Error }
+enum class PairingPhase {
+    Idle,
+    Connecting,
+    /** TLS is open and the PC is showing its dialog; waiting for code/QR input. */
+    WaitingForValue,
+    Verifying,
+    /** Value accepted; repeating `confirm` until the PC clicks Confirm. */
+    WaitingForPc,
+    Success,
+    Error,
+}
 
 data class PairingUiState(
     val phase: PairingPhase = PairingPhase.Idle,
@@ -27,46 +37,66 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     private val store = SharedPreferencesPairedDeviceStore(app)
     private val _state = MutableStateFlow(PairingUiState())
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
+    private var controller: PairingController? = null
 
     fun pairedDevices(): List<PairedDevice> = store.all()
 
-    /** Numeric-code fallback. */
-    fun pairWithCode(host: String, port: Int, value: String) {
-        runPairing(host, port, value, null, null)
-    }
-
-    /** QR is primary: the scanned payload supplies host, port, value and both SAS inputs. */
-    fun pairWithQr(payload: QrPayload) {
-        runPairing(
-            payload.host,
-            payload.port,
-            payload.value,
-            payload.nonce,
-            payload.pcFp,
-        )
-    }
-
-    fun revoke(deviceId: ByteArray) {
-        store.revoke(deviceId)
-    }
-
-    private fun runPairing(
-        host: String,
-        port: Int,
-        value: String,
-        nonce: ByteArray?,
-        pcFp: ByteArray?,
-    ) {
+    /**
+     * Opens the TLS connection and sends `hello` immediately when the user
+     * taps a PC, so the PC can show the dialog before a code is entered.
+     */
+    fun start(host: String, port: Int) {
+        if (_state.value.phase != PairingPhase.Idle) return
         _state.value = PairingUiState(PairingPhase.Connecting)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val channel = TlsControlChannel(identity.sslContext())
-                    PairingController(channel, identity, store).pair(host, port, value, nonce, pcFp)
-                }.getOrElse { error ->
-                    PairingResult.Failure(error.message ?: "connection-failed")
-                }
+                val active = PairingController(TlsControlChannel(identity.sslContext()), identity, store)
+                val begin = runCatching { active.begin(host, port) }
+                    .getOrElse { BeginResult.Failure(it.message ?: "connection-failed") }
+                if (begin is BeginResult.Started) controller = active
+                begin
             }
+            when (result) {
+                is BeginResult.Started -> _state.value = PairingUiState(PairingPhase.WaitingForValue)
+                is BeginResult.Failure -> _state.value = PairingUiState(
+                    phase = PairingPhase.Error,
+                    message = messageFor(result.reason),
+                )
+            }
+        }
+    }
+
+    /** Numeric-code fallback on the already-open connection. */
+    fun submitCode(value: String) = submit(value, null, null)
+
+    /** QR is primary: the scanned payload supplies the value and both SAS inputs. */
+    fun submitQr(payload: QrPayload) = submit(payload.value, payload.nonce, payload.pcFp)
+
+    private fun submit(value: String, nonce: ByteArray?, pcFp: ByteArray?) {
+        val active = controller ?: return
+        if (_state.value.phase != PairingPhase.WaitingForValue) return
+        _state.value = PairingUiState(PairingPhase.Verifying)
+        viewModelScope.launch {
+            val accepted = withContext(Dispatchers.IO) {
+                runCatching { active.submit(value, nonce, pcFp) }
+                    .getOrElse { SubmitResult.Failure(it.message ?: "connection-failed") }
+            }
+            if (accepted is SubmitResult.Failure) {
+                controller = null
+                _state.value = PairingUiState(
+                    phase = PairingPhase.Error,
+                    message = messageFor(accepted.reason),
+                    attemptsRemaining = accepted.attemptsRemaining,
+                )
+                return@launch
+            }
+
+            _state.value = PairingUiState(PairingPhase.WaitingForPc)
+            val result = withContext(Dispatchers.IO) {
+                runCatching { active.waitForConfirmation() }
+                    .getOrElse { PairingResult.Failure(it.message ?: "connection-failed") }
+            }
+            controller = null
             _state.value = when (result) {
                 is PairingResult.Success -> PairingUiState(
                     phase = PairingPhase.Success,
@@ -80,6 +110,16 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+    }
+
+    fun revoke(deviceId: ByteArray) {
+        store.revoke(deviceId)
+    }
+
+    override fun onCleared() {
+        controller?.cancel()
+        controller = null
+        super.onCleared()
     }
 
     private fun messageFor(reason: String): String = when (reason) {

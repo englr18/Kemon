@@ -93,21 +93,30 @@ Base64 values are standard base64 (with padding); hex values are lowercase.
 
 Ordering:
 
-1. Phone connects and sends `hello`. If no attempt is open, PC replies
-   `error{reason:"no-open-attempt"}` and closes.
-2. PC replies `offer{nonce}`. Phone fingerprints the PC certificate seen in the
-   TLS handshake, computes `derived = VerificationValue(phoneFp, pcFp, nonce)`.
-3. The user enters or scans `value`. Phone **must** compare it to `derived`
-   locally; a mismatch fails Pairing immediately and creates no Paired Device.
-   It then sends `submit{value}`.
-4. PC compares `value` to its own expected value: a wrong value increments the
+1. User opens pairing on the PC tray. This creates the attempt; no dialog value
+   exists yet because the Phone's certificate is not known.
+2. User taps the PC on the Phone. The Phone opens TLS and sends `hello`
+   **immediately**, before the user has any code or QR. If no attempt is open,
+   PC replies `error{reason:"no-open-attempt"}` and closes.
+3. PC replies `offer{nonce}`. It now knows the Phone's Display Name and can show
+   the confirmation dialog with the six-digit Verification Value and the QR
+   (same value beside it). Phone fingerprints the PC certificate seen in the TLS
+   handshake, computes `derived = VerificationValue(phoneFp, pcFp, nonce)`, and
+   waits for the user to enter or scan `value`.
+4. The user enters or scans `value` from the PC dialog. Phone **must** compare it
+   to `derived` locally; a mismatch fails Pairing immediately and creates no
+   Paired Device. It then sends `submit{value}` on the **same connection**.
+5. PC compares `value` to its own expected value: a wrong value increments the
    attempt's wrong-code counter and returns `submit_result{accepted:false,...}`;
    a correct value returns `submit_result{accepted:true,...}`.
-5. After an accepted submit, Phone sends `confirm`. PC accepts only if the user
-   has also pressed Confirm on the PC dialog (`pcConfirmed`) — this is the one
-   explicit PC confirmation in both flows. On success PC stores the Paired
-   Device, replies `success{deviceId}` and ends the attempt; Phone stores its
-   trust material.
+6. After an accepted submit, Phone sends `confirm`. PC accepts only if the user
+   has also clicked Confirm in the tray (`pcConfirmed`) — the one explicit PC
+   confirmation in both flows. If the click has not happened yet, PC replies
+   `error{reason:"awaiting-pc-confirm"}`; the Phone retries `confirm` on the same
+   connection (about every 500 ms) until the click arrives or the attempt
+   expires. This makes the ordering of the Phone submit and the PC click
+   irrelevant. On success PC stores the Paired Device, replies
+   `success{deviceId}` and ends the attempt; Phone stores its trust material.
 
 `hello` while paired but with a Device Identity matching an existing Paired
 Device, or any non-pairing input message from an unpaired device, is rejected by
