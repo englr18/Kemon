@@ -77,7 +77,7 @@ fn show_pairing_dialog(payload: &QrPayload, value: &str, display_name: &str) {
          <p>Phone: <strong>{safe_name}</strong></p>\
          <p>Verification code: <strong style=\"font-family:monospace;font-size:32px;letter-spacing:4px\">{value}</strong></p>\
          <p>Scan this QR with the Phone, or enter the code above.</p>\
-         <img alt=\"Pairing QR code\" style=\"border:1px solid #ccc\" \
+         <img alt=\"Pairing QR code\" style=\"display:block;width:100%;height:auto;max-width:100%;border:1px solid #ccc;image-rendering:pixelated\" \
          src=\"data:image/png;base64,{}\"></body></html>",
         base64::engine::general_purpose::STANDARD.encode(png),
     );

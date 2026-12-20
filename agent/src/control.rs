@@ -24,6 +24,11 @@ use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u8 = 1;
 
+/// Socket reads are polled, not given a hard 5-second deadline: a Pairing
+/// Attempt lives for two minutes and the user may pause that whole time.
+/// On a timeout we keep the connection while the attempt is still valid.
+pub const READ_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum Inbound {
@@ -136,6 +141,19 @@ impl Shared {
 
     pub fn has_paired_device(&self) -> bool {
         !self.paired.lock().unwrap().is_empty()
+    }
+
+    /// True while a Pairing Attempt is live (or a Paired Device already exists).
+    /// A socket read timeout must never end a live pairing session: the user
+    /// needs human time to read the dialog and enter/scan the value.
+    pub fn pairing_window_open(&self, now_ms: u128) -> bool {
+        let attempt_open = self
+            .attempt
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|attempt| attempt.is_open() && !attempt.is_expired(now_ms));
+        attempt_open || self.has_paired_device()
     }
 
     pub fn revoke(&self) {
@@ -531,6 +549,17 @@ impl ControlServer {
         identity: Identity,
         shared: Arc<Shared>,
     ) -> Result<Self, ControlError> {
+        Self::start_with_poll_interval(port, identity, shared, READ_POLL_INTERVAL)
+    }
+
+    /// Test seam: a short read-poll interval proves that a pause longer than
+    /// the socket timeout does not close a live pairing session.
+    pub fn start_with_poll_interval(
+        port: u16,
+        identity: Identity,
+        shared: Arc<Shared>,
+        poll: Duration,
+    ) -> Result<Self, ControlError> {
         // Bind all local interfaces: mDNS advertises the LAN address, and a
         // Phone on the same subnet must be able to reach the control server.
         let listener = TcpListener::bind(("0.0.0.0", port))?;
@@ -544,7 +573,13 @@ impl ControlServer {
             while !thread_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        if let Err(error) = serve_connection(stream, config.clone(), &shared, &peer) {
+                        if let Err(error) = serve_connection(
+                            stream,
+                            config.clone(),
+                            &shared,
+                            &peer,
+                            poll,
+                        ) {
                             eprintln!("control connection ended: {error:?}");
                         }
                     }
@@ -612,12 +647,15 @@ fn serve_connection(
     config: Arc<rustls::ServerConfig>,
     shared: &Shared,
     peer: &Arc<Mutex<Option<Vec<u8>>>>,
+    poll: Duration,
 ) -> Result<(), ControlError> {
     // The listener is non-blocking for its accept loop; accepted sockets on
     // Windows inherit that flag, so restore blocking mode for rustls I/O.
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    // A short poll is only a chance to re-check the Pairing Attempt, never a
+    // deadline for human input. The attempt's two-minute expiry ends the session.
+    stream.set_read_timeout(Some(poll))?;
+    stream.set_write_timeout(Some(Duration::from_millis(ATTEMPT_TTL_MS as u64)))?;
     let mut conn = rustls::ServerConnection::new(config)?;
     conn.complete_io(&mut stream)?;
 
@@ -632,9 +670,18 @@ fn serve_connection(
     let mut scratch = [0u8; 4096];
     loop {
         if conn.wants_read() {
-            let read = conn.read_tls(&mut stream)?;
-            if read == 0 {
-                break;
+            match conn.read_tls(&mut stream) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    // Human pause between offer and submit: keep the session
+                    // alive while the Pairing Attempt is still valid.
+                    if shared.pairing_window_open(now_ms()) {
+                        continue;
+                    }
+                    break;
+                }
+                Err(error) => return Err(ControlError::Io(error)),
             }
             conn.process_new_packets()
                 .map_err(ControlError::Tls)?;
@@ -676,6 +723,67 @@ mod tests {
 
     use std::sync::atomic::AtomicU64;
     static TEST_DIR_N: AtomicU64 = AtomicU64::new(0);
+
+    fn send(conn: &mut ClientConnection, stream: &mut TcpStream, message: &Inbound) {
+        let mut bytes = serde_json::to_vec(message).unwrap();
+        bytes.push(b'\n');
+        conn.writer().write_all(&bytes).unwrap();
+        while conn.wants_write() {
+            conn.write_tls(stream).unwrap();
+        }
+    }
+
+    fn receive(conn: &mut ClientConnection, stream: &mut TcpStream) -> Outbound {
+        let mut line = String::new();
+        loop {
+            if conn.wants_read() {
+                conn.read_tls(stream).unwrap();
+                conn.process_new_packets().unwrap();
+            }
+            let mut byte = [0u8; 1];
+            match conn.reader().read(&mut byte) {
+                Ok(0) => {}
+                Ok(_) => {
+                    line.push(byte[0] as char);
+                    if byte[0] == b'\n' {
+                        return serde_json::from_str(line.trim()).expect("outbound message");
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("read failed: {error}"),
+            }
+        }
+    }
+
+    /// A TLS client with its own self-signed identity, pointed at a test server.
+    fn connect_client(server: &ControlServer) -> (ClientConnection, TcpStream, Vec<u8>) {
+        use rustls::pki_types::ServerName;
+
+        let key = rcgen::KeyPair::generate().expect("client key");
+        let cert = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .expect("client cert");
+        let der = cert.der().as_ref().to_vec();
+        let config = test_client_config(der.clone(), key.serialize_der());
+        let addr = std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            server.local_addr().port(),
+        );
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let conn = ClientConnection::new(config, ServerName::try_from("localhost").unwrap())
+            .expect("client connection");
+        let mut conn = conn;
+        conn.complete_io(&mut stream).expect("handshake");
+        (conn, stream, der)
+    }
+
+    fn hello_message(cert_der: &[u8]) -> Inbound {
+        Inbound::Hello {
+            v: PROTOCOL_VERSION,
+            display_name: "Phone".into(),
+            phone_cert: base64::engine::general_purpose::STANDARD.encode(cert_der),
+        }
+    }
 
     fn new_shared() -> Shared {
         let n = TEST_DIR_N.fetch_add(1, Ordering::Relaxed);
@@ -916,8 +1024,6 @@ mod tests {
 
     #[test]
     fn tls_13_handshake_completes_the_pairing_over_a_real_socket() {
-        use rustls::pki_types::ServerName;
-
         let dir = std::env::temp_dir().join(format!("kemon-ctl-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let identity = Identity::load_or_create(&dir).expect("identity");
@@ -925,64 +1031,10 @@ mod tests {
         shared.open_attempt(now_ms(), nonce());
         let server = ControlServer::start(0, identity.clone(), shared.clone()).expect("server");
 
-        let key = rcgen::KeyPair::generate().expect("client key");
-        let cert = rcgen::CertificateParams::default()
-            .self_signed(&key)
-            .expect("client cert");
-        let client_cert_der = cert.der().as_ref().to_vec();
-        let client_key_der = key.serialize_der();
+        let (mut conn, mut stream, client_cert_der) = connect_client(&server);
         let client_fp = fingerprint(&client_cert_der);
-        let config = test_client_config(client_cert_der.clone(), client_key_der);
 
-        // The server binds all interfaces; the test dials loopback.
-        let test_addr = std::net::SocketAddr::new(
-            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-            server.local_addr().port(),
-        );
-        let mut stream = TcpStream::connect(test_addr).expect("connect");
-        let mut conn = ClientConnection::new(config, ServerName::try_from("localhost").unwrap())
-            .expect("client connection");
-        conn.complete_io(&mut stream).expect("handshake");
-
-        fn send(conn: &mut ClientConnection, stream: &mut TcpStream, message: &Inbound) {
-            let mut bytes = serde_json::to_vec(message).unwrap();
-            bytes.push(b'\n');
-            conn.writer().write_all(&bytes).unwrap();
-            while conn.wants_write() {
-                conn.write_tls(stream).unwrap();
-            }
-        }
-        fn receive(conn: &mut ClientConnection, stream: &mut TcpStream) -> Outbound {
-            let mut line = String::new();
-            loop {
-                if conn.wants_read() {
-                    conn.read_tls(stream).unwrap();
-                    conn.process_new_packets().unwrap();
-                }
-                let mut byte = [0u8; 1];
-                match conn.reader().read(&mut byte) {
-                    Ok(0) => {}
-                    Ok(_) => {
-                        line.push(byte[0] as char);
-                        if byte[0] == b'\n' {
-                            return serde_json::from_str(line.trim()).expect("outbound message");
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(error) => panic!("read failed: {error}"),
-                }
-            }
-        }
-
-        send(
-            &mut conn,
-            &mut stream,
-            &Inbound::Hello {
-                v: PROTOCOL_VERSION,
-                display_name: "Phone".into(),
-                phone_cert: base64::engine::general_purpose::STANDARD.encode(&client_cert_der),
-            },
-        );
+        send(&mut conn, &mut stream, &hello_message(&client_cert_der));
         let offer = receive(&mut conn, &mut stream);
         let Outbound::Offer { nonce, .. } = offer else {
             panic!("expected offer, got {offer:?}");
@@ -1062,5 +1114,91 @@ mod tests {
             error("unpaired"),
         );
         assert_eq!(*shared.injector_calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_pause_longer_than_the_read_poll_keeps_the_pairing_session_alive() {
+        // Old behaviour: a 5-second read timeout ended the connection while
+        // the user was still reading the PC dialog. Here the poll is 20 ms and
+        // the pause is 120 ms — far longer than the timeout — yet the same
+        // connection must survive through submit, confirm and success.
+        let dir = std::env::temp_dir().join(format!("kemon-pause-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let identity = Identity::load_or_create(&dir).expect("identity");
+        let shared = Arc::new(Shared::new(identity.fingerprint(), dir.clone()));
+        shared.open_attempt(now_ms(), nonce());
+        let server = ControlServer::start_with_poll_interval(
+            0,
+            identity.clone(),
+            shared.clone(),
+            Duration::from_millis(20),
+        )
+        .expect("server");
+
+        let (mut conn, mut stream, client_cert_der) = connect_client(&server);
+        let client_fp = fingerprint(&client_cert_der);
+        send(&mut conn, &mut stream, &hello_message(&client_cert_der));
+        let Outbound::Offer { nonce, .. } = receive(&mut conn, &mut stream) else {
+            panic!("expected offer");
+        };
+        let nonce_array: [u8; 16] = base64::engine::general_purpose::STANDARD
+            .decode(nonce)
+            .expect("nonce")
+            .try_into()
+            .expect("16-byte nonce");
+        let expected = verification_value(&identity.fingerprint(), &client_fp, &nonce_array);
+
+        // Human pause: longer than five seconds in production; scaled down here
+        // via the injected poll interval so the test stays fast.
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(shared.pairing_window_open(now_ms()));
+
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Submit {
+                v: PROTOCOL_VERSION,
+                value: expected.clone(),
+            },
+        );
+        assert_eq!(
+            receive(&mut conn, &mut stream),
+            Outbound::SubmitResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                attempts_remaining: MAX_WRONG_CODES,
+                reason: None,
+            },
+        );
+
+        assert!(shared.pc_confirm(now_ms()));
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Confirm { v: PROTOCOL_VERSION },
+        );
+        assert_eq!(
+            receive(&mut conn, &mut stream),
+            Outbound::Success {
+                v: PROTOCOL_VERSION,
+                device_id: super::hex(&client_fp),
+            },
+        );
+        assert_eq!(shared.paired.lock().unwrap().len(), 1);
+
+        drop(conn);
+        drop(stream);
+        server.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_live_pairing_window_outlives_a_five_second_read_timeout() {
+        assert!(READ_POLL_INTERVAL < Duration::from_secs(5));
+        let shared = new_shared();
+        let opened = now_ms();
+        shared.open_attempt(opened, nonce());
+        assert!(shared.pairing_window_open(opened + 5_001));
+        assert!(!shared.pairing_window_open(opened + ATTEMPT_TTL_MS));
     }
 }

@@ -2,7 +2,6 @@ package id.kemon.ui.pairing
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -11,10 +10,12 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,6 +32,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
@@ -203,11 +206,11 @@ private fun QrScanner(onDetected: (String) -> Unit) {
 
     val previewView = remember {
         PreviewView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (220 * context.resources.displayMetrics.density).toInt(),
-            )
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            // A TextureView participates in the normal View draw order and
+            // respects the fixed Compose height. The default SurfaceView is
+            // a separate layer that painted over the QR/Code tabs.
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
 
@@ -251,5 +254,19 @@ private fun QrScanner(onDetected: (String) -> Unit) {
         }
     }
 
-    AndroidView({ previewView }, modifier = Modifier.fillMaxWidth())
+    // Compose owns the size and clips the camera layer: it can never grow over
+    // the QR/Code tabs, even while the camera is active.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(CAMERA_PREVIEW_HEIGHT)
+            .clip(RectangleShape),
+    ) {
+        AndroidView(
+            factory = { previewView },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
+
+private val CAMERA_PREVIEW_HEIGHT = 220.dp

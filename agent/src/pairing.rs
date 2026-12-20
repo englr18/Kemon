@@ -132,39 +132,50 @@ impl QrPayload {
 }
 
 /// Minimal 3x5 bitmap font for the digits, so the code can be drawn beside the
-/// QR without pulling in a font-rendering stack.
-const DIGITS: [[u8; 3]; 10] = [
-    [0b111, 0b101, 0b111], // 0
-    [0b010, 0b010, 0b010], // 1
-    [0b111, 0b011, 0b111], // 2
-    [0b111, 0b011, 0b011], // 3
-    [0b101, 0b111, 0b001], // 4
-    [0b111, 0b110, 0b111], // 5
-    [0b111, 0b110, 0b110], // 6  (distinct from 5 at the middle row)
-    [0b100, 0b100, 0b111], // 7
-    [0b111, 0b111, 0b111], // 8
-    [0b111, 0b011, 0b111], // 9
+/// QR without pulling in a font-rendering stack. Rows run top to bottom;
+/// bit 2 is the leftmost column.
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111], // 0
+    [0b010, 0b110, 0b010, 0b010, 0b111], // 1
+    [0b111, 0b001, 0b111, 0b100, 0b111], // 2
+    [0b111, 0b001, 0b111, 0b001, 0b111], // 3
+    [0b101, 0b101, 0b111, 0b001, 0b001], // 4
+    [0b111, 0b100, 0b111, 0b001, 0b111], // 5
+    [0b111, 0b100, 0b111, 0b101, 0b111], // 6
+    [0b111, 0b001, 0b010, 0b010, 0b010], // 7
+    [0b111, 0b101, 0b111, 0b101, 0b111], // 8
+    [0b111, 0b101, 0b111, 0b001, 0b111], // 9
 ];
 
-fn draw_value(qr: &image::GrayImage, value: &str) -> image::GrayImage {
-    let scale = 8u32;
-    let gap = 24u32;
-    let digit_width = 3 * scale;
-    let width = qr.width() + gap + value.len() as u32 * (digit_width + scale);
-    let height = qr.height().max(5 * scale);
-    let mut out = image::GrayImage::from_pixel(width, height, Luma([255u8]));
-    image::imageops::overlay(&mut out, qr, 0, 0);
+const QR_MIN_SIZE: u32 = 320;
+const CANVAS_PADDING: u32 = 24;
+const QR_GAP: u32 = 32;
+const DIGIT_SCALE: u32 = 10;
 
+/// Lay the QR and the six-digit value on one canvas with generous white space
+/// on every side. The QR keeps its own quiet zone and is never cropped; the
+/// digits are vertically centred beside it and fit fully inside the canvas.
+fn draw_value(qr: &image::GrayImage, value: &str) -> image::GrayImage {
+    let digit_width = 3 * DIGIT_SCALE;
+    let digits_width = value.len() as u32 * (digit_width + DIGIT_SCALE);
+    let width = CANVAS_PADDING + qr.width() + QR_GAP + digits_width + CANVAS_PADDING;
+    let height = CANVAS_PADDING + qr.height() + CANVAS_PADDING;
+    let mut out = image::GrayImage::from_pixel(width, height, Luma([255u8]));
+    image::imageops::overlay(&mut out, qr, CANVAS_PADDING as i64, CANVAS_PADDING as i64);
+
+    let digits_height = 5 * DIGIT_SCALE;
+    let y0 = CANVAS_PADDING + qr.height().saturating_sub(digits_height) / 2;
     for (i, byte) in value.bytes().enumerate() {
+        let i = i as u32;
         let digit = (byte as char).to_digit(10).unwrap_or(0) as usize;
-        let x0 = qr.width() + gap + i as u32 * (digit_width + scale);
+        let x0 = CANVAS_PADDING + qr.width() + QR_GAP + i * (digit_width + DIGIT_SCALE);
         for (row, bits) in DIGITS[digit].iter().enumerate() {
             for col in 0..3 {
                 if bits & (1 << (2 - col)) != 0 {
-                    for dy in 0..scale {
-                        for dx in 0..scale {
-                            let x = x0 + col as u32 * scale + dx;
-                            let y = row as u32 * scale + dy;
+                    for dy in 0..DIGIT_SCALE {
+                        for dx in 0..DIGIT_SCALE {
+                            let x = x0 + col as u32 * DIGIT_SCALE + dx;
+                            let y = y0 + row as u32 * DIGIT_SCALE + dy;
                             if x < width && y < height {
                                 out.put_pixel(x, y, Luma([0u8]));
                             }
@@ -181,10 +192,12 @@ fn draw_value(qr: &image::GrayImage, value: &str) -> image::GrayImage {
 /// PC's pairing dialog (QR primary, numeric code fallback).
 pub fn qr_with_value_png(payload: &QrPayload, value: &str) -> Result<Vec<u8>, QrError> {
     let qr = qrcode::QrCode::new(payload.encode().as_bytes())?;
+    // quiet_zone(true) is the scannable QR's four-module margin; the canvas
+    // adds another 24px, so neither the QR nor the digits can be clipped.
     let image = qr
         .render::<Luma<u8>>()
-        .quiet_zone(false)
-        .min_dimensions(256, 256)
+        .quiet_zone(true)
+        .min_dimensions(QR_MIN_SIZE, QR_MIN_SIZE)
         .build();
     let combined = draw_value(&image, value);
     let mut bytes = Cursor::new(Vec::new());
@@ -408,18 +421,53 @@ mod tests {
     }
 
     #[test]
-    fn qr_png_contains_the_value_beside_the_code() {
+    fn qr_png_is_complete_square_with_quiet_zone_and_full_digits() {
         let payload = QrPayload {
             version: 1,
             nonce: NONCE,
             value: "868366".into(),
             pc_fp: fp(PC),
-            host: "pc".into(),
+            host: "192.168.1.20".into(),
             port: 47840,
-            name: "PC".into(),
+            name: "PC Ruang Tamu".into(),
         };
         let png = qr_with_value_png(&payload, "868366").expect("render QR");
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+
+        let img = image::load_from_memory(&png)
+            .expect("decode PNG")
+            .to_luma8();
+        let (width, height) = (img.width(), img.height());
+        assert!(width >= QR_MIN_SIZE + 2 * CANVAS_PADDING);
+        assert!(height >= QR_MIN_SIZE + 2 * CANVAS_PADDING);
+
+        // White margin on every edge: neither QR nor digits are clipped.
+        for x in 0..width {
+            assert_eq!(img.get_pixel(x, 0)[0], 255, "top edge at x={x}");
+            assert_eq!(img.get_pixel(x, height - 1)[0], 255, "bottom edge at x={x}");
+        }
+        for y in 0..height {
+            assert_eq!(img.get_pixel(0, y)[0], 255, "left edge at y={y}");
+            assert_eq!(img.get_pixel(width - 1, y)[0], 255, "right edge at y={y}");
+        }
+
+        // The QR occupies a square region; the digits occupy the right side.
+        let qr_end = (CANVAS_PADDING + QR_MIN_SIZE) as u32;
+        assert!((CANVAS_PADDING..qr_end)
+            .any(|x| (CANVAS_PADDING..qr_end).any(|y| img.get_pixel(x, y)[0] == 0)));
+        assert!((qr_end + QR_GAP..width - CANVAS_PADDING)
+            .any(|x| (0..height).any(|y| img.get_pixel(x, y)[0] == 0)));
+
+        // Decode the PNG back: a real scanner must read the exact payload.
+        let mut decoder = quircs::Quirc::new();
+        let codes: Vec<_> = decoder
+            .identify(width as usize, height as usize, img.as_raw())
+            .filter_map(|code| code.ok().and_then(|c| c.decode().ok()))
+            .collect();
+        assert!(
+            codes.iter().any(|data| data.payload == payload.encode().as_bytes()),
+            "QR in the rendered dialog PNG did not decode back to its payload",
+        );
     }
 
     #[test]

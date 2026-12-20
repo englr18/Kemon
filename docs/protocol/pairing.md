@@ -71,8 +71,12 @@ value   = "868366"
 ## Control channel transport
 
 TCP + TLS 1.3. The PC presents its self-signed certificate; the Phone presents
-its own. During an open attempt both sides accept the peer certificate
-out-of-band verification is performed by the Verification Value, not by PKI.
+its own. One connection carries the whole flow from `hello` to `success`: a
+socket read timeout is only a poll to re-check the Pairing Attempt, never a
+human-input deadline, so a pause longer than five seconds between `offer` and
+`submit` does not close the session. The attempt's two-minute expiry ends it.
+During an open attempt both sides accept the peer certificate; out-of-band
+verification is performed by the Verification Value, not by PKI.
 Outside an open attempt the agent rejects every channel from an unpaired device,
 and Pairing messages are never forwarded to the input injector.
 

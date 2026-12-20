@@ -26,3 +26,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 qrcode = "0.15"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rand = "0.8"
+
+[dev-dependencies]
+# Decodes the rendered PNG in tests to prove the QR is actually scannable.
+quircs = "0.10"
