@@ -14,6 +14,7 @@ barcodeScanning = "18.3.1"
 bouncyCastle = "1.78.1"
 conscrypt = "2.5.3"
 androidxTestJunit = "1.2.1"
+androidxTestRunner = "1.6.2"
 lifecycleRuntime = "2.9.4"
 
 [libraries]
@@ -36,6 +37,7 @@ bouncycastle-pkix = { group = "org.bouncycastle", name = "bcpkix-jdk18on", versi
 conscrypt-android = { group = "org.conscrypt", name = "conscrypt-android", version.ref = "conscrypt" }
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycleRuntime" }
 androidx-test-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestJunit" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
