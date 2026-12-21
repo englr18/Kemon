@@ -12,6 +12,11 @@ data class PairedDevice(
     val pcFp: ByteArray,
     val movementKey: ByteArray,
     val createdAtMs: Long,
+    /** FR-04: the cached last-known address, targeted first on reconnect. */
+    val host: String? = null,
+    val port: Int? = null,
+    /** The last time a Session ran for this Paired Device; orders the list. */
+    val lastUsedAtMs: Long? = null,
 ) {
     val idHex: String get() = deviceId.joinToString("") { "%02x".format(it) }
 }
@@ -32,16 +37,58 @@ class InMemoryPairedDeviceStore : PairedDeviceStore {
     override fun revoke(deviceId: ByteArray) { devices.remove(deviceId.idHex()) }
 }
 
+/**
+ * Pure JSON codec for the persisted Paired Devices, kept free of Android
+ * types so the migration of older entries (before FR-04 cached the address)
+ * is unit-testable on the JVM. Identity stays the key; the Display Name and
+ * the address are data.
+ */
+internal object PairedDeviceJson {
+    private val encoder = Base64.getUrlEncoder().withoutPadding()
+    private val decoder = Base64.getUrlDecoder()
+
+    fun toJson(device: PairedDevice): JSONObject = JSONObject().apply {
+        put("deviceId", encoder.encodeToString(device.deviceId))
+        put("displayName", device.displayName)
+        put("pcFp", encoder.encodeToString(device.pcFp))
+        put("movementKey", encoder.encodeToString(device.movementKey))
+        put("createdAtMs", device.createdAtMs)
+        device.host?.let { put("host", it) }
+        device.port?.let { put("port", it) }
+        device.lastUsedAtMs?.let { put("lastUsedAtMs", it) }
+    }
+
+    /** Returns null for any entry this version cannot use. */
+    fun fromJson(json: JSONObject): PairedDevice? = runCatching {
+        PairedDevice(
+            deviceId = decoder.decode(json.getString("deviceId")),
+            displayName = json.getString("displayName"),
+            pcFp = decoder.decode(json.getString("pcFp")),
+            movementKey = decoder.decode(json.getString("movementKey")),
+            createdAtMs = json.getLong("createdAtMs"),
+            host = json.optStringOrNull("host"),
+            port = json.optLongOrNull("port")?.toInt(),
+            lastUsedAtMs = json.optLongOrNull("lastUsedAtMs"),
+        )
+    }.getOrNull()
+
+    private fun JSONObject.optStringOrNull(key: String): String? =
+        if (has(key)) getString(key) else null
+
+    private fun JSONObject.optLongOrNull(key: String): Long? =
+        if (has(key)) getLong(key) else null
+}
+
 /** JSON-in-SharedPreferences store; survives restarts and IP/network changes. */
 class SharedPreferencesPairedDeviceStore(context: Context) : PairedDeviceStore {
     private val prefs = context.applicationContext.getSharedPreferences("kemon_paired", Context.MODE_PRIVATE)
-    private val encoder = Base64.getUrlEncoder().withoutPadding()
-    private val decoder = Base64.getUrlDecoder()
 
     override fun all(): List<PairedDevice> {
         val raw = prefs.getString(KEY, null) ?: return emptyList()
         val array = JSONArray(raw)
-        return (0 until array.length()).mapNotNull { index -> fromJson(array.getJSONObject(index)) }
+        return (0 until array.length()).mapNotNull { index ->
+            PairedDeviceJson.fromJson(array.getJSONObject(index))
+        }
     }
 
     override fun findByDeviceId(deviceId: ByteArray): PairedDevice? =
@@ -59,27 +106,9 @@ class SharedPreferencesPairedDeviceStore(context: Context) : PairedDeviceStore {
 
     private fun write(devices: List<PairedDevice>) {
         val array = JSONArray()
-        devices.forEach { array.put(toJson(it)) }
+        devices.forEach { array.put(PairedDeviceJson.toJson(it)) }
         prefs.edit().putString(KEY, array.toString()).apply()
     }
-
-    private fun toJson(device: PairedDevice) = JSONObject().apply {
-        put("deviceId", encoder.encodeToString(device.deviceId))
-        put("displayName", device.displayName)
-        put("pcFp", encoder.encodeToString(device.pcFp))
-        put("movementKey", encoder.encodeToString(device.movementKey))
-        put("createdAtMs", device.createdAtMs)
-    }
-
-    private fun fromJson(json: JSONObject): PairedDevice? = runCatching {
-        PairedDevice(
-            deviceId = decoder.decode(json.getString("deviceId")),
-            displayName = json.getString("displayName"),
-            pcFp = decoder.decode(json.getString("pcFp")),
-            movementKey = decoder.decode(json.getString("movementKey")),
-            createdAtMs = json.getLong("createdAtMs"),
-        )
-    }.getOrNull()
 
     companion object {
         private const val KEY = "devices"

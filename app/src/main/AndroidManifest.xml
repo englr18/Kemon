@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- NsdManager mDNS/DNS-SD discovery needs local network and Wi-Fi status. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -7,6 +8,12 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- FR-03: camera is used only when the Phone scans the PC's pairing QR. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- FR-04: the foreground service that owns the reconnect loop, its
+         notification, and guiding the user through battery optimization. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
@@ -24,6 +31,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- FR-04: the Session foreground service; a connected-device session
+             the user sees as a notification with a Stop action. The type is
+             ignored on API 26-28 and required from API 34. -->
+        <service
+            android:name=".session.ConnectionService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            tools:ignore="UnusedAttribute" />
     </application>
 
 </manifest>

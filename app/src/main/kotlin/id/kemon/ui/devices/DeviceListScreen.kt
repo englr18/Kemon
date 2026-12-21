@@ -13,14 +13,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,6 +34,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.R
 import id.kemon.discovery.DeviceListEntry
 import id.kemon.discovery.DiscoveredPc
+import id.kemon.session.BatteryOptimizations
+import id.kemon.session.ConnectionService
+import id.kemon.session.ConnectionStatus
 import id.kemon.ui.components.KemonButton
 import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonCard
@@ -51,6 +60,14 @@ fun DeviceListScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val devices = state.devices()
+    var batteryNeeded by remember { mutableStateOf(false) }
+
+    // FR-04: refresh pairing marks on (re)entry, then the session card and the
+    // battery banner react to the reconnect service's state.
+    LaunchedEffect(Unit) {
+        viewModel.refreshPairedDevices()
+        batteryNeeded = viewModel.batteryOptimizationNeeded()
+    }
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
@@ -65,6 +82,10 @@ fun DeviceListScreen(
             verticalArrangement = Arrangement.spacedBy(KemonDimens.Section),
         ) {
             DeviceListHeader()
+            SessionStatusCard()
+            if (batteryNeeded) {
+                BatteryBanner()
+            }
             SectionHeader(
                 title = stringResource(R.string.available_on_wifi),
                 trailing = stringResource(R.string.mdns_active),
@@ -82,6 +103,83 @@ fun DeviceListScreen(
                 devices.forEach { entry -> DeviceRow(entry, onPair) }
             }
         }
+    }
+}
+
+/** The reconnect service's state, always visible while a Session may run. */
+@Composable
+private fun SessionStatusCard() {
+    val status by ConnectionService.status.collectAsState()
+    val connectedHost by ConnectionService.connectedHost.collectAsState()
+    if (status == ConnectionStatus.Idle) return
+
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    val (ui, label) = when (status) {
+        ConnectionStatus.Connected ->
+            KemonConnectionStatus.Connected to stringResource(R.string.session_status_connected)
+        ConnectionStatus.Reconnecting ->
+            KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_reconnecting)
+        ConnectionStatus.Waiting ->
+            KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_waiting)
+        ConnectionStatus.Idle -> return
+    }
+
+    KemonCard(variant = KemonCardVariant.Elevated) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+        ) {
+            KemonIconTile(
+                containerColor = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Wifi,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = label, style = type.titleMedium, color = colors.onSurface)
+                val host = connectedHost
+                if (status == ConnectionStatus.Connected && !host.isNullOrBlank()) {
+                    Text(
+                        text = host,
+                        style = type.monoSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            KemonStatusBadge(status = ui, label = label)
+        }
+    }
+}
+
+/** FR-04: guides the user through the battery-optimization exception. */
+@Composable
+private fun BatteryBanner() {
+    val context = LocalContext.current
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    KemonCard(variant = KemonCardVariant.Elevated) {
+        Text(
+            text = stringResource(R.string.battery_banner_title),
+            style = type.titleMedium,
+            color = colors.onSurface,
+        )
+        Text(
+            text = stringResource(R.string.battery_banner_text),
+            style = type.bodyMedium,
+            color = colors.onSurfaceVariant,
+        )
+        KemonButton(
+            text = stringResource(R.string.battery_banner_button),
+            onClick = { runCatching { context.startActivity(BatteryOptimizations.requestIntent(context)) } },
+            variant = KemonButtonVariant.Secondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -140,7 +238,8 @@ private fun SectionHeader(title: String, trailing: String? = null) {
 private fun DeviceRow(entry: DeviceListEntry, onPair: (DiscoveredPc) -> Unit) {
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
-    // FR-01 discovery only reports online/offline; reconnecting has no source yet.
+    // FR-01 discovery reports the row's own online/offline; the session
+    // card above carries the FR-04 reconnect state.
     val status = if (entry.isOnline) {
         KemonConnectionStatus.Connected
     } else {

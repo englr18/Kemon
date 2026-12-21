@@ -1,5 +1,7 @@
 package id.kemon.discovery
 
+import id.kemon.pairing.PairedDevice
+
 /** One row in the Phone's device list. */
 data class DeviceListEntry(
     val pc: DiscoveredPc,
@@ -15,11 +17,9 @@ data class DeviceListEntry(
  * the user during FR-02 ([upsertManual]). A manual row and an advertisement
  * for the same IP:port are one PC, so the two paths merge into a single row.
  *
- * FR-01 only populates discovery results, so `isPaired` stays false and
- * `lastUsedAtMs` stays null for every row: until FR-03/FR-04 supply that data,
- * discovered PCs are effectively ordered by online status and name. The
- * "last-used first" and paired-first tie-breaks are ready for those tickets
- * but are not yet asserted by FR-01 behaviour.
+ * FR-04 supplies the pairing history: [applyPaired] marks a row as paired
+ * and stamps its last use from the Paired Device's cached address, so the
+ * "last-used first" ordering below can act on real data.
  */
 data class DeviceListState(
     val entries: Map<String, DeviceListEntry> = emptyMap(),
@@ -67,6 +67,29 @@ data class DeviceListState(
     }
 
     fun withError(message: String?): DeviceListState = copy(discoveryError = message)
+
+    /**
+     * FR-04: mark the rows whose host:port matches a Paired Device's cached
+     * last-known address, with its last-used time for the ordering above.
+     * Pairing stores the address it ran over, so a discovered advertisement
+     * for the same address is the same PC.
+     */
+    fun applyPaired(devices: List<PairedDevice>): DeviceListState {
+        var updated = entries
+        devices.forEach { device ->
+            val host = device.host ?: return@forEach
+            val port = device.port ?: return@forEach
+            val entry = updated.values.firstOrNull { it.pc.host == host && it.pc.port == port }
+                ?: return@forEach
+            updated = updated + (
+                entry.pc.instanceId to entry.copy(
+                    isPaired = true,
+                    lastUsedAtMs = device.lastUsedAtMs ?: entry.lastUsedAtMs,
+                )
+                )
+        }
+        return copy(entries = updated)
+    }
 
     /** Last-used PC first, then paired, then online, then name (stable). */
     fun devices(): List<DeviceListEntry> = entries.values.sortedWith(

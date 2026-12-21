@@ -10,6 +10,7 @@ mod cert;
 mod control;
 mod discovery;
 mod pairing;
+mod session;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

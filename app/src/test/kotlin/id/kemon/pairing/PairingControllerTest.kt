@@ -74,6 +74,10 @@ class PairingControllerTest {
         assertEquals(identity.fingerprint.asList(), device.deviceId.asList())
         assertEquals(pcFp.asList(), device.pcFp.asList())
         assertEquals(99L, device.createdAtMs)
+        // FR-04: the pairing address is cached as the last-known address.
+        assertEquals("host", device.host)
+        assertEquals(47840, device.port)
+        assertEquals(99L, device.lastUsedAtMs)
         assertEquals(1, store.all().size)
         assertTrue(injected.isEmpty())
         assertTrue(channel.sent.filterIsInstance<ControlMessage.Confirm>().size == 1)

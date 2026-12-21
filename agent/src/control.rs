@@ -10,6 +10,7 @@ use crate::pairing::{
     channel_gate, fingerprint, movement_key, verification_value, ChannelGate, MessageKind,
     PairedDevice, PairingAttempt, SubmitOutcome, ATTEMPT_TTL_MS, MAX_WRONG_CODES,
 };
+use crate::session::{SessionToken, SingleSession};
 use base64::Engine as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -44,6 +45,10 @@ pub enum Inbound {
     Confirm { v: u8 },
     #[serde(rename = "input")]
     Input { v: u8, payload: String },
+    #[serde(rename = "resume")]
+    Resume { v: u8 },
+    #[serde(rename = "heartbeat")]
+    Heartbeat { v: u8 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +68,15 @@ pub enum Outbound {
     Success { v: u8, device_id: String },
     #[serde(rename = "error")]
     Error { v: u8, reason: String },
+    #[serde(rename = "resume_result")]
+    ResumeResult {
+        v: u8,
+        accepted: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename = "heartbeat_result")]
+    HeartbeatResult { v: u8 },
 }
 
 fn error(reason: impl Into<String>) -> Vec<Outbound> {
@@ -95,6 +109,8 @@ pub struct Shared {
     /// Durable authorizations, keyed by Device Identity. A Display Name never
     /// replaces an entry; a reinstalled Phone gets a second entry.
     pub paired: Mutex<Vec<PairedDevice>>,
+    /// The one live Session, if any (ADR-0004). A new Session preempts it.
+    pub session: Mutex<SingleSession>,
     data_dir: std::path::PathBuf,
     /// Set only once the dialog with the Display Name and Verification Value
     /// has been shown; the PC confirmation cannot precede it.
@@ -111,6 +127,7 @@ impl Shared {
         Self {
             attempt: Mutex::new(None),
             paired: Mutex::new(paired),
+            session: Mutex::new(SingleSession::default()),
             data_dir,
             dialog_shown: Mutex::new(false),
             pc_fp,
@@ -143,6 +160,44 @@ impl Shared {
         !self.paired.lock().unwrap().is_empty()
     }
 
+    /// True while a connection authenticated as `device_id` is a Paired
+    /// Device, whatever else is running.
+    pub fn is_paired(&self, device_id: &[u8; 32]) -> bool {
+        self.paired
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|device| &device.device_id == device_id)
+    }
+
+    /// FR-04: open the Session for a Paired Device. Any running Session is
+    /// preempted and its held input released (ADR-0004). Returns the fresh
+    /// token; only the connection that opened it can end the Session.
+    pub fn session_open(&self, device_id: [u8; 32]) -> SessionToken {
+        let (token, released) = self.session.lock().unwrap().open(device_id);
+        if !released.is_empty() {
+            eprintln!(
+                "Session preempted; released {} held input(s)",
+                released.len()
+            );
+        }
+        token
+    }
+
+    /// End the Session opened with `token`, if it still runs; a preempted
+    /// connection ends nothing. Returns the released held inputs.
+    pub fn session_end(&self, token: SessionToken) -> Vec<u32> {
+        let released = self.session.lock().unwrap().end(token);
+        if !released.is_empty() {
+            eprintln!("Session ended; released {} held input(s)", released.len());
+        }
+        released
+    }
+
+    pub fn session_is_active(&self, token: SessionToken) -> bool {
+        self.session.lock().unwrap().is_open(token)
+    }
+
     /// True while a Pairing Attempt is live (or a Paired Device already exists).
     /// A socket read timeout must never end a live pairing session: the user
     /// needs human time to read the dialog and enter/scan the value.
@@ -159,6 +214,10 @@ impl Shared {
     pub fn revoke(&self) {
         // Revocation removes every Paired Device and drops its Sessions; the
         // same Phone may pair again later with a fresh attempt (FR-11).
+        let released = self.session.lock().unwrap().end_any();
+        if !released.is_empty() {
+            eprintln!("Revocation ended a Session; released {} held input(s)", released.len());
+        }
         *self.paired.lock().unwrap() = Vec::new();
         save_paired(&self.data_dir, &[]);
     }
@@ -197,6 +256,21 @@ pub struct Session {
     pub display_name: String,
     pub expected: Option<String>,
     pub value_accepted: bool,
+    /// The Session opened by this connection, if it resumed (FR-04).
+    pub token: Option<SessionToken>,
+}
+
+/// Peer fingerprint from the certificate the TLS verifier captured, falling
+/// back to the one observed during `hello` on the same connection.
+fn phone_fingerprint(session: &Session) -> Option<[u8; 32]> {
+    if let Some(fp) = session.phone_fp {
+        return Some(fp);
+    }
+    session
+        .phone_cert_der
+        .as_ref()
+        .filter(|der| !der.is_empty())
+        .map(|der| fingerprint(der))
 }
 
 /// The pure message seam. `now_ms` is injected so expiry is deterministic.
@@ -209,7 +283,9 @@ pub fn handle_message(shared: &Shared, session: &mut Session, now_ms: u128, line
         Inbound::Hello { v, .. }
         | Inbound::Submit { v, .. }
         | Inbound::Confirm { v }
-        | Inbound::Input { v, .. } => *v != PROTOCOL_VERSION,
+        | Inbound::Input { v, .. }
+        | Inbound::Resume { v }
+        | Inbound::Heartbeat { v } => *v != PROTOCOL_VERSION,
     } {
         return error("unsupported-version");
     }
@@ -334,12 +410,57 @@ pub fn handle_message(shared: &Shared, session: &mut Session, now_ms: u128, line
                 device_id: hex(&phone_fp),
             }]
         }
+        Inbound::Resume { .. } => {
+            // FR-04: a Paired Device opens a Session by resuming. No Pairing
+            // Attempt is or must be open; the trust is the TLS peer
+            // certificate, matched against a stored Paired Device.
+            let phone_fp = match phone_fingerprint(session) {
+                Some(fp) => fp,
+                None => {
+                    return vec![Outbound::ResumeResult {
+                        v: PROTOCOL_VERSION,
+                        accepted: false,
+                        reason: Some("no-certificate".into()),
+                    }]
+                }
+            };
+            if !shared.is_paired(&phone_fp) {
+                return vec![Outbound::ResumeResult {
+                    v: PROTOCOL_VERSION,
+                    accepted: false,
+                    reason: Some("not-paired".into()),
+                }];
+            }
+            let token = shared.session_open(phone_fp);
+            session.token = Some(token);
+            vec![Outbound::ResumeResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                reason: None,
+            }]
+        }
+        Inbound::Heartbeat { .. } => {
+            // Liveness only: a heartbeat routes no input and needs the open
+            // Session of this same connection.
+            match session.token.filter(|t| shared.session_is_active(*t)) {
+                Some(_) => vec![Outbound::HeartbeatResult {
+                    v: PROTOCOL_VERSION,
+                }],
+                None => error("no-session"),
+            }
+        }
         Inbound::Input { payload, .. } => {
             if !shared.has_paired_device() {
                 return error("unpaired");
             }
+            // Input only flows within the open Session of this connection —
+            // a preempted or never-resumed connection is rejected.
+            let token = match session.token.filter(|t| shared.session_is_active(*t)) {
+                Some(token) => token,
+                None => return error("no-session"),
+            };
             *shared.injector_calls.lock().unwrap() += 1;
-            let _ = payload; // forwarded to the injector by the registered callback
+            let _ = (token, payload); // forwarded to the injector by the registered callback
             vec![]
         }
     }
@@ -663,8 +784,28 @@ fn serve_connection(
     // transport metadata so the SAS is bound to the exact certificate DER.
     let mut session = Session::default();
     if let Some(der) = peer.lock().unwrap().clone() {
+        session.phone_fp = (!der.is_empty()).then(|| fingerprint(&der));
         session.phone_cert_der = Some(der);
     }
+
+    /// Ends the connection's Session when the connection drops — the running
+    /// one if it still owns it, nothing if it was preempted (FR-04, ADR-0004).
+    /// Held keys and mouse buttons are released on loss, not only on goodbye.
+    struct ConnectionEnd<'a> {
+        shared: &'a Shared,
+        token: Option<SessionToken>,
+    }
+    impl Drop for ConnectionEnd<'_> {
+        fn drop(&mut self) {
+            if let Some(token) = self.token {
+                self.shared.session_end(token);
+            }
+        }
+    }
+    let mut end = ConnectionEnd {
+        shared,
+        token: session.token,
+    };
 
     let mut pending = Vec::new();
     let mut scratch = [0u8; 4096];
@@ -712,6 +853,9 @@ fn serve_connection(
                 }
             }
         }
+        // A resume on this connection may have opened a Session; remember
+        // its token so dropping the connection ends exactly that Session.
+        end.token = session.token;
     }
     Ok(())
 }
@@ -821,6 +965,45 @@ mod tests {
 
     fn confirm() -> String {
         serde_json::to_string(&Inbound::Confirm { v: PROTOCOL_VERSION }).unwrap()
+    }
+
+    fn resume() -> String {
+        serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap()
+    }
+
+    fn heartbeat() -> String {
+        serde_json::to_string(&Inbound::Heartbeat { v: PROTOCOL_VERSION }).unwrap()
+    }
+
+    fn input(payload: &str) -> String {
+        serde_json::to_string(&Inbound::Input {
+            v: PROTOCOL_VERSION,
+            payload: payload.into(),
+        })
+        .unwrap()
+    }
+
+    fn paired_shared() -> Shared {
+        // No open Pairing Attempt: a Paired Device exists, bound to the
+        // Phone whose certificate the TLS verifier captured.
+        let shared = new_shared();
+        let phone_fp = fingerprint(b"phone cert");
+        shared.remember(PairedDevice {
+            device_id: phone_fp,
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        shared
+    }
+
+    fn paired_session(cert: &[u8]) -> Session {
+        Session {
+            phone_cert_der: Some(cert.to_vec()),
+            phone_fp: Some(fingerprint(cert)),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1099,16 +1282,25 @@ mod tests {
         shared.pc_confirm(now + 1);
         handle_message(&shared, &mut session, now + 2, &confirm());
 
+        // Input needs an open Session (`resume`), which pairing alone never
+        // opened on this connection: the gate rejects it before the injector.
         let input = serde_json::to_string(&Inbound::Input {
             v: PROTOCOL_VERSION,
             payload: "click".into(),
         })
         .unwrap();
+        assert_eq!(
+            handle_message(&shared, &mut session, now, &input),
+            error("no-session"),
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 0);
+
+        // After an explicit resume the same input is forwarded.
+        handle_message(&shared, &mut session, now, &resume());
         handle_message(&shared, &mut session, now, &input);
         assert_eq!(*shared.injector_calls.lock().unwrap(), 1);
 
         shared.revoke();
-        handle_message(&shared, &mut session, now, &input);
         assert_eq!(
             handle_message(&shared, &mut session, now, &input),
             error("unpaired"),
@@ -1200,5 +1392,174 @@ mod tests {
         shared.open_attempt(opened, nonce());
         assert!(shared.pairing_window_open(opened + 5_001));
         assert!(!shared.pairing_window_open(opened + ATTEMPT_TTL_MS));
+    }
+
+    #[test]
+    fn resume_opens_a_session_without_an_open_attempt() {
+        // FR-04: no Pairing Attempt is open and none is opened by resuming.
+        let shared = paired_shared();
+        assert!(shared.attempt.lock().unwrap().is_none());
+        let mut session = paired_session(b"phone cert");
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &resume()),
+            vec![Outbound::ResumeResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                reason: None,
+            }],
+        );
+        let active = shared.session.lock().unwrap().active().cloned().expect("session");
+        assert_eq!(active.device_id, fingerprint(b"phone cert"));
+        assert_eq!(session.token, Some(active.token));
+    }
+
+    #[test]
+    fn resume_from_an_unknown_identity_is_rejected_without_a_session() {
+        let shared = paired_shared();
+        let mut session = paired_session(b"stranger phone");
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &resume()),
+            vec![Outbound::ResumeResult {
+                v: PROTOCOL_VERSION,
+                accepted: false,
+                reason: Some("not-paired".into()),
+            }],
+        );
+        assert!(shared.session.lock().unwrap().active().is_none());
+        assert_eq!(session.token, None);
+    }
+
+    #[test]
+    fn input_outside_a_session_is_rejected_even_while_paired() {
+        let shared = paired_shared();
+        let mut session = paired_session(b"phone cert");
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &input("click")),
+            error("no-session"),
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn input_after_resume_reaches_the_injector() {
+        let shared = paired_shared();
+        let mut session = paired_session(b"phone cert");
+
+        handle_message(&shared, &mut session, 1_000, &resume());
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &input("click")),
+            Vec::<Outbound>::new(),
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_new_session_preempts_the_running_one() {
+        let shared = paired_shared();
+        let other_fp = fingerprint(b"other phone");
+        shared.remember(PairedDevice {
+            device_id: other_fp,
+            display_name: "Other Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+
+        let mut session_a = paired_session(b"phone cert");
+        handle_message(&shared, &mut session_a, 1_000, &resume());
+        let token_a = session_a.token.expect("session a token");
+
+        // Hold an input inside A's Session, then let B reconnect (preempt).
+        shared.session.lock().unwrap().hold(token_a, 7);
+        let mut session_b = paired_session(b"other phone");
+        assert_eq!(
+            handle_message(&shared, &mut session_b, 2_000, &resume()),
+            vec![Outbound::ResumeResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                reason: None,
+            }],
+        );
+
+        // A's held input was released and A's further traffic is rejected.
+        let active = shared.session.lock().unwrap().active().cloned().expect("session");
+        assert_eq!(active.device_id, other_fp);
+        assert!(active.held.is_empty());
+        assert_eq!(
+            handle_message(&shared, &mut session_a, 2_000, &input("x")),
+            error("no-session"),
+        );
+        assert_eq!(
+            handle_message(&shared, &mut session_a, 2_000, &heartbeat()),
+            error("no-session"),
+        );
+        assert_eq!(
+            handle_message(&shared, &mut session_b, 2_000, &heartbeat()),
+            vec![Outbound::HeartbeatResult {
+                v: PROTOCOL_VERSION
+            }],
+        );
+    }
+
+    #[test]
+    fn ending_the_preempted_connection_leaves_the_running_session_alive() {
+        let shared = paired_shared();
+        let mut session_a = paired_session(b"phone cert");
+        handle_message(&shared, &mut session_a, 1_000, &resume());
+        let token_a = session_a.token.expect("session a token");
+
+        // The same Phone reconnects (e.g. after a Wi-Fi drop) and preempts.
+        let mut session_b = paired_session(b"phone cert");
+        handle_message(&shared, &mut session_b, 2_000, &resume());
+        let token_b = session_b.token.expect("session b token");
+
+        // A's connection notices its loss and ends — but it was preempted,
+        // so B's Session must survive (ADR-0004).
+        shared.session_end(token_a);
+        assert!(shared.session_is_active(token_b));
+        assert_eq!(
+            handle_message(&shared, &mut session_b, 2_000, &input("click")),
+            Vec::<Outbound>::new(),
+        );
+    }
+
+    #[test]
+    fn revocation_ends_the_session_and_releases_held_input() {
+        let shared = paired_shared();
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        let token = session.token.expect("session token");
+        shared.session.lock().unwrap().hold(token, 7);
+
+        shared.revoke();
+
+        assert!(shared.session.lock().unwrap().active().is_none());
+        assert!(shared.paired.lock().unwrap().is_empty());
+        assert_eq!(
+            handle_message(&shared, &mut session, 2_000, &input("click")),
+            error("unpaired"),
+        );
+    }
+
+    #[test]
+    fn heartbeat_only_within_the_open_session() {
+        let shared = paired_shared();
+        let mut session = paired_session(b"phone cert");
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &heartbeat()),
+            error("no-session"),
+        );
+        handle_message(&shared, &mut session, 1_000, &resume());
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &heartbeat()),
+            vec![Outbound::HeartbeatResult {
+                v: PROTOCOL_VERSION
+            }],
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 0);
     }
 }

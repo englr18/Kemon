@@ -127,7 +127,7 @@ The Windows agent is a user-level tray application (ADR-0002). It cannot send in
 - Reconnect completes within five seconds of the app opening when the PC is active.
 - Movement is sent as relative deltas on the unordered channel at 60–120 updates per second, batched per frame. Lost movement packets are discarded rather than replayed, so the cursor never jumps. Buttons, special keys and text always use the reliable control channel.
 - The Phone runs a foreground service with a notification, and the app guides the user through battery-optimization exceptions. A Wi-Fi drop or screen-off that breaks the connection is handled by the reconnect path above.
-- Multiple Paired Devices on one PC: whether simultaneous Sessions from more than one Paired Device are allowed in 1.0 is an open question and was not settled during grilling. This spec deliberately does not decide it; it must be resolved before work on FR-04 or FR-11 begins.
+- Multiple Paired Devices on one PC: 1.0 allows **one live Session at a time**. A Session opened by a Paired Device replaces (preempts) the running Session, if any; the preempted Session ends, its held keys and mouse buttons are released, and its connection's further input is rejected. A Phone reconnecting after a Wi-Fi drop can therefore never be blocked by the PC's own half-open Session, and input is never interleaved from two devices (ADR-0004).
 
 ## 9. Functional requirements (P0)
 
@@ -224,3 +224,4 @@ Additional success metrics tracked after release: first pairing under 30 seconds
 - [ADR-0001](./docs/adr/0001-tls-13-with-sas-verified-per-device-certificates.md) — TLS 1.3 and SAS-verified per-device certificates.
 - [ADR-0002](./docs/adr/0002-user-level-tray-agent-with-documented-uac-limitation.md) — user-level tray agent and the UAC limitation.
 - [ADR-0003](./docs/adr/0003-linux-input-injection-xtest-on-x11-portal-eis-on-wayland.md) — Linux input injection strategy.
+- [ADR-0004](./docs/adr/0004-one-session-per-pc-with-preemption.md) — one Session per PC, with preemption.

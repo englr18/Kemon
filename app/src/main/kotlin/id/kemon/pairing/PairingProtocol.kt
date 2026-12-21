@@ -8,6 +8,11 @@ sealed class ControlMessage {
     data class Submit(val v: Int, val value: String) : ControlMessage()
     data class Confirm(val v: Int) : ControlMessage()
     data class Input(val v: Int, val payload: String) : ControlMessage()
+    /** FR-04: opens a Session by reusing an existing Paired Device; never pairs. */
+    data class Resume(val v: Int) : ControlMessage()
+    data class ResumeResult(val v: Int, val accepted: Boolean, val reason: String? = null) : ControlMessage()
+    data class Heartbeat(val v: Int) : ControlMessage()
+    data class HeartbeatResult(val v: Int) : ControlMessage()
     data class Offer(val v: Int, val nonce: String) : ControlMessage()
     data class SubmitResult(
         val v: Int,
@@ -23,6 +28,13 @@ sealed class ControlMessage {
         is Submit -> obj("submit") { put("value", value) }
         is Confirm -> obj("confirm")
         is Input -> obj("input") { put("payload", payload) }
+        is Resume -> obj("resume")
+        is ResumeResult -> obj("resume_result") {
+            put("accepted", accepted)
+            reason?.let { put("reason", it) }
+        }
+        is Heartbeat -> obj("heartbeat")
+        is HeartbeatResult -> obj("heartbeat_result")
         is Offer -> obj("offer") { put("nonce", nonce) }
         is SubmitResult -> obj("submit_result") {
             put("accepted", accepted)
@@ -47,6 +59,14 @@ sealed class ControlMessage {
                 "submit" -> Submit(v, json.getString("value"))
                 "confirm" -> Confirm(v)
                 "input" -> Input(v, json.getString("payload"))
+                "resume" -> Resume(v)
+                "resume_result" -> ResumeResult(
+                    v,
+                    json.getBoolean("accepted"),
+                    json.optString("reason").takeIf { it.isNotEmpty() },
+                )
+                "heartbeat" -> Heartbeat(v)
+                "heartbeat_result" -> HeartbeatResult(v)
                 "offer" -> Offer(v, json.getString("nonce"))
                 "submit_result" -> SubmitResult(
                     v,

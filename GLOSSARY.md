@@ -43,5 +43,5 @@ The short, human-comparable value shown on the **PC** during **Pairing**, entere
 _Avoid_: PIN, password, OTP
 
 **Session**:
-One live connection between a **Phone** and a **PC** carrying input on behalf of a **Paired Device**. A Session ends when the connection drops; the Paired Device remains. A new Session starts with no held keys or mouse buttons.
+One live connection between a **Phone** and a **PC** carrying input on behalf of a **Paired Device**. A Session ends when the connection drops; the Paired Device remains. A new Session starts with no held keys or mouse buttons. In 1.0 a PC runs at most one Session; a new Session **preempts** the running one and its held state is released (ADR-0004).
 _Avoid_: connection, link, pairing session

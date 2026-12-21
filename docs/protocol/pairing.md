@@ -104,6 +104,14 @@ Base64 values are standard base64 (with padding); hex values are lowercase.
 | Phone → PC | `confirm` | `v` |
 | PC → Phone | `success` | `v`, `deviceId` (hex of phoneFp) |
 | PC → Phone | `error` | `v`, `reason` |
+| Phone → PC | `resume` | `v` |
+| PC → Phone | `resume_result` | `v`, `accepted` (bool), `reason` (optional) |
+| Phone → PC | `heartbeat` | `v` |
+| PC → Phone | `heartbeat_result` | `v` |
+
+The last four rows are the FR-04 Session messages, added before the first
+release: additive message types on the same version; no existing constant or
+byte order changed, so no existing Paired Device is invalidated.
 
 Ordering:
 
@@ -135,6 +143,50 @@ Ordering:
 `hello` while paired but with a Device Identity matching an existing Paired
 Device, or any non-pairing input message from an unpaired device, is rejected by
 the channel gate.
+
+## Session lifecycle (FR-04)
+
+A **Session** opens with `resume`; neither reconnect path ever opens a new
+Pairing Attempt, and both reuse the existing Paired Device.
+
+Ordering:
+
+1. The Phone opens a fresh TCP + TLS connection with the same per-device
+   certificate presented during Pairing.
+2. The Phone sends `resume`. The PC matches the fingerprint of the **TLS
+   peer certificate** against its Paired Devices — the same trust material
+   as Pairing, no JSON field can substitute for the handshake certificate:
+   - Match: the PC replies `resume_result{accepted:true}` and opens the
+     Session. Opening a Session **preempts** the running Session, if any
+     (ADR-0004): the old Session ends, its held keys and mouse buttons are
+     released, and its connection's subsequent `input` and `heartbeat`
+     messages are rejected with `error{reason:"no-session"}`.
+   - No match: `resume_result{accepted:false, reason:"not-paired"}`; no
+     Session opens. This is the only pairing-free gate on the channel.
+3. `input` is only accepted within the open Session bound to that same
+   Device Identity; from any other connection it is
+   `error{reason:"no-session"}`.
+4. While the Session lives, the Phone sends `heartbeat` every two seconds
+   and the PC answers `heartbeat_result`. A reply that never arrives, or a
+   channel error, ends the Phone's Session and triggers the reconnect path
+   below. The agent uses the heartbeat only as liveness; it routes no input.
+5. The Session ends when the TCP connection drops, when another Session
+   preempts it, or on Revocation. Held keys and mouse buttons are released
+   then — not only on an explicit goodbye. A new Session starts with no held
+   state; held state is never restored across a reconnect.
+
+### Reconnect budget
+
+The Phone targets a Session within five seconds of the app opening when the
+PC is active on the same subnet:
+
+1. Try the cached last-known address of the Paired Device first.
+2. On failure, re-resolve the PC through mDNS/DNS-SD. The advertisement
+   carries no certificate fingerprint, so every candidate address is verified
+   against the paired `pcFp` after the TLS handshake; a mismatch rejects
+   that candidate and the next one is tried. A `resume` is never sent to a
+   PC whose fingerprint does not match the pairing.
+3. The successful address and time are cached back into the Paired Device.
 
 ## QR payload
 

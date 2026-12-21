@@ -42,4 +42,17 @@
     <string name="manual_host_not_ip">Masukkan alamat IPv4 numerik, contoh 192.168.1.20.</string>
     <string name="manual_port_blank">Masukkan porta agen.</string>
     <string name="manual_port_range">Porta antara 1 sampai 65535.</string>
+
+    <!-- FR-04 Sesi / penyambungan ulang otomatis -->
+    <string name="session_channel_name">Sesi</string>
+    <string name="session_notification_reconnecting">Menyambung ulang ke PC…</string>
+    <string name="session_notification_connected">Terhubung: %1$s</string>
+    <string name="session_notification_waiting">PC tidak terjangkau. Mencoba lagi…</string>
+    <string name="session_action_stop">Hentikan</string>
+    <string name="session_status_connected">Terhubung</string>
+    <string name="session_status_reconnecting">Menyambung ulang…</string>
+    <string name="session_status_waiting">Menyambung ulang…</string>
+    <string name="battery_banner_title">Pertahankan sesi yang menyambung ulang di latar belakang</string>
+    <string name="battery_banner_text">Jaringan terputus dan layar mati ditangani penyambungan ulang otomatis. Keluarkan Kemon dari pengoptimalan baterai agar sesi bisa kembali sendiri.</string>
+    <string name="battery_banner_button">Buka pengaturan</string>
 </resources>

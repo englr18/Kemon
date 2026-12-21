@@ -64,9 +64,15 @@ class PairingController(
 ) {
     private var session: LiveSession? = null
 
+    /** The address this pairing ran over, cached into the Paired Device (FR-04). */
+    private var host: String? = null
+    private var port: Int? = null
+
     fun begin(host: String, port: Int): BeginResult {
         try {
             channel.connect(host, port)
+            this.host = host
+            this.port = port
             channel.send(
                 ControlMessage.Hello(
                     ControlMessage.PROTOCOL_VERSION,
@@ -144,6 +150,9 @@ class PairingController(
                                 active.pcFp, identity.fingerprint, active.nonce, identity.fingerprint,
                             ),
                             createdAtMs = clock(),
+                            host = host,
+                            port = port,
+                            lastUsedAtMs = clock(),
                         )
                         store.save(device)
                         finish()
