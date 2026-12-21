@@ -2,7 +2,7 @@ package id.kemon.ui.devices
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
-import id.kemon.connection.ManualConnectionTarget
+import id.kemon.connection.ManualPc
 import id.kemon.discovery.DeviceListState
 import id.kemon.discovery.NsdDeviceDiscovery
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,8 +25,8 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /** FR-02: a PC typed as IP:port joins the list when mDNS is blocked. */
-    fun upsertManual(target: ManualConnectionTarget) {
-        _state.update { it.upsertManual(target.host, target.port) }
+    fun upsertManual(pc: ManualPc) {
+        _state.update { it.upsertManual(pc.host, pc.port) }
     }
 
     override fun onCleared() {

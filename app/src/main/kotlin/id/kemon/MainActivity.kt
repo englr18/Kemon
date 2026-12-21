@@ -13,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
-import id.kemon.connection.ManualConnectionTarget
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.ui.devices.DeviceListScreen
 import id.kemon.ui.devices.DeviceListViewModel
@@ -25,7 +24,7 @@ import id.kemon.ui.theme.KemonTheme
 private sealed interface Screen {
     data object Devices : Screen
     data object Manual : Screen
-    data class Pairing(val target: ManualConnectionTarget) : Screen
+    data class Pairing(val host: String, val port: Int) : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -48,7 +47,7 @@ class MainActivity : ComponentActivity() {
                     when (val current = screen) {
                         Screen.Devices -> DeviceListScreen(
                             onPair = { pc: DiscoveredPc ->
-                                screen = Screen.Pairing(ManualConnectionTarget(pc.host, pc.port))
+                                screen = Screen.Pairing(pc.host, pc.port)
                             },
                             onAddManual = { screen = Screen.Manual },
                             viewModel = deviceListViewModel,
@@ -58,9 +57,9 @@ class MainActivity : ComponentActivity() {
                             BackHandler { screen = Screen.Devices }
                             ManualConnectionScreen(
                                 onBack = { screen = Screen.Devices },
-                                onConnect = { target ->
-                                    deviceListViewModel.upsertManual(target)
-                                    screen = Screen.Pairing(target)
+                                onConnect = { pc ->
+                                    deviceListViewModel.upsertManual(pc)
+                                    screen = Screen.Pairing(pc.host, pc.port)
                                 },
                             )
                         }
@@ -68,8 +67,8 @@ class MainActivity : ComponentActivity() {
                         is Screen.Pairing -> {
                             BackHandler { screen = Screen.Devices }
                             PairingScreen(
-                                host = current.target.host,
-                                port = current.target.port,
+                                host = current.host,
+                                port = current.port,
                                 onBack = { screen = Screen.Devices },
                             )
                         }

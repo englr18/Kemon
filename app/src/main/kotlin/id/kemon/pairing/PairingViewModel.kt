@@ -20,7 +20,17 @@ enum class PairingPhase {
     /** Value accepted; repeating `confirm` until the PC clicks Confirm. */
     WaitingForPc,
     Success,
-    Error,
+    Error;
+
+    /**
+     * True while a pairing flow owns the state and a second `start` must be
+     * ignored. The remaining phases are terminal, so a failed or finished
+     * pairing can be followed by a fresh one — a mistyped manual address
+     * (FR-02) must be correctable and retryable.
+     */
+    val isFlowInFlight: Boolean
+        get() = this == Connecting || this == WaitingForValue ||
+            this == Verifying || this == WaitingForPc
 }
 
 data class PairingUiState(
@@ -46,7 +56,11 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
      * taps a PC, so the PC can show the dialog before a code is entered.
      */
     fun start(host: String, port: Int) {
-        if (_state.value.phase != PairingPhase.Idle) return
+        // A flow in flight owns the state; a terminal phase is retryable, so
+        // a failed manual entry (FR-02) can be corrected and tried again.
+        if (_state.value.phase.isFlowInFlight) return
+        controller?.cancel()
+        controller = null
         _state.value = PairingUiState(PairingPhase.Connecting)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {

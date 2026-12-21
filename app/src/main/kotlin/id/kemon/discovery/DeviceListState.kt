@@ -43,11 +43,13 @@ data class DeviceListState(
 
     /**
      * FR-02: a PC typed as IP:port, used when mDNS is blocked. The row is
-     * online until a connection attempt says otherwise, merges with any
-     * advertisement for the same address, and repeats do not duplicate it.
+     * online by default — mDNS does not watch a typed PC, so reachability is
+     * proven by the pairing connection itself, which reports its own failures.
+     * The row merges with any advertisement for the same address, and
+     * re-adding it never duplicates it.
      */
     fun upsertManual(host: String, port: Int): DeviceListState {
-        val existing = entries.values.firstOrNull { it.pc.host == host && it.pc.port == port }
+        val existing = entryAt(host, port)
         val pc = DiscoveredPc(
             instanceId = existing?.pc?.instanceId ?: "$MANUAL_PREFIX$host:$port",
             name = existing?.pc?.name ?: host,
@@ -74,10 +76,13 @@ data class DeviceListState(
             .thenBy { it.pc.name },
     )
 
+    /** The row for whichever PC advertises or is typed at this address. */
+    private fun entryAt(host: String, port: Int): DeviceListEntry? =
+        entries.values.firstOrNull { it.pc.host == host && it.pc.port == port }
+
+    /** The manual (typed) row for this address, if the user typed it. */
     private fun manualEntryAt(host: String, port: Int): DeviceListEntry? =
-        entries.values.firstOrNull {
-            it.pc.instanceId.startsWith(MANUAL_PREFIX) && it.pc.host == host && it.pc.port == port
-        }
+        entryAt(host, port)?.takeIf { it.pc.instanceId.startsWith(MANUAL_PREFIX) }
 }
 
 /** Keys the rows that came from manual entry rather than mDNS. */

@@ -80,6 +80,16 @@ verification is performed by the Verification Value, not by PKI.
 Outside an open attempt the agent rejects every channel from an unpaired device,
 and Pairing messages are never forwarded to the input injector.
 
+### Control port
+
+The control channel listens on a single TCP port on the agent's local network
+interfaces. The default is **47840** on both platforms; the agent overrides it
+with `KEMON_PORT=<1-65535>` (invalid values fall back to the default). The Phone
+learns the port from the mDNS TXT record (`port` key) or, when mDNS is blocked
+(FR-02), from manual entry, whose field is prefilled with the same default
+(`ManualPc.DEFAULT_PORT`). There is no wire negotiation of the port: change the
+default here, in `agent/src/discovery.rs` and on the Phone side together.
+
 ### Wire messages
 
 Newline-delimited UTF-8 JSON objects. `v` is the protocol version (1).

@@ -63,9 +63,10 @@ the tray (`Show pairing code`), confirmed once, and completed with the six-digit
 
 On the PC, the address and port to type are found with `ipconfig` (Windows) or `ip a` (Linux); the
 agent's port is `47840` by default and can be changed with `KEMON_PORT=<1-65535>` (invalid values
-fall back to the default). The Phone and the PC must be on the same subnet: the agent listens only
-on the machine's local network interfaces, and there is no internet relay, NAT traversal or
-account. Routers with true AP isolation block all client-to-client traffic; only the
+fall back to the default). The Phone and the PC must be on the same subnet: the agent binds the
+machine's local network interfaces (`0.0.0.0` — every local interface; see
+[docs/protocol/pairing.md](./docs/protocol/pairing.md)), and there is no internet relay, NAT
+traversal or account. Routers with true AP isolation block all client-to-client traffic; only the
 blocked-multicast case is workable, and it is exactly what this fallback covers.
 
 ## Desktop agent

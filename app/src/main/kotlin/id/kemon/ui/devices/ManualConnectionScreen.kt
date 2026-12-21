@@ -25,11 +25,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import id.kemon.R
-import id.kemon.connection.ManualConnectionParse
+import id.kemon.connection.ManualConnectionParseResult
 import id.kemon.connection.ManualConnectionParser
-import id.kemon.connection.ManualConnectionTarget
+import id.kemon.connection.ManualPc
 import id.kemon.connection.ManualHostError
 import id.kemon.connection.ManualPortError
 import id.kemon.ui.components.KemonButton
@@ -49,10 +48,10 @@ import id.kemon.ui.theme.KemonTheme
 @Composable
 fun ManualConnectionScreen(
     onBack: () -> Unit,
-    onConnect: (ManualConnectionTarget) -> Unit,
+    onConnect: (ManualPc) -> Unit,
 ) {
     var host by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf(ManualConnectionTarget.DEFAULT_PORT.toString()) }
+    var port by remember { mutableStateOf(ManualPc.DEFAULT_PORT.toString()) }
     var submitted by remember { mutableStateOf(false) }
 
     val parsed = ManualConnectionParser.parse(host, port)
@@ -94,7 +93,7 @@ fun ManualConnectionScreen(
                     color = KemonTheme.colors.onSurfaceVariant,
                 )
 
-                val hostError = (parsed as? ManualConnectionParse.Invalid)?.hostError
+                val hostError = (parsed as? ManualConnectionParseResult.Invalid)?.hostError
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
@@ -120,7 +119,7 @@ fun ManualConnectionScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                val portError = (parsed as? ManualConnectionParse.Invalid)?.portError
+                val portError = (parsed as? ManualConnectionParseResult.Invalid)?.portError
                 OutlinedTextField(
                     value = port,
                     onValueChange = { input -> port = input.filter(Char::isDigit).take(5) },
@@ -150,12 +149,12 @@ fun ManualConnectionScreen(
                     text = stringResource(R.string.pairing_connect),
                     onClick = {
                         submitted = true
-                        val valid = parsed as? ManualConnectionParse.Valid
-                        if (valid != null) onConnect(valid.target)
+                        val valid = parsed as? ManualConnectionParseResult.Valid
+                        if (valid != null) onConnect(valid.pc)
                     },
                     variant = KemonButtonVariant.Primary,
                     leadingIcon = {
-                        Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.padding(top = 2.dp))
+                        Icon(Icons.Filled.Lan, contentDescription = null)
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )

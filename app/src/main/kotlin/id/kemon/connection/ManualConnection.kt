@@ -1,16 +1,21 @@
 package id.kemon.connection
 
 /**
- * A PC endpoint the user typed during FR-02. This is a literal local-network
- * address only: no hostname resolution, no internet relay and no discovery.
+ * A PC the user typed during FR-02 manual connection. This is a literal
+ * local-network address only: no hostname resolution, no internet relay and
+ * no discovery.
  */
-data class ManualConnectionTarget(
+data class ManualPc(
     /** Canonical dotted-quad IPv4 literal. */
     val host: String,
     val port: Int,
 ) {
     companion object {
-        /** Keep in sync with `agent/src/discovery.rs` DEFAULT_CONTROL_PORT (KEMON_PORT). */
+        /**
+         * Normative default on both platforms; see "Control port" in
+         * `docs/protocol/pairing.md` and `agent/src/discovery.rs`
+         * DEFAULT_CONTROL_PORT (KEMON_PORT).
+         */
         const val DEFAULT_PORT = 47840
     }
 }
@@ -20,12 +25,12 @@ enum class ManualHostError { Blank, NotIpv4Literal }
 enum class ManualPortError { Blank, NotANumber, OutOfRange }
 
 /** Outcome of validating manual input, before any socket is opened. */
-sealed interface ManualConnectionParse {
-    data class Valid(val target: ManualConnectionTarget) : ManualConnectionParse
+sealed interface ManualConnectionParseResult {
+    data class Valid(val pc: ManualPc) : ManualConnectionParseResult
     data class Invalid(
         val hostError: ManualHostError?,
         val portError: ManualPortError?,
-    ) : ManualConnectionParse
+    ) : ManualConnectionParseResult
 }
 
 /**
@@ -34,7 +39,7 @@ sealed interface ManualConnectionParse {
  * so it only has to turn typed text into a usable IP:port pair.
  */
 object ManualConnectionParser {
-    fun parse(host: String, port: String): ManualConnectionParse {
+    fun parse(host: String, port: String): ManualConnectionParseResult {
         val typedHost = host.trim()
         val typedPort = port.trim()
 
@@ -54,9 +59,9 @@ object ManualConnectionParser {
         }
 
         return if (hostError == null && portError == null) {
-            ManualConnectionParse.Valid(ManualConnectionTarget(canonicalHost!!, portValue!!))
+            ManualConnectionParseResult.Valid(ManualPc(canonicalHost!!, portValue!!))
         } else {
-            ManualConnectionParse.Invalid(hostError, portError)
+            ManualConnectionParseResult.Invalid(hostError, portError)
         }
     }
 
