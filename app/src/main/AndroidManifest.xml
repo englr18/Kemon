@@ -12,6 +12,14 @@
          notification, and guiding the user through battery optimization. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- The connectedDevice type additionally requires one qualifying
+         local-network permission on API 34+ (the FGS start crashes with a
+         SecurityException without it). Kemon's connected-device use is
+         mDNS/DNS-SD over multicast Wi-Fi (FR-01 discovery, FR-04
+         re-resolution), so the multicast-state permission is the qualifier.
+         Deliberately NOT declared: Bluetooth, NFC, USB and UWB qualifiers,
+         and the state-*change* qualifiers Kemon never exercises. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
