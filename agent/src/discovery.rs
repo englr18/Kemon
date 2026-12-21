@@ -242,4 +242,24 @@ mod tests {
             ]
         );
     }
+
+    // FR-02: the manual connection uses this configurable port, so the
+    // KEMON_PORT parsing the agent will actually honour is pinned here.
+    #[test]
+    fn parse_port_accepts_any_usable_port() {
+        assert_eq!(parse_port("1"), Some(1));
+        assert_eq!(parse_port(" 47841 "), Some(47841));
+        assert_eq!(parse_port("65535"), Some(65535));
+    }
+
+    #[test]
+    fn parse_port_rejects_zero_out_of_range_and_non_numeric() {
+        assert_eq!(parse_port("0"), None);
+        assert_eq!(parse_port("65536"), None);
+        assert_eq!(parse_port("-1"), None);
+        assert_eq!(parse_port(""), None);
+        assert_eq!(parse_port("   "), None);
+        assert_eq!(parse_port("http"), None);
+        assert_eq!(parse_port("47840x"), None);
+    }
 }

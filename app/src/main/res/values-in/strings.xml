@@ -32,4 +32,14 @@
     <string name="pairing_host">Alamat PC</string>
     <string name="pairing_port">Porta</string>
     <string name="pairing_back">Kembali</string>
+
+    <!-- FR-02 Koneksi manual -->
+    <string name="manual_add">Hubungkan manual</string>
+    <string name="manual_title">Hubungkan manual</string>
+    <string name="manual_subtitle">Untuk saat PC tidak muncul di daftar.</string>
+    <string name="manual_hint">Masukkan alamat IPv4 lokal PC dan porta agen (bawaan 47840). Buka pasangan di PC lebih dulu: sambungan manual tetap perlu pasangan.</string>
+    <string name="manual_host_blank">Masukkan alamat IP PC.</string>
+    <string name="manual_host_not_ip">Masukkan alamat IPv4 numerik, contoh 192.168.1.20.</string>
+    <string name="manual_port_blank">Masukkan porta agen.</string>
+    <string name="manual_port_range">Porta antara 1 sampai 65535.</string>
 </resources>

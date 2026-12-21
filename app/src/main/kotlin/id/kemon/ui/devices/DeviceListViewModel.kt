@@ -2,6 +2,7 @@ package id.kemon.ui.devices
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import id.kemon.connection.ManualConnectionTarget
 import id.kemon.discovery.DeviceListState
 import id.kemon.discovery.NsdDeviceDiscovery
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,11 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
             onLost = { instanceId -> _state.update { it.markLost(instanceId) } },
             onError = { message -> _state.update { it.withError(message) } },
         )
+    }
+
+    /** FR-02: a PC typed as IP:port joins the list when mDNS is blocked. */
+    fun upsertManual(target: ManualConnectionTarget) {
+        _state.update { it.upsertManual(target.host, target.port) }
     }
 
     override fun onCleared() {

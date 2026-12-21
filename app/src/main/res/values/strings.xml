@@ -33,4 +33,14 @@
     <string name="pairing_host">PC address</string>
     <string name="pairing_port">Port</string>
     <string name="pairing_back">Back</string>
+
+    <!-- FR-02 Manual connection -->
+    <string name="manual_add">Connect manually</string>
+    <string name="manual_title">Connect manually</string>
+    <string name="manual_subtitle">For when the PC does not appear in the list.</string>
+    <string name="manual_hint">Enter the PC\'s local IPv4 address and the agent port (default 47840). Open pairing on the PC first: a manual connection still needs pairing.</string>
+    <string name="manual_host_blank">Enter the PC\'s IP address.</string>
+    <string name="manual_host_not_ip">Enter a numeric IPv4 address, like 192.168.1.20.</string>
+    <string name="manual_port_blank">Enter the agent port.</string>
+    <string name="manual_port_range">The port is between 1 and 65535.</string>
 </resources>

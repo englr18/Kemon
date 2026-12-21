@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material3.Icon
@@ -45,6 +46,7 @@ import id.kemon.ui.theme.KemonTheme
 @Composable
 fun DeviceListScreen(
     onPair: (DiscoveredPc) -> Unit = {},
+    onAddManual: () -> Unit = {},
     viewModel: DeviceListViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -66,6 +68,13 @@ fun DeviceListScreen(
             SectionHeader(
                 title = stringResource(R.string.available_on_wifi),
                 trailing = stringResource(R.string.mdns_active),
+            )
+            KemonButton(
+                text = stringResource(R.string.manual_add),
+                onClick = onAddManual,
+                variant = KemonButtonVariant.Secondary,
+                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth(),
             )
             if (devices.isEmpty()) {
                 EmptyState(state.discoveryError)

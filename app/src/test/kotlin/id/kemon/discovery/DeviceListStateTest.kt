@@ -65,4 +65,55 @@ class DeviceListStateTest {
         assertEquals("Discovery failed", state.discoveryError)
         assertEquals(1, state.devices().size)
     }
+
+    @Test
+    fun `a manually typed PC appears once and is online`() {
+        val state = DeviceListState().upsertManual("192.168.1.20", 47840)
+
+        val entry = state.devices().single()
+        assertTrue(entry.isOnline)
+        assertEquals("192.168.1.20", entry.pc.host)
+        assertEquals(47840, entry.pc.port)
+        assertEquals(DiscoveryProtocol.SUPPORTED_VERSION, entry.pc.protocolVersion)
+    }
+
+    @Test
+    fun `re-adding the same manual PC does not duplicate the row`() {
+        val state = DeviceListState()
+            .upsertManual("192.168.1.20", 47840)
+            .upsertManual("192.168.1.20", 47840)
+
+        assertEquals(1, state.devices().size)
+    }
+
+    @Test
+    fun `a manual add merges with a discovered PC at the same address`() {
+        val state = DeviceListState()
+            .upsert(pc("id-1", "Living Room PC"))
+            .upsertManual("192.168.1.20", 47840)
+
+        val entry = state.devices().single()
+        assertEquals("Living Room PC", entry.pc.name)
+        assertEquals("id-1", entry.pc.instanceId)
+    }
+
+    @Test
+    fun `a discovered advertisement merges with a manually added PC at the same address`() {
+        val state = DeviceListState()
+            .upsertManual("192.168.1.20", 47840)
+            .upsert(pc("id-1", "Living Room PC"))
+
+        val entry = state.devices().single()
+        assertEquals("Living Room PC", entry.pc.name)
+        assertEquals("id-1", entry.pc.instanceId)
+    }
+
+    @Test
+    fun `a manual PC at a different address is a separate row`() {
+        val state = DeviceListState()
+            .upsertManual("192.168.1.20", 47840)
+            .upsertManual("192.168.1.21", 47840)
+
+        assertEquals(2, state.devices().size)
+    }
 }

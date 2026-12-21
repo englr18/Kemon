@@ -1,7 +1,8 @@
 # Kemon developer setup
 
 This repository contains the Kemon 1.0 Phone app and desktop agent. FR-01 (mDNS device
-discovery) and FR-03 (Pairing) are implemented; input injection, settings, account, cloud and
+discovery), FR-02 (manual connection by IP address and port) and FR-03 (Pairing) are
+implemented; input injection, settings, account, cloud and
 telemetry are not.
 
 - `app/` — Android Phone app: Kotlin + Jetpack Compose, package/application id `id.kemon`,
@@ -12,7 +13,7 @@ telemetry are not.
 
 The product spec is [SPEC.md](./SPEC.md); the cross-platform pairing wire format and
 Verification Value algorithm are in [docs/protocol/pairing.md](./docs/protocol/pairing.md).
-Discovery is issue #2; Pairing is issue #4; the scaffold is issue #15.
+Discovery is issue #2; manual connection is issue #3; Pairing is issue #4; the scaffold is issue #15.
 
 ## Prerequisites
 
@@ -47,6 +48,25 @@ adb devices
 ```
 
 The application id is `id.kemon` (verifiable with `aapt2 dump badging app-debug.apk`).
+
+### Manual connection (FR-02)
+
+Manual connection is the **documented fallback**, not the happy path: use it when a router blocks
+mDNS/multicast and the PC does not appear in the device list. It changes *only* how the Phone finds
+the PC — pairing is unchanged.
+
+On the Phone: tap **Connect manually** under "Available on Wi-Fi", enter the PC's local IPv4 address
+and the agent port (prefilled with `47840`), then tap **Connect**. The typed PC is validated purely
+(numeric IPv4 literals and ports 1–65535 only — no hostname or DNS lookup), appears once in the
+device list, and opens the same pairing flow as a discovered PC: pairing is opened on the PC from
+the tray (`Show pairing code`), confirmed once, and completed with the six-digit code or QR.
+
+On the PC, the address and port to type are found with `ipconfig` (Windows) or `ip a` (Linux); the
+agent's port is `47840` by default and can be changed with `KEMON_PORT=<1-65535>` (invalid values
+fall back to the default). The Phone and the PC must be on the same subnet: the agent listens only
+on the machine's local network interfaces, and there is no internet relay, NAT traversal or
+account. Routers with true AP isolation block all client-to-client traffic; only the
+blocked-multicast case is workable, and it is exactly what this fallback covers.
 
 ## Desktop agent
 
@@ -104,3 +124,10 @@ and the control handshake (mutual verification, no Paired Device on mismatch, pa
 gated away from the input injector). Both the Rust and Kotlin suites assert the same test
 vector and the same camelCase wire field names, so the two platforms cannot silently drift
 apart on the SAS or the handshake messages.
+
+FR-02 is covered at three seams: the Phone's manual-entry parser (`parse` of the typed
+IP:port — IPv4 literal validation, canonicalisation, port range, no DNS), the device-list
+model (a typed PC appears once, merges with an advertisement for the same address, and
+repeats do not duplicate it) and the agent's `KEMON_PORT` parsing (`1..=65535`, invalid
+values fall back to `47840`). The Compose screen and navigation are covered by build and
+manual flow; `./gradlew :app:testDebugUnitTest` and `cargo test` in `agent/` run all of it.
