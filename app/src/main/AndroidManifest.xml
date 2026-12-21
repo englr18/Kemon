@@ -36,7 +36,7 @@
              the user sees as a notification with a Stop action. The type is
              ignored on API 26-28 and required from API 34. -->
         <service
-            android:name=".session.ConnectionService"
+            android:name=".session.SessionService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice"
             tools:ignore="UnusedAttribute" />

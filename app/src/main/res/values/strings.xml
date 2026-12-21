@@ -52,7 +52,7 @@
     <string name="session_action_stop">Stop</string>
     <string name="session_status_connected">Connected</string>
     <string name="session_status_reconnecting">Reconnecting…</string>
-    <string name="session_status_waiting">Reconnecting…</string>
+    <string name="session_status_waiting">PC unreachable. Retrying…</string>
     <string name="battery_banner_title">Keep the session reconnecting in the background</string>
     <string name="battery_banner_text">Wi-Fi drops and screen-off are handled by an automatic reconnect. Exclude Kemon from battery optimization so the session can come back on its own.</string>
     <string name="battery_banner_button">Open setting</string>

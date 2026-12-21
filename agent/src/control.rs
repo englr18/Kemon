@@ -250,7 +250,7 @@ fn save_paired(dir: &std::path::Path, devices: &[PairedDevice]) {
 
 /// Per-connection state derived from the TLS peer certificate and `hello`.
 #[derive(Debug, Default)]
-pub struct Session {
+pub struct ConnectionState {
     pub phone_cert_der: Option<Vec<u8>>,
     pub phone_fp: Option<[u8; 32]>,
     pub display_name: String,
@@ -262,7 +262,7 @@ pub struct Session {
 
 /// Peer fingerprint from the certificate the TLS verifier captured, falling
 /// back to the one observed during `hello` on the same connection.
-fn phone_fingerprint(session: &Session) -> Option<[u8; 32]> {
+fn phone_fingerprint(session: &ConnectionState) -> Option<[u8; 32]> {
     if let Some(fp) = session.phone_fp {
         return Some(fp);
     }
@@ -274,7 +274,7 @@ fn phone_fingerprint(session: &Session) -> Option<[u8; 32]> {
 }
 
 /// The pure message seam. `now_ms` is injected so expiry is deterministic.
-pub fn handle_message(shared: &Shared, session: &mut Session, now_ms: u128, line: &str) -> Vec<Outbound> {
+pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u128, line: &str) -> Vec<Outbound> {
     let message: Inbound = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(_) => return error("bad-message"),
@@ -687,22 +687,22 @@ impl ControlServer {
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let peer = Arc::new(Mutex::new(None));
-        let config = server_config(&identity, peer.clone(), shared.clone())?;
         let thread_stop = stop.clone();
         let thread = thread::spawn(move || {
             while !thread_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        if let Err(error) = serve_connection(
-                            stream,
-                            config.clone(),
-                            &shared,
-                            &peer,
-                            poll,
-                        ) {
-                            eprintln!("control connection ended: {error:?}");
-                        }
+                        // FR-04: every connection is served on its own thread
+                        // so one half-open socket can never wedge the accept
+                        // loop and block the same Phone's reconnect — the
+                        // preemption in `resume` stays reachable (ADR-0004).
+                        let shared = shared.clone();
+                        let identity = identity.clone();
+                        thread::spawn(move || {
+                            if let Err(error) = serve_connection(stream, &identity, shared, poll) {
+                                eprintln!("control connection ended: {error:?}");
+                            }
+                        });
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(50));
@@ -765,9 +765,8 @@ pub fn now_ms() -> u128 {
 
 fn serve_connection(
     mut stream: TcpStream,
-    config: Arc<rustls::ServerConfig>,
-    shared: &Shared,
-    peer: &Arc<Mutex<Option<Vec<u8>>>>,
+    identity: &Identity,
+    shared: Arc<Shared>,
     poll: Duration,
 ) -> Result<(), ControlError> {
     // The listener is non-blocking for its accept loop; accepted sockets on
@@ -777,12 +776,18 @@ fn serve_connection(
     // deadline for human input. The attempt's two-minute expiry ends the session.
     stream.set_read_timeout(Some(poll))?;
     stream.set_write_timeout(Some(Duration::from_millis(ATTEMPT_TTL_MS as u64)))?;
+
+    // One peer-certificate slot per connection: connections are served on
+    // concurrent threads, and a shared slot would let one handshake capture
+    // another connection's certificate as its Device Identity.
+    let peer = Arc::new(Mutex::new(None));
+    let config = server_config(identity, peer.clone(), shared.clone())?;
     let mut conn = rustls::ServerConnection::new(config)?;
     conn.complete_io(&mut stream)?;
 
     // The verifier has captured the peer certificate by now; prefer it over
     // transport metadata so the SAS is bound to the exact certificate DER.
-    let mut session = Session::default();
+    let mut session = ConnectionState::default();
     if let Some(der) = peer.lock().unwrap().clone() {
         session.phone_fp = (!der.is_empty()).then(|| fingerprint(&der));
         session.phone_cert_der = Some(der);
@@ -791,19 +796,19 @@ fn serve_connection(
     /// Ends the connection's Session when the connection drops — the running
     /// one if it still owns it, nothing if it was preempted (FR-04, ADR-0004).
     /// Held keys and mouse buttons are released on loss, not only on goodbye.
-    struct ConnectionEnd<'a> {
+    struct SessionDropGuard<'a> {
         shared: &'a Shared,
         token: Option<SessionToken>,
     }
-    impl Drop for ConnectionEnd<'_> {
+    impl Drop for SessionDropGuard<'_> {
         fn drop(&mut self) {
             if let Some(token) = self.token {
                 self.shared.session_end(token);
             }
         }
     }
-    let mut end = ConnectionEnd {
-        shared,
+    let mut session_guard = SessionDropGuard {
+        shared: &shared,
         token: session.token,
     };
 
@@ -843,7 +848,11 @@ fn serve_connection(
             if line.is_empty() {
                 continue;
             }
-            let replies = handle_message(shared, &mut session, now_ms(), &line);
+            let replies = handle_message(&shared, &mut session, now_ms(), &line);
+            // A resume may have opened a Session on this connection; keep the
+            // guard's token fresh so an I/O error while replying cannot leak
+            // the just-opened Session.
+            session_guard.token = session.token;
             for reply in replies {
                 let mut encoded = serde_json::to_vec(&reply).unwrap_or_default();
                 encoded.push(b'\n');
@@ -853,9 +862,6 @@ fn serve_connection(
                 }
             }
         }
-        // A resume on this connection may have opened a Session; remember
-        // its token so dropping the connection ends exactly that Session.
-        end.token = session.token;
     }
     Ok(())
 }
@@ -998,8 +1004,8 @@ mod tests {
         shared
     }
 
-    fn paired_session(cert: &[u8]) -> Session {
-        Session {
+    fn paired_session(cert: &[u8]) -> ConnectionState {
+        ConnectionState {
             phone_cert_der: Some(cert.to_vec()),
             phone_fp: Some(fingerprint(cert)),
             ..Default::default()
@@ -1037,7 +1043,7 @@ mod tests {
     #[test]
     fn hello_without_an_open_attempt_is_rejected() {
         let shared = new_shared();
-        let mut session = Session {
+        let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
         };
@@ -1051,7 +1057,7 @@ mod tests {
     #[test]
     fn wrong_values_count_down_until_the_attempt_ends() {
         let (shared, now) = setup();
-        let mut session = Session {
+        let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
         };
@@ -1080,7 +1086,7 @@ mod tests {
     #[test]
     fn a_correct_value_alone_does_not_create_a_paired_device() {
         let (shared, now) = setup();
-        let mut session = Session {
+        let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
         };
@@ -1108,7 +1114,7 @@ mod tests {
     #[test]
     fn phone_confirm_before_the_pc_click_still_succeeds_after_the_click() {
         let (shared, now) = setup();
-        let mut session = Session {
+        let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
         };
@@ -1152,7 +1158,7 @@ mod tests {
         shared.on_paired.lock().unwrap().push(Box::new(move |device| {
             seen.lock().unwrap().push(device);
         }));
-        let mut session = Session {
+        let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
         };
@@ -1188,7 +1194,7 @@ mod tests {
     #[test]
     fn a_confirm_after_expiry_is_rejected() {
         let (shared, _now) = setup();
-        let mut session = Session {
+        let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
         };
@@ -1269,7 +1275,7 @@ mod tests {
     #[test]
     fn pairing_traffic_never_reaches_the_injector() {
         let (shared, now) = setup();
-        let mut session = Session {
+        let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
         };
@@ -1306,6 +1312,80 @@ mod tests {
             error("unpaired"),
         );
         assert_eq!(*shared.injector_calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_wedged_connection_never_blocks_a_concurrent_reconnect() {
+        // FR-04/ADR-0004 regression: after a Wi-Fi drop the PC may hold a
+        // half-open connection that no one will close. It must never stop
+        // the same Phone's fresh `resume` from being served.
+        let dir = std::env::temp_dir().join(format!("kemon-wedge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let identity = Identity::load_or_create(&dir).expect("identity");
+        let shared = Arc::new(Shared::new(identity.fingerprint(), dir.clone()));
+        // A Paired Device exists from an earlier pairing, so the TLS verifier
+        // accepts a client handshake without an open Pairing Attempt.
+        shared.remember(PairedDevice {
+            device_id: fingerprint(b"placeholder phone"),
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        let server = ControlServer::start(0, identity.clone(), shared.clone()).expect("server");
+
+        // Phone A connected once and then wedged: no traffic, no FIN, ever.
+        let (_conn_a, _stream_a, _cert_a) = connect_client(&server);
+
+        // The same Phone reconnects with a fresh certificate while A is
+        // still wedged, and its resume must go through.
+        let (mut conn_b, mut stream_b, cert_b) = connect_client(&server);
+        shared.remember(PairedDevice {
+            device_id: fingerprint(&cert_b),
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        send(
+            &mut conn_b,
+            &mut stream_b,
+            &Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            },
+        );
+        assert_eq!(
+            receive(&mut conn_b, &mut stream_b),
+            Outbound::ResumeResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                reason: None,
+            },
+        );
+
+        // The fresh Session carries input while the wedged one idles.
+        send(
+            &mut conn_b,
+            &mut stream_b,
+            &Inbound::Input {
+                v: PROTOCOL_VERSION,
+                payload: "click".into(),
+            },
+        );
+        let mut forwarded = false;
+        for _ in 0..50 {
+            if *shared.injector_calls.lock().unwrap() == 1 {
+                forwarded = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(forwarded, "input from the fresh Session never reached the injector");
+
+        drop(conn_b);
+        drop(stream_b);
+        server.stop();
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

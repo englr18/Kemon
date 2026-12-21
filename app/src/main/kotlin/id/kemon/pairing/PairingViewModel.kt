@@ -49,7 +49,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
     private var controller: PairingController? = null
 
-    fun pairedDevices(): List<PairedDevice> = store.all()
+    private fun pairedDevices(): List<PairedDevice> = store.all()
 
     /**
      * Opens the TLS connection and sends `hello` immediately when the user
@@ -143,7 +143,4 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         "qr-nonce-mismatch", "qr-certificate-mismatch" -> app.getString(R.string.pairing_qr_mismatch)
         else -> app.getString(R.string.pairing_error, reason)
     }
-
-    private fun phoneDisplayName(): String =
-        android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Phone"
 }

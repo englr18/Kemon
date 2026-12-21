@@ -35,8 +35,8 @@ import id.kemon.R
 import id.kemon.discovery.DeviceListEntry
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.session.BatteryOptimizations
-import id.kemon.session.ConnectionService
-import id.kemon.session.ConnectionStatus
+import id.kemon.session.SessionService
+import id.kemon.session.SessionStatus
 import id.kemon.ui.components.KemonButton
 import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonCard
@@ -109,20 +109,20 @@ fun DeviceListScreen(
 /** The reconnect service's state, always visible while a Session may run. */
 @Composable
 private fun SessionStatusCard() {
-    val status by ConnectionService.status.collectAsState()
-    val connectedHost by ConnectionService.connectedHost.collectAsState()
-    if (status == ConnectionStatus.Idle) return
+    val status by SessionService.status.collectAsState()
+    val connectedHost by SessionService.connectedHost.collectAsState()
+    if (status == SessionStatus.Idle) return
 
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
     val (ui, label) = when (status) {
-        ConnectionStatus.Connected ->
+        SessionStatus.Connected ->
             KemonConnectionStatus.Connected to stringResource(R.string.session_status_connected)
-        ConnectionStatus.Reconnecting ->
+        SessionStatus.Reconnecting ->
             KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_reconnecting)
-        ConnectionStatus.Waiting ->
+        SessionStatus.Waiting ->
             KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_waiting)
-        ConnectionStatus.Idle -> return
+        SessionStatus.Idle -> return
     }
 
     KemonCard(variant = KemonCardVariant.Elevated) {
@@ -144,7 +144,7 @@ private fun SessionStatusCard() {
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = label, style = type.titleMedium, color = colors.onSurface)
                 val host = connectedHost
-                if (status == ConnectionStatus.Connected && !host.isNullOrBlank()) {
+                if (status == SessionStatus.Connected && !host.isNullOrBlank()) {
                     Text(
                         text = host,
                         style = type.monoSmall,

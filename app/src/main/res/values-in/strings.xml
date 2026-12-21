@@ -51,7 +51,7 @@
     <string name="session_action_stop">Hentikan</string>
     <string name="session_status_connected">Terhubung</string>
     <string name="session_status_reconnecting">Menyambung ulang…</string>
-    <string name="session_status_waiting">Menyambung ulang…</string>
+    <string name="session_status_waiting">PC tidak terjangkau. Mencoba lagi…</string>
     <string name="battery_banner_title">Pertahankan sesi yang menyambung ulang di latar belakang</string>
     <string name="battery_banner_text">Jaringan terputus dan layar mati ditangani penyambungan ulang otomatis. Keluarkan Kemon dari pengoptimalan baterai agar sesi bisa kembali sendiri.</string>
     <string name="battery_banner_button">Buka pengaturan</string>

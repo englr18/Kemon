@@ -4,7 +4,12 @@ import id.kemon.pairing.ControlChannel
 import id.kemon.pairing.ControlMessage
 import id.kemon.pairing.VerificationValue
 
-/** Outcome of opening a Session against one candidate PC. */
+/**
+ * Outcome of opening a Session against one candidate address.
+ * [SessionClient] produces every outcome except [Unreachable]; the
+ * [Reconnector]'s transport seam adds [Unreachable] for a TCP/TLS connect
+ * that never completed.
+ */
 sealed interface OpenOutcome {
     data class Connected(val session: ControlSession) : OpenOutcome
     /** The TLS peer is not the PC this Paired Device was made for. */
@@ -14,48 +19,54 @@ sealed interface OpenOutcome {
     data object Unreachable : OpenOutcome
 }
 
-/** Outcome of [SessionClient.resume] before candidate-loop bookkeeping. */
-sealed interface ResumeOutcome {
-    data class Connected(val session: ControlSession) : ResumeOutcome
-    data object WrongPc : ResumeOutcome
-    data class Rejected(val reason: String) : ResumeOutcome
-}
-
 /**
  * FR-04: opens a Session by reusing an existing Paired Device — `resume`
  * over a fresh TLS connection, never a new Pairing Attempt.
  *
  * The mutual check is the same trust material as Pairing: the fingerprint of
  * the certificate the PC presents in the TLS handshake must equal the paired
- * [pairedPcFp] stored at Pairing time, so a stale cached address or an
- * mDNS candidate that turns out to be a different PC is rejected before any
- * `resume` is sent.
+ * [pairedPcFp] stored at Pairing time, so a stale cached address or an mDNS
+ * candidate that turns out to be a different PC is rejected before any
+ * `resume` is sent. Every outcome except [OpenOutcome.Connected] closes the
+ * channel, so a rejected candidate leaks no socket.
  */
 class SessionClient(private val pairedPcFp: ByteArray) {
-    fun resume(channel: ControlChannel): ResumeOutcome {
+    fun resume(channel: ControlChannel): OpenOutcome {
         val peerDer = try {
             channel.peerCertificateDer()
         } catch (error: Exception) {
-            return ResumeOutcome.Rejected(error.message ?: "no-certificate")
+            channel.close()
+            return OpenOutcome.Rejected(error.message ?: "no-certificate")
         }
         if (!VerificationValue.fingerprint(peerDer).contentEquals(pairedPcFp)) {
             channel.close()
-            return ResumeOutcome.WrongPc
+            return OpenOutcome.WrongPc
         }
         return try {
             channel.send(ControlMessage.Resume(ControlMessage.PROTOCOL_VERSION))
             when (val reply = channel.receive()) {
                 is ControlMessage.ResumeResult -> if (reply.accepted) {
-                    ResumeOutcome.Connected(ControlSession(channel))
+                    OpenOutcome.Connected(ControlSession(channel))
                 } else {
-                    ResumeOutcome.Rejected(reply.reason ?: "not-paired")
+                    channel.close()
+                    OpenOutcome.Rejected(reply.reason ?: "not-paired")
                 }
-                is ControlMessage.Error -> ResumeOutcome.Rejected(reply.reason)
-                null -> ResumeOutcome.Rejected("connection-closed")
-                else -> ResumeOutcome.Rejected("unexpected-reply")
+                is ControlMessage.Error -> {
+                    channel.close()
+                    OpenOutcome.Rejected(reply.reason)
+                }
+                null -> {
+                    channel.close()
+                    OpenOutcome.Rejected("connection-closed")
+                }
+                else -> {
+                    channel.close()
+                    OpenOutcome.Rejected("unexpected-reply")
+                }
             }
         } catch (error: Exception) {
-            ResumeOutcome.Rejected(error.message ?: "connection-failed")
+            channel.close()
+            OpenOutcome.Rejected(error.message ?: "connection-failed")
         }
     }
 }

@@ -21,7 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
-import id.kemon.session.ConnectionService
+import id.kemon.session.SessionService
 import id.kemon.ui.devices.DeviceListScreen
 import id.kemon.ui.devices.DeviceListViewModel
 import id.kemon.ui.devices.ManualConnectionScreen
@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
         // with no Paired Device there is nothing to reconnect to.
         val pairedStore = SharedPreferencesPairedDeviceStore(this)
         if (pairedStore.all().isNotEmpty()) {
-            ConnectionService.start(this)
+            SessionService.start(this)
         }
 
         // FR-04: the Session's notification needs POST_NOTIFICATIONS on 33+.

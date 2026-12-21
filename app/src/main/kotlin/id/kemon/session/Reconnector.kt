@@ -5,7 +5,12 @@ import id.kemon.pairing.PairedDevice
 
 /** The result of a whole reconnect attempt (FR-04). */
 sealed interface ReconnectResult {
-    data class Connected(val session: ControlSession) : ReconnectResult
+    /** The Session is open; [sessionHost]/[sessionPort] are the winning address. */
+    data class Connected(
+        val session: ControlSession,
+        val sessionHost: String?,
+        val sessionPort: Int?,
+    ) : ReconnectResult
 
     /** Machine-readable reasons: unreachable, wrong-pc, rejected:<reason>, budget-exhausted. */
     data class Failed(val reason: String) : ReconnectResult
@@ -61,7 +66,8 @@ class Reconnector(
         if (remaining <= 0) return ReconnectResult.Failed("budget-exhausted")
         val budget = minOf(remaining, ATTEMPT_BUDGET_MS)
         return when (val outcome = open(host, port, budget)) {
-            is OpenOutcome.Connected -> ReconnectResult.Connected(outcome.session)
+            is OpenOutcome.Connected ->
+                ReconnectResult.Connected(outcome.session, host, port)
             OpenOutcome.WrongPc -> ReconnectResult.Failed("wrong-pc")
             is OpenOutcome.Rejected -> ReconnectResult.Failed("rejected:${outcome.reason}")
             OpenOutcome.Unreachable -> ReconnectResult.Failed("unreachable")

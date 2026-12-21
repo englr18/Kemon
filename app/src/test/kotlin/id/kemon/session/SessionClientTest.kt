@@ -34,7 +34,7 @@ class SessionClientTest {
         val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = true)))
         val outcome = SessionClient(pcFp).resume(channel)
 
-        assertTrue(outcome is ResumeOutcome.Connected)
+        assertTrue(outcome is OpenOutcome.Connected)
         assertEquals(listOf<ControlMessage>(ControlMessage.Resume(1)), channel.sent)
         assertFalse(channel.closed)
     }
@@ -46,7 +46,7 @@ class SessionClientTest {
 
         val outcome = SessionClient(pcFp).resume(channel)
 
-        assertEquals(ResumeOutcome.WrongPc, outcome)
+        assertEquals(OpenOutcome.WrongPc, outcome)
         assertTrue("no resume may reach a PC whose fingerprint does not match the pairing", channel.sent.isEmpty())
         assertTrue(channel.closed)
     }
@@ -54,25 +54,25 @@ class SessionClientTest {
     @Test
     fun `a not-paired reply is surfaced as a rejection`() {
         val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = false, reason = "not-paired")))
-        assertEquals(ResumeOutcome.Rejected("not-paired"), SessionClient(pcFp).resume(channel))
+        assertEquals(OpenOutcome.Rejected("not-paired"), SessionClient(pcFp).resume(channel))
     }
 
     @Test
     fun `an error reply is surfaced as a rejection`() {
         val channel = FakeChannel(pcCert, listOf(ControlMessage.Error(1, "no-certificate")))
-        assertEquals(ResumeOutcome.Rejected("no-certificate"), SessionClient(pcFp).resume(channel))
+        assertEquals(OpenOutcome.Rejected("no-certificate"), SessionClient(pcFp).resume(channel))
     }
 
     @Test
     fun `a closed channel is a rejection, not a session`() {
         val channel = FakeChannel(pcCert, replies = emptyList())
-        assertEquals(ResumeOutcome.Rejected("connection-closed"), SessionClient(pcFp).resume(channel))
+        assertEquals(OpenOutcome.Rejected("connection-closed"), SessionClient(pcFp).resume(channel))
     }
 
     @Test
     fun `heartbeat is true while the pc answers and false once it stops`() {
         val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = true)))
-        val session = (SessionClient(pcFp).resume(channel) as ResumeOutcome.Connected).session
+        val session = (SessionClient(pcFp).resume(channel) as OpenOutcome.Connected).session
 
         channel.remaining += ControlMessage.HeartbeatResult(1)
         assertTrue(session.heartbeat())
@@ -85,7 +85,7 @@ class SessionClientTest {
     @Test
     fun `close closes the underlying channel`() {
         val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = true)))
-        val session = (SessionClient(pcFp).resume(channel) as ResumeOutcome.Connected).session
+        val session = (SessionClient(pcFp).resume(channel) as OpenOutcome.Connected).session
         session.close()
         assertTrue(channel.closed)
     }

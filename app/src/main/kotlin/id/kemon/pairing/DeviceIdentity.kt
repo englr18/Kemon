@@ -93,3 +93,10 @@ class DeviceIdentity internal constructor(
         }
     }
 }
+
+/**
+ * The Phone's default Display Name: its model, or "Phone" when blank.
+ * Shared by every component that persists or presents the Device Identity.
+ */
+internal fun phoneDisplayName(): String =
+    android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Phone"

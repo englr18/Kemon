@@ -25,7 +25,6 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
             onLost = { instanceId -> _state.update { it.markLost(instanceId) } },
             onError = { message -> _state.update { it.withError(message) } },
         )
-        refreshPairedDevices()
     }
 
     /** FR-02: a PC typed as IP:port joins the list when mDNS is blocked. */
