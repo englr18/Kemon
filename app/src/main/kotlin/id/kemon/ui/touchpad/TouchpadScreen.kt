@@ -160,14 +160,21 @@ private fun TouchpadHeader(
 private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifier) {
     val colors = KemonTheme.colors
     val shape = RoundedCornerShape(KemonDimens.CardCorner)
-    val slopPx = with(LocalDensity.current) { TOUCH_SLOP_DP.toPx() }
+    val density = LocalDensity.current
+    // Separate tolerances (see TouchpadGestures): tap slop for what may
+    // still count as a tap, a larger scroll-activation slop for when a
+    // two-finger centroid becomes a deliberate drag.
+    val tapSlopPx = with(density) { TAP_SLOP_DP.toPx() }
+    val scrollActivationSlopPx = with(density) { SCROLL_ACTIVATION_SLOP_DP.toPx() }
 
     // Fresh gesture tracking per transport: a reconnect mid-gesture must not
     // leak pointer state into the new Session's movement.
     val gestures = remember(transport) {
         TouchpadGestures(
-            slop = slopPx,
-            tapTimeoutMs = TOUCH_TAP_TIMEOUT_MS,
+            tapSlopPx = tapSlopPx,
+            oneFingerTapTimeoutMs = ONE_FINGER_TAP_TIMEOUT_MS,
+            twoFingerTapTimeoutMs = TWO_FINGER_TAP_TIMEOUT_MS,
+            scrollActivationSlopPx = scrollActivationSlopPx,
             onMove = { dx, dy -> transport?.move(dx.roundToInt(), dy.roundToInt()) },
             onTapLeft = {
                 transport?.mouseButton(MouseButton.Left, true)
@@ -348,8 +355,24 @@ private fun TouchpadButton(
     }
 }
 
-/** Touch slop for tap vs. drag vs. scroll disambiguation, from the design's dp. */
-private val TOUCH_SLOP_DP = 8.dp
+/** How far a finger may travel while a gesture still counts as a tap. */
+private val TAP_SLOP_DP = 8.dp
 
-/** A tap faster than this clicks; slower is a hold (dragging is FR-06). */
-private const val TOUCH_TAP_TIMEOUT_MS = 250L
+/**
+ * How far the two-finger centroid must travel before scrolling activates;
+ * larger than the tap slop so landing stagger or jitter never eats a
+ * two-finger tap. The swallowed travel then flows as scroll deltas, so a
+ * deliberate drag loses nothing.
+ */
+private val SCROLL_ACTIVATION_SLOP_DP = 12.dp
+
+/** A one-finger tap must lift within this window. */
+private const val ONE_FINGER_TAP_TIMEOUT_MS = 250L
+
+/**
+ * A two-finger tap must land and lift within this window (from the second
+ * finger landing to the last lifting). Landing and lifting two fingers is
+ * naturally less synchronised than a one-finger tap, so this window is its
+ * own, larger value.
+ */
+private const val TWO_FINGER_TAP_TIMEOUT_MS = 350L

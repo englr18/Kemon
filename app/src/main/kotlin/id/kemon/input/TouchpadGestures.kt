@@ -9,36 +9,88 @@ import kotlin.math.sqrt
  * by raw pointer events from Compose, so the rules are unit-testable with a
  * fake clock. All positions are in pixels.
  *
- * - One finger down → move mode; every move emits its delta immediately.
- *   A slop beyond [slop] px disqualifies the tap candidate.
- * - Two fingers down → scroll candidate. The first centroid movement beyond
- *   [slop] activates scrolling (swallowing the slop, so the mode switch never
- *   jumps); every later centroid move emits its vertical delta.
- * - All fingers up within [tapTimeoutMs] without slop → left tap (one
- *  finger) or right tap (two fingers).
+ * One finger:
+ * - down → move mode; every move emits its delta immediately.
+ * - Travel beyond [tapSlopPx] from the landing point, or lifting later than
+ *   [oneFingerTapTimeoutMs], disqualifies the left-tap candidate.
+ *
+ * Two fingers:
+ * - The second landing enters the two-finger candidate; a right tap is then
+ *   judged only by what happens while two fingers are down. The first
+ *   finger's travel *before* the second lands never counts against it
+ *   (landing is naturally asynchronous).
+ * - Centroid travel beyond [scrollActivationSlopPx] activates scrolling
+ *   (the activation slop is swallowed, so the mode switch never jumps);
+ *   every later centroid move emits its vertical delta. A deliberate drag
+ *   therefore scrolls and never right-clicks.
+ * - The fingers lift asynchronously too: the first lift **freezes** the tap
+ *   candidate. The remaining finger cannot activate a scroll (a lone
+ *   finger does not scroll), and only deliberate travel beyond [tapSlopPx]
+ *   during the lift withdraws the tap. Both lifting within
+ *   [twoFingerTapTimeoutMs] of the second landing right-clicks — that window
+ *   is its own, larger than the one-finger one, because landing and lifting
+ *   two fingers is naturally less synchronised than tapping with one.
  * - Three or more fingers are ignored until they are all up.
  */
 class TouchpadGestures(
-    private val slop: Float,
-    private val tapTimeoutMs: Long,
+    /** How far a finger may travel while a gesture still counts as a tap. */
+    private val tapSlopPx: Float,
+    /** Left-tap window: from one finger landing to it lifting. */
+    private val oneFingerTapTimeoutMs: Long,
+    /**
+     * Right-tap window: from the *second* finger landing to the *last*
+     * lifting. Deliberately larger than [oneFingerTapTimeoutMs]: landing
+     * and lifting two fingers is naturally less synchronised.
+     */
+    private val twoFingerTapTimeoutMs: Long,
+    /**
+     * How far the two-finger centroid must travel before scrolling
+     * activates. Deliberately separate from [tapSlopPx]: the whole
+     * tap-vs-scroll decision for two fingers rides on this one value, so
+     * it must be tuned on its own evidence (a small stagger or landing
+     * jitter must not eat a tap, a deliberate drag must still scroll —
+     * the swallowed slop flows as deltas once active, so a slightly larger
+     * activation threshold costs no scroll responsiveness).
+     */
+    private val scrollActivationSlopPx: Float,
     private val onMove: (dx: Float, dy: Float) -> Unit,
     private val onTapLeft: () -> Unit,
     private val onTapRight: () -> Unit,
     private val onScroll: (dY: Float) -> Unit,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
-    private enum class Mode { NONE, MOVE, SCROLL, IGNORE }
+    private enum class Mode {
+        NONE,
+        /** One finger down: cursor moves, left-tap candidate. */
+        ONE_FINGER,
+        /** Two fingers down: right-tap candidate until the centroid activates scroll. */
+        TWO_FINGER,
+        /**
+         * One of the two lifted without scroll activating: the right-tap
+         * candidate is frozen and waits for the last finger to lift.
+         */
+        TWO_FINGER_LIFTING,
+        /** Scroll happened, or three-plus fingers: inert until all fingers are up. */
+        IGNORE,
+    }
 
     private class Pointer(var x: Float, var y: Float)
 
     private val pointers = LinkedHashMap<Int, Pointer>()
     private var mode = Mode.NONE
     private var downAtMs = 0L
+
+    // ONE_FINGER
     private var tapStartX = 0f
     private var tapStartY = 0f
-    private var movedBeyondSlop = false
+    private var oneFingerBeyondTapSlop = false
+
+    // TWO_FINGER / TWO_FINGER_LIFTING
     private var scrollActive = false
     private var scrollAnchorY = 0f
+    private var pendingStartX = 0f
+    private var pendingStartY = 0f
+    private var pendingBeyondTapSlop = false
 
     fun onDown(id: Int, x: Float, y: Float) {
         if (pointers.containsKey(id)) return
@@ -46,16 +98,18 @@ class TouchpadGestures(
         downAtMs = clock()
         when (pointers.size) {
             1 -> {
-                mode = Mode.MOVE
+                mode = Mode.ONE_FINGER
                 tapStartX = x
                 tapStartY = y
-                movedBeyondSlop = false
+                oneFingerBeyondTapSlop = false
             }
             2 -> {
-                // Even mid-drag of the first finger: only the post-slop
-                // centroid travel decides scroll vs. right tap, so the
-                // first finger's own drag is not re-credited to the tap.
-                mode = Mode.SCROLL
+                // A fresh two-finger candidate: whatever the first finger did
+                // before the second landed never counts against the tap —
+                // landing two fingers is naturally asynchronous.
+                mode = Mode.TWO_FINGER
+                oneFingerBeyondTapSlop = false
+                pendingBeyondTapSlop = false
                 scrollActive = false
                 scrollAnchorY = centroidY()
             }
@@ -66,21 +120,23 @@ class TouchpadGestures(
     fun onMove(id: Int, x: Float, y: Float) {
         val pointer = pointers[id] ?: return
         when (mode) {
-            Mode.MOVE -> {
+            Mode.ONE_FINGER -> {
                 val dx = x - pointer.x
                 val dy = y - pointer.y
                 pointer.x = x
                 pointer.y = y
                 if (dx != 0f || dy != 0f) onMove(dx, dy)
-                if (!movedBeyondSlop && distance(tapStartX, tapStartY, x, y) > slop) {
-                    movedBeyondSlop = true
+                if (!oneFingerBeyondTapSlop &&
+                    distance(tapStartX, tapStartY, x, y) > tapSlopPx
+                ) {
+                    oneFingerBeyondTapSlop = true
                 }
             }
-            Mode.SCROLL -> {
+            Mode.TWO_FINGER -> {
                 pointer.x = x
                 pointer.y = y
                 if (!scrollActive) {
-                    if (abs(centroidY() - scrollAnchorY) <= slop) return
+                    if (abs(centroidY() - scrollAnchorY) <= scrollActivationSlopPx) return
                     // Activate at the crossing point and swallow the slop.
                     scrollActive = true
                     scrollAnchorY = centroidY()
@@ -91,6 +147,17 @@ class TouchpadGestures(
                 scrollAnchorY = current
                 if (dY != 0f) onScroll(dY)
             }
+            Mode.TWO_FINGER_LIFTING -> {
+                pointer.x = x
+                pointer.y = y
+                // A jitter while the last finger lifts keeps the tap
+                // candidate; a deliberate drag withdraws it.
+                if (!pendingBeyondTapSlop &&
+                    distance(pendingStartX, pendingStartY, x, y) > tapSlopPx
+                ) {
+                    pendingBeyondTapSlop = true
+                }
+            }
             Mode.NONE, Mode.IGNORE -> {}
         }
     }
@@ -99,17 +166,39 @@ class TouchpadGestures(
         if (pointers.remove(id) == null) return
         if (pointers.isEmpty()) {
             val elapsed = clock() - downAtMs
-            val single = mode == Mode.MOVE && !movedBeyondSlop
-            val twoFinger = mode == Mode.SCROLL && !scrollActive && !movedBeyondSlop
-            when {
-                single && elapsed <= tapTimeoutMs -> onTapLeft()
-                twoFinger && elapsed <= tapTimeoutMs -> onTapRight()
+            when (mode) {
+                Mode.ONE_FINGER ->
+                    if (!oneFingerBeyondTapSlop && elapsed <= oneFingerTapTimeoutMs) {
+                        onTapLeft()
+                    }
+                Mode.TWO_FINGER ->
+                    if (!scrollActive && elapsed <= twoFingerTapTimeoutMs) {
+                        onTapRight()
+                    }
+                Mode.TWO_FINGER_LIFTING ->
+                    if (!pendingBeyondTapSlop && elapsed <= twoFingerTapTimeoutMs) {
+                        onTapRight()
+                    }
+                Mode.NONE, Mode.IGNORE -> {}
             }
             reset()
-        } else if (mode == Mode.SCROLL && scrollActive) {
-            // One of the two fingers lifted mid-scroll: scrolling is over,
-            // the remaining finger stays inert until it lifts too.
-            mode = Mode.IGNORE
+        } else if (mode == Mode.TWO_FINGER) {
+            if (scrollActive) {
+                // Mid-scroll lift: scrolling is over, the remaining finger
+                // stays inert until it lifts too.
+                mode = Mode.IGNORE
+            } else {
+                // The first of two lifted without scroll activating: freeze
+                // the tap candidate. A lone remaining finger can no longer
+                // activate a scroll (its centroid is not the two-finger
+                // one the anchor was set from) and must not silently
+                // disqualify the tap.
+                mode = Mode.TWO_FINGER_LIFTING
+                val remaining = pointers.values.first()
+                pendingStartX = remaining.x
+                pendingStartY = remaining.y
+                pendingBeyondTapSlop = false
+            }
         }
     }
 
@@ -117,7 +206,8 @@ class TouchpadGestures(
     fun reset() {
         pointers.clear()
         mode = Mode.NONE
-        movedBeyondSlop = false
+        oneFingerBeyondTapSlop = false
+        pendingBeyondTapSlop = false
         scrollActive = false
     }
 
