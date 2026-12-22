@@ -350,17 +350,19 @@ injector seam (FR-12 maps them to keysyms/evdev codes there).
 
 Special keys are accepted only inside the open Session of a Paired
 Device — the same gate as clicks and text. On the Phone, the Backspace
-and Delete buttons mirror the PC's own deletion in the keyboard field
-(one grapheme cluster before the mirror's end, which is where the PC
-cursor sits), keeping the field and the sent-text mirror in sync. The
-keys that can move the PC cursor or the PC focus — the arrows, Home,
-End, Tab, Enter and Esc — act on the PC only: the Phone cannot observe
-where the PC cursor landed, so pressing one also clears the keyboard
-field and restarts the mirror empty. Later typed text then inserts at
-the new PC cursor instead of corrupting the end-anchored replay above.
-PageUp/PageDown scroll without moving the cursor or the focus, so they
-leave the field and mirror untouched. (Holding a key repeats on the PC
-without repeating any local step, and moving the Phone-side cursor by
-tapping the field desynchronises the mirror the same way — both stay
-within the known 1.0 limitation above: the Phone cannot observe the PC
+button mirrors the PC's own deletion in the keyboard field — one grapheme
+cluster before the mirror's end, which is where the PC cursor sits —
+keeping the field and the sent-text mirror in sync. The Delete button
+deletes forward on the PC, past the mirror region, so it is PC-side
+only and leaves the field and mirror unchanged. The keys that can move
+the PC cursor or the PC focus — the arrows, Home, End, Tab, Enter and
+Esc — act on the PC only: the Phone cannot observe where the PC cursor
+landed, so pressing one also clears the keyboard field and restarts the
+mirror empty. Later typed text then inserts at the new PC cursor
+instead of corrupting the end-anchored replay above. PageUp/PageDown
+scroll without moving the cursor or the focus, so they leave the field
+and mirror untouched. (Holding a key repeats on the PC without
+repeating any local step, and moving the Phone-side cursor by tapping
+the field desynchronises the mirror the same way — both stay within
+the known 1.0 limitation above: the Phone cannot observe the PC
 cursor.)
