@@ -1,29 +1,60 @@
 package id.kemon.input
 
+import org.json.JSONObject
 import java.text.BreakIterator
 
 /**
- * One committed IME edit, ready to replay on the PC: [backspaces] deletes
- * (one per grapheme cluster — an emoji with a ZWJ sequence, or a letter with
- * combining marks, is one cluster and one PC Backspace press), then [text]
- * is inserted verbatim as Unicode.
+ * One committed IME edit, ready to replay on the PC: [deleteBefore]
+ * grapheme clusters are deleted first (one Backspace press per cluster —
+ * an emoji with a ZWJ sequence, or a letter with combining marks, is one
+ * cluster), then [text] is inserted verbatim as Unicode.
+ *
+ * The generated `toString` would print the typed text, so it is redacted:
+ * typed text must never reach a log (SPEC section 12).
  */
-data class TextEdit(val backspaces: Int, val text: String) {
-    val isEmpty: Boolean get() = backspaces == 0 && text.isEmpty()
+data class TextEdit(val text: String, val deleteBefore: Int) {
+    val isEmpty: Boolean get() = deleteBefore == 0 && text.isEmpty()
+
+    override fun toString(): String =
+        "TextEdit(text=<redacted>, deleteBefore=$deleteBefore)"
 }
+
+/**
+ * The `input` payload for a committed text edit on the control channel:
+ * `{"kind":"text","text":"café 😀","deleteBefore":0}`. The text is sent as
+ * Unicode characters, never as host keycodes, so the PC keyboard layout
+ * does not change the result (SPEC section 5).
+ */
+internal fun textPayload(text: String, deleteBefore: Int): String =
+    JSONObject()
+        .put("kind", "text")
+        .put("text", text)
+        .put("deleteBefore", deleteBefore)
+        .toString()
 
 /**
  * FR-07: the difference between what the keyboard field already sent
  * ([alreadySent]) and its new committed value ([now]), expressed as the
- * edit that turns the former into the latter on the PC. The common prefix
- * and suffix (compared by grapheme cluster, so a surrogate pair or ZWJ
- * sequence is never split) are already on the PC; only the middle differs.
+ * edit that turns the former into the latter *at the end of the PC text*:
+ * only the common prefix is kept, the old suffix is deleted (Backspaces)
+ * and the new suffix inserted. A prefix/suffix diff would be smaller, but
+ * the PC cursor sits at the end of the sent text — a mid-field insertion
+ * replayed as a bare insertion would land in the wrong place, so the
+ * suffix is re-sent. That model assumes the PC cursor stays at the end of
+ * the sent text in the same field; moving focus on the PC is a known 1.0
+ * limitation of the mirror model (the Phone cannot see the PC cursor).
  *
  * The field's text is transient UI state only — never persisted or logged.
  */
 object TextEdits {
+    /** Mirror bound: past this many chars the oldest clusters are dropped. */
+    const val MAX_MIRROR_CHARS: Int = 8_192
+
+    /** Clusters kept when the mirror is trimmed to [MAX_MIRROR_CHARS]. */
+    const val KEPT_CLUSTERS_AFTER_TRIM: Int = 4_096
+
     fun diff(alreadySent: String, now: String): TextEdit {
-        if (alreadySent == now) return TextEdit(0, "")
+        if (alreadySent == now) return TextEdit("", 0)
 
         val oldClusters = clusters(alreadySent)
         val newClusters = clusters(now)
@@ -32,17 +63,24 @@ object TextEdits {
         val maxPrefix = minOf(oldClusters.size, newClusters.size)
         while (prefix < maxPrefix && oldClusters[prefix] == newClusters[prefix]) prefix++
 
-        var suffix = 0
-        val maxSuffix = minOf(oldClusters.size - prefix, newClusters.size - prefix)
-        while (suffix < maxSuffix &&
-            oldClusters[oldClusters.size - 1 - suffix] == newClusters[newClusters.size - 1 - suffix]
-        ) {
-            suffix++
-        }
+        val deleted = oldClusters.size - prefix
+        val inserted = newClusters.subList(prefix, newClusters.size).joinToString("")
+        return TextEdit(text = inserted, deleteBefore = deleted)
+    }
 
-        val deleted = oldClusters.size - prefix - suffix
-        val inserted = newClusters.subList(prefix, newClusters.size - suffix).joinToString("")
-        return TextEdit(backspaces = deleted, text = inserted)
+    /**
+     * Bound the in-memory mirror: when [text] grows past [MAX_MIRROR_CHARS],
+     * drop its oldest grapheme clusters (already sent to the PC, so dropping
+     * them from the Phone-side mirror changes nothing there) and return the
+     * remainder with the number of chars dropped, for selection adjustment.
+     * Whole clusters only — a surrogate pair is never split.
+     */
+    fun trimMirror(text: String): Pair<String, Int> {
+        if (text.length <= MAX_MIRROR_CHARS) return text to 0
+        val all = clusters(text)
+        if (all.size <= KEPT_CLUSTERS_AFTER_TRIM) return text to 0
+        val kept = all.subList(all.size - KEPT_CLUSTERS_AFTER_TRIM, all.size).joinToString("")
+        return kept to (text.length - kept.length)
     }
 
     private fun clusters(text: String): List<String> {

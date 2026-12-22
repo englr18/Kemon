@@ -123,12 +123,9 @@ pub mod windows {
 
     impl InputInjector for SendInputInjector {
         fn inject(&self, event: InputEvent) {
-            match &event {
-                InputEvent::Text { .. } => {
-                    eprintln!("dropped text input, no injector on this platform yet");
-                }
-                _ => eprintln!("dropped input event, no injector on this platform yet: {event:?}"),
-            }
+            // InputEvent's Debug redacts typed text, so this stays §12-safe
+            // for Text events too.
+            eprintln!("dropped input event, no injector on this platform yet: {event:?}");
         }
     }
 }
@@ -136,6 +133,19 @@ pub mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_redacts_typed_text() {
+        // SPEC section 12: typed text must never reach a log line, even via
+        // `{:?}` on the platform-neutral event type (all platforms).
+        let event = InputEvent::Text {
+            text: "secret 😀".into(),
+            delete_before: 2,
+        };
+        let rendered = format!("{event:?}");
+        assert!(!rendered.contains("secret"), "log output must not contain typed text");
+        assert!(rendered.contains("delete_before: 2"));
+    }
 
     #[test]
     fn mouse_button_ids_are_stable_and_non_zero() {

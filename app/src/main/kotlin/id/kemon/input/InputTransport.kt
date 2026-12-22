@@ -135,7 +135,12 @@ class SessionInputTransport(
     /** One reliable-channel send, in enqueue order (clicks and text alike). */
     private sealed interface ControlInput {
         data class Click(val button: MouseButton, val down: Boolean) : ControlInput
-        data class Text(val text: String, val deleteBefore: Int) : ControlInput
+
+        // Typed text must never reach a log (SPEC section 12): redact toString.
+        data class Text(val text: String, val deleteBefore: Int) : ControlInput {
+            override fun toString(): String =
+                "Text(text=<redacted>, deleteBefore=$deleteBefore)"
+        }
     }
 
     private val inputs = Channel<ControlInput>(Channel.UNLIMITED)

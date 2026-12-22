@@ -303,14 +303,23 @@ Committed keyboard text travels on the **reliable control channel** as
   emoji's surrogate pair is two units in order.
 - `deleteBefore` — grapheme clusters deleted on the PC first (Backspace
   presses), replaying a local deletion such as a backspace or an IME
-  autocorrect replacement before the insertion. Optional on the wire;
-  a missing field means 0. The Phone only sends an edit when something
-  was deleted or inserted, and only once the IME has committed it (text
-  still being composed is held back).
+  autocorrect replacement before the insertion. Required on the wire.
+  The Phone only sends an edit when something was deleted or inserted,
+  and only once the IME has committed it (text still being composed is
+  held back). An edit is expressed against the *end* of the text: the
+  common prefix is kept, the old suffix is deleted and the new suffix
+  inserted, so mid-field edits replay correctly. This assumes the PC
+  cursor stays at the end of the sent text in the same field — moving
+  focus on the PC (clicking elsewhere, typing on the physical keyboard)
+  desynchronises the Phone-side mirror, a known 1.0 limitation; the
+  Phone cannot observe the PC cursor. Deletion counts grapheme clusters
+  as the Phone segments them; PC apps that delete by code point instead
+  may leave part of a cluster behind — inherent to Backspace replay.
 
 Text is accepted only inside the open Session of a Paired Device — the
 same gate as clicks — and is never logged or stored on either device
-(SPEC section 12); agent log lines redact it. The agent bounds a single
-edit (`deleteBefore` ≤ 100000, `text` ≤ 1 MiB) and rejects anything
-larger as `bad-input`. Special-key payloads reuse the same
-`{"kind": ...}` shape in later FRs.
+(SPEC section 12); agent log lines redact it. The Phone-side mirror of
+sent text is transient in-memory UI state (bounded, never persisted).
+The agent bounds a single edit (`deleteBefore` ≤ 100000, `text` ≤ 1 MiB)
+and rejects anything larger, or a missing `deleteBefore`, as `bad-input`.
+Special-key payloads reuse the same `{"kind": ...}` shape in later FRs.

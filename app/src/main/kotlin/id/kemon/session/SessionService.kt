@@ -158,7 +158,7 @@ class SessionService : Service() {
                                 )
                             }.getOrNull()
                             if (sender != null) {
-                                // FR-05: click sends run off the UI thread
+                                // FR-05/FR-07: click and text sends run off the UI thread
                                 // (Android forbids network I/O there) and a
                                 // failed send is logged, never swallowed.
                                 transport = SessionInputTransport(
@@ -166,7 +166,7 @@ class SessionService : Service() {
                                     control = result.session,
                                     settings = settings,
                                     onSendFailure = { error ->
-                                        Log.w(LOG_TAG, "click send failed on the control channel", error)
+                                        Log.w(LOG_TAG, "input send failed on the control channel", error)
                                     },
                                 )
                                 _input.value = transport

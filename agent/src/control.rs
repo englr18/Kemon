@@ -110,11 +110,11 @@ fn error(reason: impl Into<String>) -> Vec<Outbound> {
 /// corrupt or hostile payload must not turn into an unbounded injection
 /// loop on the PC.
 pub const MAX_TEXT_DELETE_BEFORE: u32 = 100_000;
-pub const MAX_TEXT_BYTES: usize = 1_000_000;
+pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 /// `input` payloads on the control channel: newline-free JSON tagged by
 /// `kind`. Clicks are FR-05; text is FR-07; special keys reuse the shape.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all_fields = "camelCase")]
 pub enum InputPayload {
     #[serde(rename = "mouse")]
@@ -124,14 +124,29 @@ pub enum InputPayload {
         down: bool,
     },
     /// FR-07: Unicode text to insert, after `delete_before` Backspace
-    /// presses replaying the corresponding local deletion. A missing
-    /// `deleteBefore` (older Phone) means no deletion.
+    /// presses replaying the corresponding local deletion. Required on
+    /// the wire (FR-07 is the first version carrying text at all).
     #[serde(rename = "text")]
-    Text {
-        text: String,
-        #[serde(default)]
-        delete_before: u32,
-    },
+    Text { text: String, delete_before: u32 },
+}
+
+// Hand-written so a `{:?}` of a parsed payload can never print typed text
+// (SPEC section 12), matching the redacting Debug for InputEvent::Text.
+impl std::fmt::Debug for InputPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InputPayload::Mouse { button, down } => f
+                .debug_struct("Mouse")
+                .field("button", button)
+                .field("down", down)
+                .finish(),
+            InputPayload::Text { delete_before, .. } => f
+                .debug_struct("Text")
+                .field("text", &"<redacted>")
+                .field("delete_before", delete_before)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1832,7 +1847,7 @@ mod tests {
     fn committed_text_reaches_the_injector_as_unicode_text() {
         // FR-07 acceptance at the agent seam: text sent by a Paired Device
         // inside its Session (accented letters, symbols, emoji) reaches the
-        // injector verbatim; a missing deleteBefore defaults to 0.
+        // injector verbatim.
         let shared = paired_shared();
         let injector = Arc::new(crate::injector::RecordingInjector::new());
         *shared.injector.lock().unwrap() = Some(injector.clone());
@@ -1851,12 +1866,15 @@ mod tests {
             1_001,
             &input(&text_payload("u", 1)),
         );
-        // deleteBefore omitted entirely (older Phone): defaults to 0.
-        handle_message(
-            &shared,
-            &mut session,
-            1_002,
-            &input(r#"{"kind":"text","text":"é"}"#),
+        // deleteBefore is required on the wire: omitting it is a bad payload.
+        assert_eq!(
+            handle_message(
+                &shared,
+                &mut session,
+                1_002,
+                &input(r#"{"kind":"text","text":"é"}"#),
+            ),
+            error("bad-input"),
         );
 
         assert_eq!(
@@ -1864,10 +1882,9 @@ mod tests {
             vec![
                 InputEvent::Text { text: "café 😀! 42".into(), delete_before: 0 },
                 InputEvent::Text { text: "u".into(), delete_before: 1 },
-                InputEvent::Text { text: "é".into(), delete_before: 0 },
             ],
         );
-        assert_eq!(*shared.injector_calls.lock().unwrap(), 3);
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 2);
     }
 
     #[test]

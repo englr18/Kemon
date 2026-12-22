@@ -43,6 +43,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -357,7 +358,11 @@ private fun KeyboardArea(
     val shape = RoundedCornerShape(KemonDimens.CardCorner)
 
     var value by remember(transport) { mutableStateOf(TextFieldValue("")) }
-    var sent by remember(transport) { mutableStateOf("") }
+    // Mirror of the text the PC currently shows from this field: the
+    // baseline TextEdits.diff compares against. Assumes the PC cursor
+    // stays at the end of it in the same field (moving PC focus is a
+    // known 1.0 limitation — the Phone cannot see the PC cursor).
+    var textOnPc by remember(transport) { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(transport) {
         if (connected) focusRequester.requestFocus()
@@ -390,10 +395,25 @@ private fun KeyboardArea(
                     // yet; send only once composition ends, so the PC never
                     // sees half-composed words or their corrections twice.
                     if (newValue.composition == null && connected) {
-                        val edit = TextEdits.diff(sent, newValue.text)
+                        val edit = TextEdits.diff(textOnPc, newValue.text)
                         if (!edit.isEmpty) {
-                            transport?.text(edit.text, edit.backspaces)
-                            sent = newValue.text
+                            transport?.text(edit.text, edit.deleteBefore)
+                            textOnPc = newValue.text
+                        }
+                        // Bound the mirror: drop already-sent oldest text
+                        // from the field too (the PC keeps its copy). The
+                        // dropped prefix had no selection relevance beyond
+                        // clamping the cursor into the kept suffix.
+                        val (trimmed, dropped) = TextEdits.trimMirror(textOnPc)
+                        if (dropped > 0) {
+                            textOnPc = trimmed
+                            value = newValue.copy(
+                                text = trimmed,
+                                selection = TextRange(
+                                    (newValue.selection.start - dropped).coerceIn(0, trimmed.length),
+                                    (newValue.selection.end - dropped).coerceIn(0, trimmed.length),
+                                ),
+                            )
                         }
                     }
                 },
@@ -402,6 +422,9 @@ private fun KeyboardArea(
                     .weight(1f)
                     .focusRequester(focusRequester),
                 enabled = connected,
+                // Single line: Enter is a special key (FR-08 key codes),
+                // never a "\n" character typed into the PC text (SPEC §5).
+                singleLine = true,
                 textStyle = KemonTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),

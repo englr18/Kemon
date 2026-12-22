@@ -117,6 +117,29 @@ unsafe fn send_input(input: WinInput) -> bool {
     SendInput(1, &input, size) == 1
 }
 
+/// Send a batch in ONE `SendInput` call; true when every input was accepted.
+/// Batching matters for text: a surrogate pair delivered in a single call
+/// is reliably recombined by Windows text stacks.
+unsafe fn send_inputs(inputs: &[WinInput]) -> bool {
+    if inputs.is_empty() {
+        return true;
+    }
+    let size = std::mem::size_of::<WinInput>() as u32;
+    // SAFETY: `inputs` are plain, fully-initialised Win32 INPUT structs;
+    // SendInput only reads them.
+    SendInput(inputs.len() as u32, inputs.as_ptr(), size) == inputs.len() as u32
+}
+
+/// Flush the pending batch into `all_sent` (every input is attempted even
+/// if an earlier batch failed).
+fn flush_batch(batch: &mut Vec<WinInput>, all_sent: &mut bool) {
+    if !batch.is_empty() {
+        // SAFETY: see `send_inputs`.
+        *all_sent &= unsafe { send_inputs(batch) };
+        batch.clear();
+    }
+}
+
 /// The Windows `SendInput` injector behind the platform-neutral
 /// [`InputInjector`] seam.
 pub struct SendInputInjector;
@@ -127,47 +150,55 @@ impl SendInputInjector {
     }
 }
 
+/// The single mouse `INPUT` for a movement/button/scroll event, or `None`
+/// when the event needs no OS input (zero move/scroll, or text — handled
+/// by `inject_text`).
+fn mouse_input(event: &InputEvent) -> Option<WinInput> {
+    let mut input = WinInput::mouse();
+    match event {
+        InputEvent::MoveRelative { dx, dy } => {
+            if *dx == 0 && *dy == 0 {
+                return None;
+            }
+            input.payload.mouse.dx = *dx;
+            input.payload.mouse.dy = *dy;
+            input.payload.mouse.dw_flags = MOUSEEVENTF_MOVE;
+        }
+        InputEvent::Button { button, down } => {
+            input.payload.mouse.dw_flags = match (button, down) {
+                (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
+                (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
+                (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+                (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+            };
+        }
+        InputEvent::Scroll { dy } => {
+            if *dy == 0 {
+                return None;
+            }
+            // The wheel amount is a signed value carried in mouseData;
+            // one notch is WHEEL_DELTA (120), positive scrolls up.
+            input.payload.mouse.mouse_data = *dy as u32;
+            input.payload.mouse.dw_flags = MOUSEEVENTF_WHEEL;
+        }
+        InputEvent::Text { .. } => return None,
+    }
+    Some(input)
+}
+
 impl InputInjector for SendInputInjector {
     fn inject(&self, event: InputEvent) {
-        match &event {
-            InputEvent::Text {
-                text,
-                delete_before,
-            } => {
-                self.inject_text(text, *delete_before);
-                return;
-            }
-            _ => {}
+        if let InputEvent::Text {
+            text,
+            delete_before,
+        } = &event
+        {
+            self.inject_text(text, *delete_before);
+            return;
         }
-        let mut input = WinInput::mouse();
-        match event {
-            InputEvent::MoveRelative { dx, dy } => {
-                if dx == 0 && dy == 0 {
-                    return;
-                }
-                input.payload.mouse.dx = dx;
-                input.payload.mouse.dy = dy;
-                input.payload.mouse.dw_flags = MOUSEEVENTF_MOVE;
-            }
-            InputEvent::Button { button, down } => {
-                input.payload.mouse.dw_flags = match (button, down) {
-                    (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
-                    (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
-                    (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
-                    (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
-                };
-            }
-            InputEvent::Scroll { dy } => {
-                if dy == 0 {
-                    return;
-                }
-                // The wheel amount is a signed value carried in mouseData;
-                // one notch is WHEEL_DELTA (120), positive scrolls up.
-                input.payload.mouse.mouse_data = dy as u32;
-                input.payload.mouse.dw_flags = MOUSEEVENTF_WHEEL;
-            }
-            InputEvent::Text { .. } => unreachable!("handled above"),
-        }
+        let Some(input) = mouse_input(&event) else {
+            return;
+        };
         // SAFETY: see `send_input`.
         if !unsafe { send_input(input) } {
             // A user-level agent cannot reach elevated windows (ADR-0002).
@@ -176,26 +207,42 @@ impl InputInjector for SendInputInjector {
     }
 }
 
+/// Inputs per `SendInput` batch; batches flush only at character
+/// boundaries, so a surrogate pair is never split across calls.
+const TEXT_BATCH_INPUTS: usize = 256;
+
 impl SendInputInjector {
     /// FR-07: replay a local deletion as Backspace presses, then type the
-    /// inserted text as UTF-16 code units with `KEYEVENTF_UNICODE` (a
-    /// surrogate pair for an emoji is two press/release pairs in order).
-    /// Failures log generically — typed text is never logged (SPEC §12).
+    /// inserted text as UTF-16 code units with `KEYEVENTF_UNICODE`, in
+    /// batches per `SendInput` call (an emoji's surrogate pair travels in
+    /// the same call). Failures log generically — typed text is never
+    /// logged (SPEC §12).
     fn inject_text(&self, text: &str, delete_before: u32) {
         let mut all_sent = true;
+        let mut batch: Vec<WinInput> = Vec::with_capacity(TEXT_BATCH_INPUTS);
         for _ in 0..delete_before {
-            all_sent &= unsafe { send_input(WinInput::keyboard(VK_BACKSPACE, 0, 0)) };
-            all_sent &= unsafe {
-                send_input(WinInput::keyboard(VK_BACKSPACE, 0, KEYEVENTF_KEYUP))
-            };
+            batch.push(WinInput::keyboard(VK_BACKSPACE, 0, 0));
+            batch.push(WinInput::keyboard(VK_BACKSPACE, 0, KEYEVENTF_KEYUP));
+            if batch.len() >= TEXT_BATCH_INPUTS {
+                flush_batch(&mut batch, &mut all_sent);
+            }
         }
-        for unit in text.encode_utf16() {
-            all_sent &=
-                unsafe { send_input(WinInput::keyboard(0, unit, KEYEVENTF_UNICODE)) };
-            all_sent &= unsafe {
-                send_input(WinInput::keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            };
+        for ch in text.chars() {
+            let mut buf = [0u16; 2];
+            for unit in ch.encode_utf16(&mut buf) {
+                let unit = *unit;
+                batch.push(WinInput::keyboard(0, unit, KEYEVENTF_UNICODE));
+                batch.push(WinInput::keyboard(
+                    0,
+                    unit,
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                ));
+            }
+            if batch.len() >= TEXT_BATCH_INPUTS {
+                flush_batch(&mut batch, &mut all_sent);
+            }
         }
+        flush_batch(&mut batch, &mut all_sent);
         if !all_sent {
             eprintln!("SendInput rejected text input (user level cannot inject into elevated windows)");
         }
@@ -217,14 +264,4 @@ mod tests {
         assert!(std::mem::size_of::<KeyboardInput>() <= std::mem::size_of::<MouseInput>());
     }
 
-    #[test]
-    fn debug_output_redacts_typed_text() {
-        let event = InputEvent::Text {
-            text: "secret 😀".into(),
-            delete_before: 2,
-        };
-        let rendered = format!("{event:?}");
-        assert!(!rendered.contains("secret"), "log output must not contain typed text");
-        assert!(rendered.contains("delete_before: 2"));
-    }
 }

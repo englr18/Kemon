@@ -7,7 +7,10 @@ sealed class ControlMessage {
     data class Hello(val v: Int, val displayName: String, val phoneCert: String) : ControlMessage()
     data class Submit(val v: Int, val value: String) : ControlMessage()
     data class Confirm(val v: Int) : ControlMessage()
-    data class Input(val v: Int, val payload: String) : ControlMessage()
+    data class Input(val v: Int, val payload: String) : ControlMessage() {
+        // The payload can carry typed text (FR-07): never render it (SPEC §12).
+        override fun toString(): String = "Input(v=$v, payload=<redacted>)"
+    }
     /** FR-04: opens a Session by reusing an existing Paired Device; never pairs. */
     data class Resume(val v: Int) : ControlMessage()
     data class ResumeResult(
