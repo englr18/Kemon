@@ -10,7 +10,13 @@ sealed class ControlMessage {
     data class Input(val v: Int, val payload: String) : ControlMessage()
     /** FR-04: opens a Session by reusing an existing Paired Device; never pairs. */
     data class Resume(val v: Int) : ControlMessage()
-    data class ResumeResult(val v: Int, val accepted: Boolean, val reason: String? = null) : ControlMessage()
+    data class ResumeResult(
+        val v: Int,
+        val accepted: Boolean,
+        val reason: String? = null,
+        /** FR-05: identifies this Session's movement datagrams (Movement channel). */
+        val epoch: Long = 0L,
+    ) : ControlMessage()
     data class Heartbeat(val v: Int) : ControlMessage()
     data class HeartbeatResult(val v: Int) : ControlMessage()
     data class Offer(val v: Int, val nonce: String) : ControlMessage()
@@ -64,6 +70,7 @@ sealed class ControlMessage {
                     v,
                     json.getBoolean("accepted"),
                     json.optString("reason").takeIf { it.isNotEmpty() },
+                    json.optLong("epoch", 0L),
                 )
                 "heartbeat" -> Heartbeat(v)
                 "heartbeat_result" -> HeartbeatResult(v)

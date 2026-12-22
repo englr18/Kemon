@@ -6,6 +6,8 @@
 //! without sockets.
 
 use crate::cert::Identity;
+use crate::injector::{InputEvent, InputInjector, MouseButton};
+use crate::movement;
 use crate::pairing::{
     channel_gate, fingerprint, movement_key, verification_value, ChannelGate, MessageKind,
     PairedDevice, PairingAttempt, SubmitOutcome, ATTEMPT_TTL_MS, MAX_WRONG_CODES,
@@ -74,6 +76,10 @@ pub enum Outbound {
         accepted: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// FR-05: identifies this Session's movement datagrams. Only set
+        /// when accepted; see docs/protocol/pairing.md, Movement channel.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
     #[serde(rename = "heartbeat_result")]
     HeartbeatResult { v: u8 },
@@ -84,6 +90,35 @@ fn error(reason: impl Into<String>) -> Vec<Outbound> {
         v: PROTOCOL_VERSION,
         reason: reason.into(),
     }]
+}
+
+/// FR-05 `input` payload on the control channel: newline-free JSON tagged by
+/// `kind`. Clicks are the 1.0 slice; text and special keys reuse the shape.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all_fields = "camelCase")]
+pub enum InputPayload {
+    #[serde(rename = "mouse")]
+    Mouse {
+        #[serde(rename = "button")]
+        button: MouseWireButton,
+        down: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseWireButton {
+    Left,
+    Right,
+}
+
+impl From<MouseWireButton> for MouseButton {
+    fn from(button: MouseWireButton) -> Self {
+        match button {
+            MouseWireButton::Left => MouseButton::Left,
+            MouseWireButton::Right => MouseButton::Right,
+        }
+    }
 }
 
 /// The dialog data the PC shows once it knows the Phone's certificate.
@@ -119,6 +154,9 @@ pub struct Shared {
     pub on_offer: Mutex<Vec<Box<dyn Fn(PairingDialog) + Send + Sync>>>,
     pub on_paired: Mutex<Vec<Box<dyn Fn(PairedDevice) + Send + Sync>>>,
     pub injector_calls: Mutex<usize>,
+    /// The platform injection seam (FR-05). Registered once at startup;
+    /// tests install a [`crate::injector::RecordingInjector`].
+    pub injector: Mutex<Option<Arc<dyn InputInjector>>>,
 }
 
 impl Shared {
@@ -134,6 +172,7 @@ impl Shared {
             on_offer: Mutex::new(Vec::new()),
             on_paired: Mutex::new(Vec::new()),
             injector_calls: Mutex::new(0),
+            injector: Mutex::new(None),
         }
     }
 
@@ -174,20 +213,20 @@ impl Shared {
     /// preempted and its held input released (ADR-0004). Returns the fresh
     /// token; only the connection that opened it can end the Session.
     pub fn session_open(&self, device_id: [u8; 32]) -> SessionToken {
-        let (token, released) = self.session.lock().unwrap().open(device_id);
-        if !released.is_empty() {
-            eprintln!(
-                "Session preempted; released {} held input(s)",
-                released.len()
-            );
-        }
+        // FR-05: a fresh random epoch per Session identifies its movement
+        // datagrams and resets the sequence acceptance window.
+        let epoch = movement::random_epoch();
+        let (token, released) = self.session.lock().unwrap().open(device_id, epoch);
+        self.release_held(released);
         token
     }
 
     /// End the Session opened with `token`, if it still runs; a preempted
-    /// connection ends nothing. Returns the released held inputs.
+    /// connection ends nothing. The released held inputs are injected as
+    /// button releases (SPEC section 8: released on loss, not only goodbye).
     pub fn session_end(&self, token: SessionToken) -> Vec<u32> {
         let released = self.session.lock().unwrap().end(token);
+        self.release_held(released.clone());
         if !released.is_empty() {
             eprintln!("Session ended; released {} held input(s)", released.len());
         }
@@ -215,18 +254,63 @@ impl Shared {
         // Revocation removes every Paired Device and drops its Sessions; the
         // same Phone may pair again later with a fresh attempt (FR-11).
         let released = self.session.lock().unwrap().end_any();
-        if !released.is_empty() {
-            eprintln!("Revocation ended a Session; released {} held input(s)", released.len());
-        }
+        self.release_held(released);
         *self.paired.lock().unwrap() = Vec::new();
         save_paired(&self.data_dir, &[]);
     }
 
-    fn remember(&self, device: PairedDevice) {
+    pub fn remember(&self, device: PairedDevice) {
         let mut paired = self.paired.lock().unwrap();
         paired.retain(|existing| existing.device_id != device.device_id);
         paired.push(device);
         save_paired(&self.data_dir, &paired);
+    }
+
+    /// Forward one accepted event to the platform injector, if registered.
+    pub fn inject(&self, event: InputEvent) {
+        if let Some(injector) = self.injector.lock().unwrap().as_ref() {
+            injector.inject(event);
+        }
+    }
+
+    /// Held-input ids released by a Session ending (drop, preemption,
+    /// revocation) become mouse button releases through the injector, so
+    /// nothing is still held down after the Session is gone.
+    pub fn release_held(&self, released: Vec<u32>) {
+        for id in released {
+            if let Some(button) = MouseButton::from_id(id) {
+                self.inject(InputEvent::Button { button, down: false });
+            }
+        }
+    }
+
+    /// FR-05: accept one movement datagram against the pairing, the live
+    /// Session and the sequence window. Returns the accepted packet, or
+    /// `None` when the datagram is unpaired, stale, replayed, out-of-order
+    /// or corrupt — never queued, never replayed.
+    pub fn accept_movement(&self, datagram: &[u8]) -> Option<movement::Packet> {
+        // The key that decrypts the datagram identifies the Paired Device;
+        // an unpaired sender fails against every stored key right here.
+        let (device_id, packet) = {
+            let paired = self.paired.lock().unwrap();
+            let (device, packet) = movement::identify_sender(&paired, datagram)?;
+            (device.device_id, packet)
+        };
+        {
+            let mut session = self.session.lock().unwrap();
+            // Only the live Session of this same Paired Device may move the
+            // cursor, in this Session's epoch, with a strictly newer seq.
+            if !session
+                .active_mut()
+                .is_some_and(|active| active.accept_movement(&device_id, packet.epoch, packet.seq))
+            {
+                return None;
+            }
+        }
+        for event in movement::packet_events(packet) {
+            self.inject(event);
+        }
+        Some(packet)
     }
 }
 
@@ -421,6 +505,7 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                         v: PROTOCOL_VERSION,
                         accepted: false,
                         reason: Some("no-certificate".into()),
+                        epoch: None,
                     }]
                 }
             };
@@ -429,14 +514,25 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                     v: PROTOCOL_VERSION,
                     accepted: false,
                     reason: Some("not-paired".into()),
+                    epoch: None,
                 }];
             }
             let token = shared.session_open(phone_fp);
+            // FR-05: the epoch minted for this Session rides along so the
+            // Phone can stamp its movement datagrams (docs/protocol/pairing.md).
+            let epoch = shared
+                .session
+                .lock()
+                .unwrap()
+                .active()
+                .expect("session_open just opened a Session")
+                .movement_epoch();
             session.token = Some(token);
             vec![Outbound::ResumeResult {
                 v: PROTOCOL_VERSION,
                 accepted: true,
                 reason: None,
+                epoch: Some(epoch),
             }]
         }
         Inbound::Heartbeat { .. } => {
@@ -459,8 +555,24 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 Some(token) => token,
                 None => return error("no-session"),
             };
+            // FR-05: clicks travel here as {"kind":"mouse",...} JSON payloads
+            // on the reliable control channel; movement never does.
+            let input: InputPayload = match serde_json::from_str(&payload) {
+                Ok(input) => input,
+                Err(_) => return error("bad-input"),
+            };
+            let InputPayload::Mouse { button, down } = input;
+            let button: MouseButton = button.into();
+            // Held tracking belongs to the Session so a lost connection
+            // releases the button (SPEC section 12); the injector runs
+            // unconditionally — a release without a held press still releases.
+            let _ = if down {
+                shared.session.lock().unwrap().hold(token, button.id())
+            } else {
+                shared.session.lock().unwrap().release(token, button.id())
+            };
+            shared.inject(InputEvent::Button { button, down });
             *shared.injector_calls.lock().unwrap() += 1;
-            let _ = (token, payload); // forwarded to the injector by the registered callback
             vec![]
         }
     }
@@ -989,6 +1101,18 @@ mod tests {
         .unwrap()
     }
 
+    /// FR-05: a click payload as the Phone sends it.
+    fn click(button: &str, down: bool) -> String {
+        serde_json::to_string(&InputPayload::Mouse {
+            button: match button {
+                "left" => MouseWireButton::Left,
+                _ => MouseWireButton::Right,
+            },
+            down,
+        })
+        .unwrap()
+    }
+
     fn paired_shared() -> Shared {
         // No open Pairing Attempt: a Paired Device exists, bound to the
         // Phone whose certificate the TLS verifier captured.
@@ -1290,11 +1414,7 @@ mod tests {
 
         // Input needs an open Session (`resume`), which pairing alone never
         // opened on this connection: the gate rejects it before the injector.
-        let input = serde_json::to_string(&Inbound::Input {
-            v: PROTOCOL_VERSION,
-            payload: "click".into(),
-        })
-        .unwrap();
+        let input = input(&click("left", true));
         assert_eq!(
             handle_message(&shared, &mut session, now, &input),
             error("no-session"),
@@ -1354,14 +1474,9 @@ mod tests {
                 v: PROTOCOL_VERSION,
             },
         );
-        assert_eq!(
-            receive(&mut conn_b, &mut stream_b),
-            Outbound::ResumeResult {
-                v: PROTOCOL_VERSION,
-                accepted: true,
-                reason: None,
-            },
-        );
+        let Outbound::ResumeResult { accepted: true, .. } = receive(&mut conn_b, &mut stream_b) else {
+            panic!("expected an accepted resume");
+        };
 
         // The fresh Session carries input while the wedged one idles.
         send(
@@ -1369,7 +1484,7 @@ mod tests {
             &mut stream_b,
             &Inbound::Input {
                 v: PROTOCOL_VERSION,
-                payload: "click".into(),
+                payload: click("left", true),
             },
         );
         let mut forwarded = false;
@@ -1481,17 +1596,21 @@ mod tests {
         assert!(shared.attempt.lock().unwrap().is_none());
         let mut session = paired_session(b"phone cert");
 
-        assert_eq!(
-            handle_message(&shared, &mut session, 1_000, &resume()),
-            vec![Outbound::ResumeResult {
-                v: PROTOCOL_VERSION,
-                accepted: true,
-                reason: None,
-            }],
-        );
+        let Outbound::ResumeResult {
+            accepted: true,
+            epoch: Some(epoch),
+            ..
+        } = handle_message(&shared, &mut session, 1_000, &resume())[0].clone()
+        else {
+            panic!("expected an accepted resume");
+        };
         let active = shared.session.lock().unwrap().active().cloned().expect("session");
         assert_eq!(active.device_id, fingerprint(b"phone cert"));
         assert_eq!(session.token, Some(active.token));
+        // FR-05: the epoch is fresh per Session, non-zero, and what the
+        // Phone must stamp into every movement datagram.
+        assert!(epoch > 0);
+        assert_eq!(active.movement_epoch, epoch);
     }
 
     #[test]
@@ -1505,6 +1624,7 @@ mod tests {
                 v: PROTOCOL_VERSION,
                 accepted: false,
                 reason: Some("not-paired".into()),
+                epoch: None,
             }],
         );
         assert!(shared.session.lock().unwrap().active().is_none());
@@ -1530,10 +1650,74 @@ mod tests {
 
         handle_message(&shared, &mut session, 1_000, &resume());
         assert_eq!(
-            handle_message(&shared, &mut session, 1_000, &input("click")),
+            handle_message(&shared, &mut session, 1_000, &input(&click("left", true))),
             Vec::<Outbound>::new(),
         );
         assert_eq!(*shared.injector_calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_bad_input_payload_is_rejected() {
+        let shared = paired_shared();
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &input("click")),
+            error("bad-input"),
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn clicks_press_and_release_through_the_injector_within_the_session() {
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        let token = session.token.expect("session token");
+
+        handle_message(&shared, &mut session, 1_000, &input(&click("left", true)));
+        handle_message(&shared, &mut session, 1_001, &input(&click("right", true)));
+        handle_message(&shared, &mut session, 1_002, &input(&click("left", false)));
+        assert_eq!(
+            injector.events(),
+            vec![
+                InputEvent::Button { button: MouseButton::Left, down: true },
+                InputEvent::Button { button: MouseButton::Right, down: true },
+                InputEvent::Button { button: MouseButton::Left, down: false },
+            ],
+        );
+        // Left was released, right is still held inside the Session.
+        let session = shared.session.lock().unwrap();
+        let active = session.active().unwrap();
+        assert!(!active.held.is_held(MouseButton::Left.id()));
+        assert!(active.held.is_held(MouseButton::Right.id()));
+        drop(active);
+        drop(session);
+        let _ = token;
+    }
+
+    #[test]
+    fn ending_the_connection_releases_held_buttons_through_the_injector() {
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        handle_message(&shared, &mut session, 1_000, &input(&click("left", true)));
+
+        // The connection drops (SessionDropGuard path): held buttons are
+        // released, not held forever (SPEC section 8).
+        shared.session_end(session.token.expect("session token"));
+        assert_eq!(
+            injector.events(),
+            vec![
+                InputEvent::Button { button: MouseButton::Left, down: true },
+                InputEvent::Button { button: MouseButton::Left, down: false },
+            ],
+        );
     }
 
     #[test]
@@ -1555,14 +1739,11 @@ mod tests {
         // Hold an input inside A's Session, then let B reconnect (preempt).
         shared.session.lock().unwrap().hold(token_a, 7);
         let mut session_b = paired_session(b"other phone");
-        assert_eq!(
-            handle_message(&shared, &mut session_b, 2_000, &resume()),
-            vec![Outbound::ResumeResult {
-                v: PROTOCOL_VERSION,
-                accepted: true,
-                reason: None,
-            }],
-        );
+        let Outbound::ResumeResult { accepted: true, .. } =
+            handle_message(&shared, &mut session_b, 2_000, &resume())[0].clone()
+        else {
+            panic!("expected an accepted resume");
+        };
 
         // A's held input was released and A's further traffic is rejected.
         let active = shared.session.lock().unwrap().active().cloned().expect("session");
@@ -1601,7 +1782,7 @@ mod tests {
         shared.session_end(token_a);
         assert!(shared.session_is_active(token_b));
         assert_eq!(
-            handle_message(&shared, &mut session_b, 2_000, &input("click")),
+            handle_message(&shared, &mut session_b, 2_000, &input(&click("left", true))),
             Vec::<Outbound>::new(),
         );
     }

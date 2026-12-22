@@ -17,6 +17,9 @@ winit = "0.30"
 # QR rendering and the newline-delimited JSON wire format.
 sha2 = "0.10"
 hmac = "0.12"
+# AES-256-GCM for the FR-05 encrypted UDP movement channel. Same crate (and
+# version family) rustls already uses, so this adds no second crypto stack.
+ring = "0.17"
 base64 = "0.22"
 percent-encoding = "2.3"
 serde = { version = "1", features = ["derive"] }

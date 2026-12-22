@@ -10,10 +10,15 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.discovery.NsdDeviceDiscovery
+import id.kemon.input.InputTransport
+import id.kemon.input.MOVEMENT_PORT_OFFSET
+import id.kemon.input.SessionInputTransport
+import id.kemon.input.UdpMovementSender
 import id.kemon.pairing.DeviceIdentity
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.pairing.TlsControlChannel
 import id.kemon.pairing.phoneDisplayName
+import id.kemon.settings.SharedPreferencesSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -50,11 +55,13 @@ class SessionService : Service() {
     private var loopLaunched = false
     private lateinit var store: SharedPreferencesPairedDeviceStore
     private lateinit var identity: DeviceIdentity
+    private lateinit var settings: SharedPreferencesSettingsStore
 
     override fun onCreate() {
         super.onCreate()
         store = SharedPreferencesPairedDeviceStore(this)
         identity = DeviceIdentity.loadOrCreate(this, phoneDisplayName())
+        settings = SharedPreferencesSettingsStore(this)
         SessionNotifications.ensureChannel(this)
     }
 
@@ -131,6 +138,37 @@ class SessionService : Service() {
                         _status.value = SessionStatus.Connected
                         _connectedHost.value = result.sessionHost
 
+                        // FR-05: publish the live Session's input transport —
+                        // movement datagrams batched per frame on the
+                        // encrypted UDP channel, clicks over the control
+                        // channel. A tick flushes the batch; the heartbeat
+                        // below is what proves the Session alive.
+                        val sessionHost = result.sessionHost ?: device.host
+                        val sessionPort = result.sessionPort ?: device.port
+                        var sender: UdpMovementSender? = null
+                        var transport: SessionInputTransport? = null
+                        if (sessionHost != null && sessionPort != null) {
+                            sender = runCatching {
+                                UdpMovementSender(
+                                    host = sessionHost,
+                                    port = sessionPort + MOVEMENT_PORT_OFFSET,
+                                    key = device.movementKey,
+                                    epoch = result.session.movementEpoch,
+                                )
+                            }.getOrNull()
+                            if (sender != null) {
+                                transport = SessionInputTransport(sender, result.session, settings)
+                                _input.value = transport
+                            }
+                        }
+                        val ticker = CoroutineScope(kotlin.coroutines.coroutineContext + SupervisorJob())
+                        val flush = ticker.launch(Dispatchers.IO) {
+                            while (isActive) {
+                                runCatching { sender?.flushOnce() }
+                                delay(MOVEMENT_TICK_MS)
+                            }
+                        }
+
                         // Liveness: a heartbeat that stops answering ends the
                         // Session and drops to the reconnect path above.
                         try {
@@ -138,6 +176,10 @@ class SessionService : Service() {
                                 delay(HEARTBEAT_PERIOD_MS)
                             }
                         } finally {
+                            flush.cancel()
+                            ticker.cancel()
+                            transport?.close()
+                            _input.value = null
                             result.session.close()
                         }
                         // Loop back to Reconnecting on the next iteration.
@@ -223,14 +265,25 @@ class SessionService : Service() {
         const val RESOLVE_WINDOW_MS = 1_500L
         const val RETRY_BACKOFF_MS = 5_000L
 
+        /** FR-05: 100 flushes per second keeps the 60–120 updates/s band. */
+        const val MOVEMENT_TICK_MS = 10L
+
         private val _status = MutableStateFlow(SessionStatus.Idle)
         private val _connectedHost = MutableStateFlow<String?>(null)
+        private val _input = MutableStateFlow<InputTransport?>(null)
 
         /** The Session state for the UI; driven by this service. */
         val status: StateFlow<SessionStatus> = _status.asStateFlow()
 
         /** The host the current Session runs against, when connected. */
         val connectedHost: StateFlow<String?> = _connectedHost.asStateFlow()
+
+        /**
+         * FR-05: the live Session's input transport, published while the
+         * Session lives and `null` while reconnecting or idle. The touchpad
+         * UI writes through it; a new Session starts with a fresh one.
+         */
+        val input: StateFlow<InputTransport?> = _input.asStateFlow()
 
         /** Start the reconnect loop for the last-used Paired Device. */
         fun start(context: Context) {

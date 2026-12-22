@@ -56,6 +56,7 @@ import id.kemon.ui.theme.KemonTheme
 fun DeviceListScreen(
     onPair: (DiscoveredPc) -> Unit = {},
     onAddManual: () -> Unit = {},
+    onOpenTouchpad: () -> Unit = {},
     viewModel: DeviceListViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -100,7 +101,7 @@ fun DeviceListScreen(
             if (devices.isEmpty()) {
                 EmptyState(state.discoveryError)
             } else {
-                devices.forEach { entry -> DeviceRow(entry, onPair) }
+                devices.forEach { entry -> DeviceRow(entry, onPair, onOpenTouchpad) }
             }
         }
     }
@@ -235,7 +236,11 @@ private fun SectionHeader(title: String, trailing: String? = null) {
 }
 
 @Composable
-private fun DeviceRow(entry: DeviceListEntry, onPair: (DiscoveredPc) -> Unit) {
+private fun DeviceRow(
+    entry: DeviceListEntry,
+    onPair: (DiscoveredPc) -> Unit,
+    onOpenTouchpad: () -> Unit,
+) {
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
     // FR-01 discovery reports the row's own online/offline; the session
@@ -290,6 +295,15 @@ private fun DeviceRow(entry: DeviceListEntry, onPair: (DiscoveredPc) -> Unit) {
             variant = KemonButtonVariant.Secondary,
             modifier = Modifier.fillMaxWidth(),
         )
+        // FR-05: a paired PC opens the touchpad; the Session service owns
+        // the (re)connection, so the entry needs no online state of its own.
+        if (entry.isPaired) {
+            KemonButton(
+                text = stringResource(R.string.touchpad_open),
+                onClick = onOpenTouchpad,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 

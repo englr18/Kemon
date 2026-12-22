@@ -53,7 +53,22 @@
     <string name="session_status_connected">Connected</string>
     <string name="session_status_reconnecting">Reconnecting…</string>
     <string name="session_status_waiting">PC unreachable. Retrying…</string>
+    <string name="session_status_disconnected">Disconnected</string>
     <string name="battery_banner_title">Keep the session reconnecting in the background</string>
     <string name="battery_banner_text">Wi-Fi drops and screen-off are handled by an automatic reconnect. Exclude Kemon from battery optimization so the session can come back on its own.</string>
     <string name="battery_banner_button">Open setting</string>
+
+    <!-- FR-05 Touchpad -->
+    <string name="touchpad_open">Touchpad</string>
+    <string name="touchpad_hint">Tap to click · Two-finger tap for right click</string>
+    <string name="touchpad_scroll_hint">Two-finger drag to scroll</string>
+    <string name="touchpad_left_click">Left click</string>
+    <string name="touchpad_right_click">Right click</string>
+    <string name="touchpad_hold_to_drag">Hold: drag</string>
+
+    <!-- Settings (1.0 subset: FR-05 inversion, FR-11 devices) -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_touchpad_section">Touchpad &amp; cursor</string>
+    <string name="settings_reverse_scroll">Reverse scroll direction</string>
+    <string name="settings_reverse_scroll_desc">Natural two-finger scrolling</string>
 </resources>

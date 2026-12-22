@@ -1,5 +1,7 @@
 package id.kemon.session
 
+import id.kemon.input.MouseButton
+import id.kemon.input.mousePayload
 import id.kemon.pairing.ControlChannel
 import id.kemon.pairing.ControlMessage
 import id.kemon.pairing.VerificationValue
@@ -46,7 +48,7 @@ class SessionClient(private val pairedPcFp: ByteArray) {
             channel.send(ControlMessage.Resume(ControlMessage.PROTOCOL_VERSION))
             when (val reply = channel.receive()) {
                 is ControlMessage.ResumeResult -> if (reply.accepted) {
-                    OpenOutcome.Connected(ControlSession(channel))
+                    OpenOutcome.Connected(ControlSession(channel, reply.epoch))
                 } else {
                     channel.close()
                     OpenOutcome.Rejected(reply.reason ?: "not-paired")
@@ -72,19 +74,39 @@ class SessionClient(private val pairedPcFp: ByteArray) {
 }
 
 /**
- * One open Session's control half. Input injection arrives in FR-05+; here a
- * Session can prove liveness ([heartbeat]) and end ([close]). A heartbeat
- * that fails means the Session is dead and the reconnect path takes over.
+ * One open Session's control half: liveness ([heartbeat]) and, from FR-05,
+ * clicks ([mouseButton]) on the reliable channel. Sends are serialised by a
+ * lock so the service's heartbeat loop and a UI gesture can share the
+ * channel; a heartbeat that fails means the Session is dead and the
+ * reconnect path takes over.
  */
-class ControlSession internal constructor(private val channel: ControlChannel) {
+class ControlSession internal constructor(
+    private val channel: ControlChannel,
+    /**
+     * Identifies this Session's movement datagrams on the UDP channel
+     * (docs/protocol/pairing.md). Zero when the PC predates FR-05.
+     */
+    val movementEpoch: Long = 0L,
+) {
+    private val sendLock = Any()
+
     fun heartbeat(): Boolean = try {
-        channel.send(ControlMessage.Heartbeat(ControlMessage.PROTOCOL_VERSION))
+        synchronized(sendLock) {
+            channel.send(ControlMessage.Heartbeat(ControlMessage.PROTOCOL_VERSION))
+        }
         when (channel.receive()) {
             is ControlMessage.HeartbeatResult -> true
             else -> false
         }
     } catch (_: Exception) {
         false
+    }
+
+    /** FR-05: a click (press or release) on the control channel. Fire-and-forget. */
+    fun mouseButton(button: MouseButton, down: Boolean) {
+        synchronized(sendLock) {
+            channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, mousePayload(button, down)))
+        }
     }
 
     fun close() {

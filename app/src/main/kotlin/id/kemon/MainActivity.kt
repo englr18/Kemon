@@ -26,13 +26,17 @@ import id.kemon.ui.devices.DeviceListScreen
 import id.kemon.ui.devices.DeviceListViewModel
 import id.kemon.ui.devices.ManualConnectionScreen
 import id.kemon.ui.pairing.PairingScreen
+import id.kemon.ui.settings.SettingsScreen
 import id.kemon.ui.theme.KemonTheme
+import id.kemon.ui.touchpad.TouchpadScreen
 
 /** The screen stack; a manual entry and a discovered row end in the same Pairing flow. */
 private sealed interface Screen {
     data object Devices : Screen
     data object Manual : Screen
     data class Pairing(val host: String, val port: Int) : Screen
+    data object Touchpad : Screen
+    data class Settings(val returnToTouchpad: Boolean = false) : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -77,6 +81,7 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Pairing(pc.host, pc.port)
                             },
                             onAddManual = { screen = Screen.Manual },
+                            onOpenTouchpad = { screen = Screen.Touchpad },
                             viewModel = deviceListViewModel,
                         )
 
@@ -98,6 +103,22 @@ class MainActivity : ComponentActivity() {
                                 port = current.port,
                                 onBack = { screen = Screen.Devices },
                             )
+                        }
+
+                        Screen.Touchpad -> {
+                            BackHandler { screen = Screen.Devices }
+                            TouchpadScreen(
+                                onBack = { screen = Screen.Devices },
+                                onOpenSettings = { screen = Screen.Settings(returnToTouchpad = true) },
+                            )
+                        }
+
+                        is Screen.Settings -> {
+                            val back = {
+                                screen = if (current.returnToTouchpad) Screen.Touchpad else Screen.Devices
+                            }
+                            BackHandler(onBack = back)
+                            SettingsScreen(onBack = back)
                         }
                     }
                 }

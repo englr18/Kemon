@@ -52,7 +52,22 @@
     <string name="session_status_connected">Terhubung</string>
     <string name="session_status_reconnecting">Menyambung ulang…</string>
     <string name="session_status_waiting">PC tidak terjangkau. Mencoba lagi…</string>
+    <string name="session_status_disconnected">Terputus</string>
     <string name="battery_banner_title">Pertahankan sesi yang menyambung ulang di latar belakang</string>
     <string name="battery_banner_text">Jaringan terputus dan layar mati ditangani penyambungan ulang otomatis. Keluarkan Kemon dari pengoptimalan baterai agar sesi bisa kembali sendiri.</string>
     <string name="battery_banner_button">Buka pengaturan</string>
+
+    <!-- FR-05 Papan sentuh -->
+    <string name="touchpad_open">Papan sentuh</string>
+    <string name="touchpad_hint">Ketuk untuk klik · Ketuk dua jari untuk klik kanan</string>
+    <string name="touchpad_scroll_hint">Geser dua jari untuk menelusuri</string>
+    <string name="touchpad_left_click">Klik kiri</string>
+    <string name="touchpad_right_click">Klik kanan</string>
+    <string name="touchpad_hold_to_drag">Tahan: seret</string>
+
+    <!-- Pengaturan (subset 1.0: FR-05 balik arah, FR-11 perangkat) -->
+    <string name="settings_title">Pengaturan</string>
+    <string name="settings_touchpad_section">Papan sentuh &amp; kursor</string>
+    <string name="settings_reverse_scroll">Balik arah penelusuran</string>
+    <string name="settings_reverse_scroll_desc">Penelusuran dua jari natural</string>
 </resources>

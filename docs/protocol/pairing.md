@@ -105,7 +105,7 @@ Base64 values are standard base64 (with padding); hex values are lowercase.
 | PC → Phone | `success` | `v`, `deviceId` (hex of phoneFp) |
 | PC → Phone | `error` | `v`, `reason` |
 | Phone → PC | `resume` | `v` |
-| PC → Phone | `resume_result` | `v`, `accepted` (bool), `reason` (optional) |
+| PC → Phone | `resume_result` | `v`, `accepted` (bool), `reason` (optional), `epoch` (number, only when accepted: see Movement channel) |
 | Phone → PC | `heartbeat` | `v` |
 | PC → Phone | `heartbeat_result` | `v` |
 
@@ -156,8 +156,10 @@ Ordering:
 2. The Phone sends `resume`. The PC matches the fingerprint of the **TLS
    peer certificate** against its Paired Devices — the same trust material
    as Pairing, no JSON field can substitute for the handshake certificate:
-   - Match: the PC replies `resume_result{accepted:true}` and opens the
-     Session. Opening a Session **preempts** the running Session, if any
+   - Match: the PC replies `resume_result{accepted:true, epoch}` — the
+     epoch identifies this Session's movement datagrams, see the Movement
+     channel section — and opens the Session. Opening a Session
+     **preempts** the running Session, if any
      (ADR-0004): the old Session ends, its held keys and mouse buttons are
      released, and its connection's subsequent `input` and `heartbeat`
      messages are rejected with `error{reason:"no-session"}`.
@@ -201,3 +203,84 @@ the QR, the numeric code is the fallback).
 where `kdfSeed = SHA-256(ASCII("kemon-pairing-v1") || sortedFingerprints || nonce)`
 and `deviceId = phoneFp`. Both sides derive the same key from the pairing; the
 UDP channel needs no second handshake. This key is stored as trust material.
+
+## Movement channel (FR-05)
+
+Cursor and scroll deltas travel on the **encrypted UDP movement channel**;
+they never use the reliable control channel, and clicks never use UDP.
+
+### Port
+
+The movement channel listens on the control port **+ 1** (default **47841**
+next to the default control port 47840). There is no separate env var or TXT
+key: the Phone derives the movement port from the control port it already
+learned from mDNS or manual entry. Change the default here and in
+`agent/src/discovery.rs` together with the control port.
+
+### Packet
+
+One UDP datagram per frame, 60–120 per second, batched per frame:
+
+```
+datagram = nonce[12] || AES-256-GCM(movementKey, nonce, plaintext)[len(plaintext) + 16]
+```
+
+- `nonce` — 12 fresh random bytes per datagram, in the clear (standard
+  AES-GCM construction; the 96-bit nonce is not secret).
+- `AES-256-GCM` — key is the per-Paired-Device `movementKey` above, no AAD.
+- `plaintext` — 28 bytes, all fields little-endian:
+
+| Offset | Length | Field | Meaning |
+| --- | --- | --- | --- |
+| 0 | 8 | `epoch` u64 | The Session's movement epoch, from `resume_result.epoch` |
+| 8 | 8 | `seq` u64 | Sequence number, starts at 0, strictly increasing per sent datagram within one epoch |
+| 16 | 4 | `dx` i32 | Relative cursor movement since the previous datagram, in pixels |
+| 20 | 4 | `dy` i32 | Relative cursor movement since the previous datagram, in pixels |
+| 24 | 4 | `vscroll` i32 | Vertical scroll delta in wheel units (one wheel notch is 120, positive scrolls up) |
+
+### Acceptance and discard rules
+
+The Phone only sends movement while its Session lives, and only one Session
+runs per PC (ADR-0004), so the receiver keeps a single acceptance window:
+
+1. Decrypt with every Paired Device's `movementKey`; the key that succeeds
+   identifies the sending Paired Device (this is also the unpaired gate:
+   a datagram from an unpaired key fails to decrypt with every stored key and
+   is dropped).
+2. The Session must be live **and** bound to that same Device Identity, and
+   the datagram's `epoch` must equal the live Session's movement epoch —
+   otherwise the datagram is a stale leftover of a previous Session and is
+   dropped.
+3. `seq` must be strictly greater than the highest `seq` already accepted in
+   this epoch; equal (replayed), lower (out-of-order) or re-arriving stale
+   datagrams are dropped, never queued and never replayed.
+4. The accepted `dx`/`dy` go to the injector as relative movement and a
+   non-zero `vscroll` as vertical scroll.
+
+Lost datagrams are never retransmitted: each carries only the delta since the
+previous one, so the cursor loses at most one frame of travel and never
+jumps. The acceptance window (highest `seq`) resets with each new Session,
+because a fresh `epoch` makes every older datagram stale by rule 2.
+
+### Scroll units and inversion
+
+The Phone converts two-finger travel to wheel units (one notch per 48 px) and
+applies the **scroll-direction inversion setting** before signing the delta:
+natural scrolling maps a downward drag to negative (scroll down) wheel
+units, and the persisted invert setting flips that sign. The agent injects
+`vscroll` as-is through `SendInput`/XTest/portal EIS.
+
+### Clicks
+
+Clicks (press and release, so buttons can be held for drag) travel on the
+**reliable control channel** as `input` messages whose payload is
+newline-free JSON:
+
+```json
+{"kind": "mouse", "button": "left", "down": true}
+```
+
+`button` is `"left"` or `"right"`. A press is held inside the Session and
+released on Session end, preemption or revocation, exactly like held keys
+(SPEC section 8); a new Session starts with no held buttons. Text and
+special-key payloads reuse the same `{"kind": ...}` shape in later FRs.

@@ -1,0 +1,355 @@
+package id.kemon.ui.touchpad
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import id.kemon.R
+import id.kemon.input.InputTransport
+import id.kemon.input.MouseButton
+import id.kemon.input.TouchpadGestures
+import id.kemon.session.SessionService
+import id.kemon.session.SessionStatus
+import id.kemon.ui.components.KemonIconButton
+import id.kemon.ui.components.KemonConnectionStatus
+import id.kemon.ui.components.KemonStatusBadge
+import id.kemon.ui.theme.KemonDimens
+import id.kemon.ui.theme.KemonTheme
+import kotlin.math.roundToInt
+
+/**
+ * FR-05 touchpad (design reference: docs/design/screens/kemon_touchpad):
+ * connection status always visible in the top bar, the full movement area
+ * in the middle, and left/right buttons below it.
+ *
+ * Gestures: one-finger movement, tap for left click, two-finger tap for
+ * right click, two-finger drag to scroll. Movement and scroll leave on the
+ * encrypted UDP channel batched per frame; clicks on the control channel.
+ */
+@Composable
+fun TouchpadScreen(
+    onBack: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+) {
+    val status by SessionService.status.collectAsState()
+    val host by SessionService.connectedHost.collectAsState()
+    val transport by SessionService.input.collectAsState()
+
+    Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(
+                    horizontal = KemonDimens.PageMargin,
+                    vertical = KemonDimens.GutterLg,
+                ),
+            verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+        ) {
+            TouchpadHeader(
+                status = status,
+                host = host,
+                onBack = onBack,
+                onOpenSettings = onOpenSettings,
+            )
+            MovementArea(
+                transport = transport,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+            ButtonRow(
+                transport = transport,
+                connected = status == SessionStatus.Connected,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TouchpadHeader(
+    status: SessionStatus,
+    host: String?,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val (ui, label) = when (status) {
+        SessionStatus.Connected ->
+            KemonConnectionStatus.Connected to stringResource(R.string.session_status_connected)
+        SessionStatus.Reconnecting ->
+            KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_reconnecting)
+        SessionStatus.Waiting ->
+            KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_waiting)
+        SessionStatus.Idle ->
+            KemonConnectionStatus.Disconnected to stringResource(R.string.session_status_disconnected)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+    ) {
+        KemonIconButton(
+            icon = {
+                Icon(
+                    Icons.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.pairing_back),
+                )
+            },
+            onClick = onBack,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = host ?: stringResource(R.string.app_name),
+                style = KemonTheme.typography.titleMedium,
+                color = KemonTheme.colors.onSurface,
+            )
+            KemonStatusBadge(status = ui, label = label)
+        }
+        KemonIconButton(
+            icon = {
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = stringResource(R.string.settings_title),
+                )
+            },
+            onClick = onOpenSettings,
+        )
+    }
+}
+
+/**
+ * The full movement area: every gesture happens here. The hint texts sit in
+ * the centre and never intercept the pointer.
+ */
+@Composable
+private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifier) {
+    val colors = KemonTheme.colors
+    val shape = RoundedCornerShape(KemonDimens.CardCorner)
+    val slopPx = with(LocalDensity.current) { TOUCH_SLOP_DP.toPx() }
+
+    // Fresh gesture tracking per transport: a reconnect mid-gesture must not
+    // leak pointer state into the new Session's movement.
+    val gestures = remember(transport) {
+        TouchpadGestures(
+            slop = slopPx,
+            tapTimeoutMs = TOUCH_TAP_TIMEOUT_MS,
+            onMove = { dx, dy -> transport?.move(dx.roundToInt(), dy.roundToInt()) },
+            onTapLeft = {
+                transport?.mouseButton(MouseButton.Left, true)
+                transport?.mouseButton(MouseButton.Left, false)
+            },
+            onTapRight = {
+                transport?.mouseButton(MouseButton.Right, true)
+                transport?.mouseButton(MouseButton.Right, false)
+            },
+            onScroll = { dY -> transport?.scroll(dY.roundToInt()) },
+        )
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .border(1.dp, colors.outlineVariant, shape)
+            .pointerInput(transport) {
+                awaitEachGesture {
+                    // Whatever ended the previous gesture (cancel, disposal),
+                    // a new gesture starts from a clean slate.
+                    gestures.reset()
+                    val first = awaitFirstDown(requireUnconsumed = false)
+                    gestures.onDown(first.id.value.toInt(), first.position.x, first.position.y)
+                    var pressed = setOf(first.id.value.toInt())
+                    while (pressed.isNotEmpty()) {
+                        val event = awaitPointerEvent()
+                        for (change in event.changes) {
+                            val id = change.id.value.toInt()
+                            when {
+                                change.pressed && id !in pressed -> {
+                                    pressed += id
+                                    gestures.onDown(id, change.position.x, change.position.y)
+                                }
+                                !change.pressed && id in pressed -> {
+                                    pressed -= id
+                                    gestures.onUp(id, change.position.x, change.position.y)
+                                }
+                                change.pressed -> {
+                                    gestures.onMove(id, change.position.x, change.position.y)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        shape = shape,
+        color = colors.surfaceContainer,
+        contentColor = colors.onSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(KemonDimens.GutterXl),
+            verticalArrangement = Arrangement.spacedBy(
+                KemonDimens.GutterSm,
+                Alignment.CenterVertically,
+            ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(
+                modifier = Modifier.size(56.dp),
+                shape = CircleShape,
+                color = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Mouse,
+                        contentDescription = null,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.touchpad_hint),
+                style = KemonTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.touchpad_scroll_hint),
+                style = KemonTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** Left and right buttons below the movement area; press and hold works. */
+@Composable
+private fun ButtonRow(transport: InputTransport?, connected: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+    ) {
+        TouchpadButton(
+            text = stringResource(R.string.touchpad_left_click),
+            badge = stringResource(R.string.touchpad_hold_to_drag),
+            enabled = connected,
+            modifier = Modifier.weight(1f),
+            onPress = { down -> transport?.mouseButton(MouseButton.Left, down) },
+        )
+        TouchpadButton(
+            text = stringResource(R.string.touchpad_right_click),
+            badge = null,
+            enabled = connected,
+            modifier = Modifier.weight(1f),
+            onPress = { down -> transport?.mouseButton(MouseButton.Right, down) },
+        )
+    }
+}
+
+/** One 48dp+ tactile mouse button: down on press, up on lift or disposal. */
+@Composable
+private fun TouchpadButton(
+    text: String,
+    badge: String?,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onPress: (down: Boolean) -> Unit,
+) {
+    val colors = KemonTheme.colors
+    val shape = RoundedCornerShape(KemonDimens.CardCorner)
+
+    Surface(
+        modifier = modifier.heightIn(min = 60.dp),
+        shape = shape,
+        color = colors.surfaceContainerHigh.copy(alpha = if (enabled) 1f else 0.6f),
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Box(
+            modifier = Modifier
+                .heightIn(min = 60.dp)
+                .pointerInput(enabled) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (!enabled) return@awaitEachGesture
+                        try {
+                            onPress(true)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val lifted = event.changes.firstOrNull {
+                                    it.id == down.id && !it.pressed
+                                }
+                                if (lifted != null) break
+                            }
+                        } finally {
+                            // Also runs when the gesture scope is disposed:
+                            // a held button is never left down.
+                            onPress(false)
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = KemonDimens.GutterMd),
+                verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterXs),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = text,
+                    style = KemonTheme.typography.labelLarge,
+                    color = colors.onSurface,
+                )
+                if (badge != null) {
+                    Text(
+                        text = badge,
+                        style = KemonTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Touch slop for tap vs. drag vs. scroll disambiguation, from the design's dp. */
+private val TOUCH_SLOP_DP = 8.dp
+
+/** A tap faster than this clicks; slower is a hold (dragging is FR-06). */
+private const val TOUCH_TAP_TIMEOUT_MS = 250L

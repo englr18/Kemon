@@ -9,6 +9,8 @@
 mod cert;
 mod control;
 mod discovery;
+mod injector;
+mod movement;
 mod pairing;
 mod session;
 
@@ -18,6 +20,8 @@ use std::time::{Duration, Instant};
 use cert::Identity;
 use control::{lan_address, now_ms, ControlServer, PairingDialog, Shared};
 use discovery::{Advertiser, SERVICE_TYPE};
+use injector::InputInjector;
+use movement::MovementServer;
 use pairing::{qr_with_value_png, QrPayload};
 use rand::RngCore;
 
@@ -32,6 +36,10 @@ const QUIT_LABEL: &str = "Quit";
 const SHOW_PAIRING_LABEL: &str = "Show pairing code";
 const CONFIRM_PAIRING_LABEL: &str = "Confirm pairing";
 const REVOKE_LABEL: &str = "Revoke paired devices";
+
+/// The movement UDP port, next to the control TCP port (FR-05; see
+/// docs/protocol/pairing.md "Movement channel"). KEMON_PORT overrides both.
+pub const MOVEMENT_PORT_OFFSET: u16 = 1;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -114,6 +122,7 @@ struct Agent {
     tray: Option<TrayIcon>,
     advertiser: Option<Advertiser>,
     control: Option<ControlServer>,
+    movement: Option<MovementServer>,
     shared: Arc<Shared>,
     identity: Identity,
     pc_name: String,
@@ -124,6 +133,7 @@ impl Agent {
     fn new(
         advertiser: Option<Advertiser>,
         control: Option<ControlServer>,
+        movement: Option<MovementServer>,
         shared: Arc<Shared>,
         identity: Identity,
         pc_name: String,
@@ -157,6 +167,7 @@ impl Agent {
             tray: None,
             advertiser,
             control,
+            movement,
             shared,
             identity,
             pc_name,
@@ -236,6 +247,9 @@ impl ApplicationHandler for Agent {
                 if let Some(control) = self.control.take() {
                     control.stop();
                 }
+                if let Some(movement) = self.movement.take() {
+                    movement.stop();
+                }
                 event_loop.exit();
                 return;
             }
@@ -283,6 +297,11 @@ fn main() {
         }
     };
     let shared = Arc::new(Shared::new(identity.fingerprint(), identity_dir.clone()));
+    // FR-05: the platform injection seam. Windows runs SendInput at user
+    // level (ADR-0002); other platforms log loudly until their slice lands.
+    *shared.injector.lock().unwrap() = Some(Arc::new(
+        injector::windows::SendInputInjector::new(),
+    ) as Arc<dyn InputInjector>);
     {
         let pc_name = pc_name.clone();
         let port = port;
@@ -318,7 +337,22 @@ fn main() {
         }
     };
 
-    let mut agent = Agent::new(advertiser, control, shared, identity, pc_name, port);
+    // FR-05: the encrypted UDP movement channel, next to the control port.
+    let movement = match MovementServer::start(port + MOVEMENT_PORT_OFFSET, shared.clone()) {
+        Ok(server) => {
+            eprintln!(
+                "Movement receiver listening on UDP port {}",
+                server.local_addr().port()
+            );
+            Some(server)
+        }
+        Err(error) => {
+            eprintln!("Movement receiver unavailable: {error:?}");
+            None
+        }
+    };
+
+    let mut agent = Agent::new(advertiser, control, movement, shared, identity, pc_name, port);
     event_loop
         .run_app(&mut agent)
         .expect("tray event loop failed");

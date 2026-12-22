@@ -933,6 +933,7 @@ dependencies = [
  "quircs",
  "rand",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

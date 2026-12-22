@@ -50,12 +50,45 @@ impl HeldInput {
 }
 
 /// The one live Session (ADR-0004): at most one per PC, bound to the Device
-/// Identity of its Paired Device.
+/// Identity of its Paired Device. It owns the FR-05 movement acceptance
+/// window: a fresh random `movement_epoch` per Session, and the highest
+/// sequence number already accepted within that epoch.
 #[derive(Debug, Clone)]
 pub struct ActiveSession {
     pub token: SessionToken,
     pub device_id: [u8; 32],
+    pub movement_epoch: u64,
+    highest_seq: Option<u64>,
     pub held: HeldInput,
+}
+
+impl ActiveSession {
+    pub fn movement_epoch(&self) -> u64 {
+        self.movement_epoch
+    }
+
+    /// FR-05 movement acceptance rules. True only for a datagram from this
+    /// Session's own Paired Device (`device_id`), carrying this Session's
+    /// `epoch`, whose `seq` is strictly newer than anything already accepted
+    /// (rule 3 in docs/protocol/pairing.md). Replayed, out-of-order and stale
+    /// datagrams are discarded, never queued or replayed; the window resets
+    /// with the fresh epoch of each new Session.
+    pub fn accept_movement(&mut self, device_id: &[u8; 32], epoch: u64, seq: u64) -> bool {
+        if &self.device_id != device_id || self.movement_epoch != epoch {
+            return false;
+        }
+        match self.highest_seq {
+            None => {
+                self.highest_seq = Some(seq);
+                true
+            }
+            Some(highest) if seq > highest => {
+                self.highest_seq = Some(seq);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// At most one live Session per PC. A new Session **preempts** the running
@@ -69,10 +102,11 @@ pub struct SingleSession {
 }
 
 impl SingleSession {
-    /// Open the Session for `device_id`, preempting the running Session if
-    /// any. Returns the fresh token (owned by this connection) and the
-    /// inputs released from the preempted Session.
-    pub fn open(&mut self, device_id: [u8; 32]) -> (SessionToken, Vec<u32>) {
+    /// Open the Session for `device_id` with the fresh movement `epoch`
+    /// generated for it, preempting the running Session if any. Returns the
+    /// fresh token (owned by this connection) and the inputs released from
+    /// the preempted Session.
+    pub fn open(&mut self, device_id: [u8; 32], movement_epoch: u64) -> (SessionToken, Vec<u32>) {
         let released = self
             .active
             .take()
@@ -83,6 +117,8 @@ impl SingleSession {
         self.active = Some(ActiveSession {
             token,
             device_id,
+            movement_epoch,
+            highest_seq: None,
             held: HeldInput::default(),
         });
         (token, released)
@@ -90,6 +126,12 @@ impl SingleSession {
 
     pub fn active(&self) -> Option<&ActiveSession> {
         self.active.as_ref()
+    }
+
+    /// Mutable access for the FR-05 movement acceptance rules, which update
+    /// the highest sequence number inside the live Session.
+    pub fn active_mut(&mut self) -> Option<&mut ActiveSession> {
+        self.active.as_mut()
     }
 
     /// True while the Session opened with `token` is still the running one.
@@ -142,6 +184,8 @@ mod tests {
 
     const PHONE_A: [u8; 32] = [1; 32];
     const PHONE_B: [u8; 32] = [2; 32];
+    const EPOCH_A: u64 = 11;
+    const EPOCH_B: u64 = 22;
 
     #[test]
     fn held_input_tracks_presses_releases_and_deduplicates() {
@@ -175,11 +219,11 @@ mod tests {
     #[test]
     fn opening_a_session_preempts_and_releases_the_running_one() {
         let mut sessions = SingleSession::default();
-        let (token_a, released) = sessions.open(PHONE_A);
+        let (token_a, released) = sessions.open(PHONE_A, EPOCH_A);
         assert!(released.is_empty());
         sessions.hold(token_a, 7);
 
-        let (token_b, released) = sessions.open(PHONE_B);
+        let (token_b, released) = sessions.open(PHONE_B, EPOCH_B);
         // The new Session starts with no held state of its own, and the
         // preempted one's input was released, not carried over.
         assert_eq!(released, vec![7]);
@@ -192,8 +236,8 @@ mod tests {
     #[test]
     fn only_the_connection_that_opened_the_session_ends_it() {
         let mut sessions = SingleSession::default();
-        let (token_a, _) = sessions.open(PHONE_A);
-        let (token_b, _) = sessions.open(PHONE_B);
+        let (token_a, _) = sessions.open(PHONE_A, EPOCH_A);
+        let (token_b, _) = sessions.open(PHONE_B, EPOCH_B);
         sessions.hold(token_b, 5);
 
         // The preempted connection drops; the live Session must survive.
@@ -208,7 +252,7 @@ mod tests {
     #[test]
     fn end_any_ends_whichever_session_runs_for_revocation() {
         let mut sessions = SingleSession::default();
-        let (token, _) = sessions.open(PHONE_A);
+        let (token, _) = sessions.open(PHONE_A, EPOCH_A);
         sessions.hold(token, 3);
 
         assert_eq!(sessions.end_any(), vec![3]);
@@ -219,8 +263,8 @@ mod tests {
     #[test]
     fn a_preempted_session_can_hold_nothing() {
         let mut sessions = SingleSession::default();
-        let (token_a, _) = sessions.open(PHONE_A);
-        let (_, _) = sessions.open(PHONE_B);
+        let (token_a, _) = sessions.open(PHONE_A, EPOCH_A);
+        let (_, _) = sessions.open(PHONE_B, EPOCH_B);
 
         assert!(!sessions.hold(token_a, 9));
         assert!(!sessions.release(token_a, 9));
@@ -229,9 +273,41 @@ mod tests {
     #[test]
     fn tokens_are_never_reused_and_zero_is_not_a_session() {
         let mut sessions = SingleSession::default();
-        let (first, _) = sessions.open(PHONE_A);
-        let (second, _) = sessions.open(PHONE_A);
+        let (first, _) = sessions.open(PHONE_A, EPOCH_A);
+        let (second, _) = sessions.open(PHONE_A, EPOCH_A);
         assert_ne!(first, second);
         assert!(!sessions.is_open(0));
+    }
+
+    #[test]
+    fn movement_is_accepted_only_from_the_owning_device_in_seq_order() {
+        let mut sessions = SingleSession::default();
+        let (_, _) = sessions.open(PHONE_A, EPOCH_A);
+        let active = sessions.active_mut().expect("session");
+
+        // Wrong device or wrong epoch: discarded before the sequence check.
+        assert!(!active.accept_movement(&PHONE_B, EPOCH_A, 0));
+        assert!(!active.accept_movement(&PHONE_A, EPOCH_B, 0));
+
+        // Strictly increasing within the epoch.
+        assert!(active.accept_movement(&PHONE_A, EPOCH_A, 3), "first seq accepted");
+        assert!(!active.accept_movement(&PHONE_A, EPOCH_A, 3), "replayed seq discarded");
+        assert!(!active.accept_movement(&PHONE_A, EPOCH_A, 2), "out-of-order seq discarded");
+        assert!(active.accept_movement(&PHONE_A, EPOCH_A, 4), "newer seq accepted");
+    }
+
+    #[test]
+    fn a_fresh_session_epoch_resets_the_sequence_window() {
+        let mut sessions = SingleSession::default();
+        let (_, _) = sessions.open(PHONE_A, EPOCH_A);
+        sessions.active_mut().unwrap().accept_movement(&PHONE_A, EPOCH_A, 500);
+
+        // The same Phone reconnects: preemption mints a fresh epoch, so the
+        // old session's in-flight datagrams (epoch EPOCH_A) are now stale...
+        let (_, _) = sessions.open(PHONE_A, EPOCH_B);
+        let active = sessions.active_mut().expect("fresh session");
+        assert!(!active.accept_movement(&PHONE_A, EPOCH_A, 501), "old epoch is stale");
+        // ...and the fresh epoch starts its sequence window from scratch.
+        assert!(active.accept_movement(&PHONE_A, EPOCH_B, 0));
     }
 }

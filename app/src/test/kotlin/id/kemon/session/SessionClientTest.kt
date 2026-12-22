@@ -70,6 +70,15 @@ class SessionClientTest {
     }
 
     @Test
+    fun `an accepted resume carries the session's movement epoch`() {
+        // FR-05: the epoch identifies this Session's movement datagrams on
+        // the encrypted UDP channel (docs/protocol/pairing.md).
+        val channel = FakeChannel(pcCert, listOf(ControlMessage.ResumeResult(1, accepted = true, epoch = 42)))
+        val session = (SessionClient(pcFp).resume(channel) as OpenOutcome.Connected).session
+        assertEquals(42L, session.movementEpoch)
+    }
+
+    @Test
     fun `heartbeat is true while the pc answers and false once it stops`() {
         val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = true)))
         val session = (SessionClient(pcFp).resume(channel) as OpenOutcome.Connected).session
