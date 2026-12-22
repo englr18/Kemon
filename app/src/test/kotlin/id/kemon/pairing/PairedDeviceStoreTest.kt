@@ -26,6 +26,51 @@ class PairedDeviceStoreTest {
     }
 
     @Test
+    fun `rename changes only the display name of the entry bound to that identity`() {
+        // FR-11: rename is cosmetic and per-side; a same-named other entry,
+        // the identity and the cached address are untouched.
+        val store = InMemoryPairedDeviceStore()
+        store.save(
+            device(1, "Phone").copy(host = "192.168.1.20", port = 47840, lastUsedAtMs = 42L),
+        )
+        store.save(device(2, "Phone"))
+
+        val renamed = store.rename(ByteArray(32) { 1 }, "Living Room PC")
+
+        assertEquals("Living Room PC", renamed?.displayName)
+        val first = store.findByDeviceId(ByteArray(32) { 1 })!!
+        assertEquals("Living Room PC", first.displayName)
+        assertEquals("192.168.1.20", first.host)
+        assertEquals(47840, first.port)
+        assertEquals(42L, first.lastUsedAtMs)
+        assertEquals("Phone", store.findByDeviceId(ByteArray(32) { 2 })?.displayName)
+        assertEquals(2, store.all().size)
+    }
+
+    @Test
+    fun `renaming an unknown identity creates nothing`() {
+        val store = InMemoryPairedDeviceStore()
+        store.save(device(1, "Phone"))
+
+        assertNull(store.rename(ByteArray(32) { 9 }, "Ghost"))
+        assertEquals(1, store.all().size)
+        assertEquals("Phone", store.findByDeviceId(ByteArray(32) { 1 })?.displayName)
+    }
+
+    @Test
+    fun `a reinstalled phone is a second entry even with the same display name`() {
+        // FR-11/§6.8 on the Phone side too: a new Device Identity from a
+        // reinstall never silently replaces the stale entry by name.
+        val store = InMemoryPairedDeviceStore()
+        store.save(device(1, "Pixel 8"))
+        store.save(device(2, "Pixel 8"))
+
+        assertEquals(2, store.all().size)
+        assertEquals("Pixel 8", store.findByDeviceId(ByteArray(32) { 1 })?.displayName)
+        assertEquals("Pixel 8", store.findByDeviceId(ByteArray(32) { 2 })?.displayName)
+    }
+
+    @Test
     fun `revocation removes the device but allows pairing again with a fresh attempt`() {
         val store = InMemoryPairedDeviceStore()
         store.save(device(1, "Phone"))

@@ -101,7 +101,7 @@ deliberate and documented, not a bug.
 | --- | --- |
 | Show pairing code | Opens a Pairing Attempt (two minutes, five wrong codes) and shows the Phone's Display Name, the Verification Value and the QR once the Phone connects. |
 | Confirm pairing | The one explicit PC confirmation both pairing flows require. |
-| Paired devices | Opens a page listing every Paired Device by Display Name, marking the connected one. |
+| Paired devices | Opens the localhost admin page (127.0.0.1 only, never LAN-reachable) listing every Paired Device with its Device Identity, marking the connected one; rename here or revoke one entry at a time — a reinstalled Phone with the same name gets its own entry and its own one-click revoke. |
 | Revoke paired devices | Removes every Paired Device and drops any Session; a Phone may pair again later. |
 | Pause / Resume | Pause withdraws the advertisement, stops both servers, ends the live Session (releasing held keys/buttons) and rejects input, keeping Paired Devices; Resume re-listens on the same port and the Phone opens a fresh Session. |
 | Start | Starts (or restarts) discovery and both servers. |
@@ -139,3 +139,13 @@ model (a typed PC appears once, merges with an advertisement for the same addres
 repeats do not duplicate it) and the agent's `KEMON_PORT` parsing (`1..=65535`, invalid
 values fall back to `47840`). The Compose screen and navigation are covered by build and
 manual flow; `./gradlew :app:testDebugUnitTest` and `cargo test` in `agent/` run all of it.
+
+FR-11 (manage paired devices: list, rename, revoke from both sides) is covered at the
+seams in `docs/protocol/pairing.md` ("Paired-device management (FR-11)"): the PC's
+identity-keyed revoke (ends that Phone's Session and releases held input at once, leaves
+another device's Session running, is not a ban) and cosmetic rename, the localhost-only
+admin page (per-entry revoke/rename forms, a reinstalled Phone kept as a second same-named
+entry), the Phone-initiated `revoke` wire message (TLS peer certificate authenticated,
+fingerprint-gated like `resume`), and the Phone's store rename / manager list ordering.
+The Settings screen itself is covered by build and manual flow, like the other Compose
+screens.

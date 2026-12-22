@@ -108,10 +108,13 @@ Base64 values are standard base64 (with padding); hex values are lowercase.
 | PC → Phone | `resume_result` | `v`, `accepted` (bool), `reason` (optional), `epoch` (number, only when accepted: see Movement channel) |
 | Phone → PC | `heartbeat` | `v` |
 | PC → Phone | `heartbeat_result` | `v` |
+| Phone → PC | `revoke` | `v` |
+| PC → Phone | `revoke_result` | `v`, `reason` (optional; absent on success) |
 
-The last four rows are the FR-04 Session messages, added before the first
-release: additive message types on the same version; no existing constant or
-byte order changed, so no existing Paired Device is invalidated.
+The `resume`/`heartbeat` rows are the FR-04 Session messages, added before
+the first release: additive message types on the same version; no existing
+constant or byte order changed, so no existing Paired Device is invalidated.
+The `revoke` rows are FR-11, same additive rule.
 
 Ordering:
 
@@ -192,6 +195,40 @@ PC is active on the same subnet:
    that candidate and the next one is tried. A `resume` is never sent to a
    PC whose fingerprint does not match the pairing.
 3. The successful address and time are cached back into the Paired Device.
+
+## Paired-device management (FR-11)
+
+A Paired Device can be listed, renamed and revoked from **both** sides.
+It is part of the exact 1.0 settings subset (SPEC section 11), alongside
+scroll-direction inversion (FR-05).
+
+- **List.** The PC lists every Paired Device bound to a Device Identity —
+  a factory-reset or reinstalled Phone is a second entry even with the
+  same Display Name — and marks the one owning the live Session. The
+  Phone lists its Paired Devices last-used first, with the live Session's
+  device marked. Identity, never the Display Name, distinguishes entries.
+- **Rename.** Cosmetic and independent on each side: renaming on the PC
+  changes only the PC's label for that identity, and renaming on the
+  Phone only the Phone's. It never selects, replaces or merges an entry.
+- **Revoke from the PC.** Deletes that one Paired Device (identity-keyed)
+  and ends every Session of that Phone immediately — held keys and mouse
+  buttons are released, and the revoked connection's further input,
+  heartbeat and `resume` are rejected (`unpaired` / `not-paired`). The
+  bulk tray entry revokes every Paired Device the same way. Served on a
+  loopback-only admin page (127.0.0.1), never on the LAN.
+- **Revoke from the Phone.** The Phone sends `revoke` over a fresh TLS
+  connection authenticated by its own certificate, after verifying the
+  PC's fingerprint against the pairing (the same gate as `resume`). The
+  PC matches the **TLS peer certificate** — a Phone can only revoke
+  itself — deletes its entry, ends its Session and releases held input,
+  then replies `revoke_result{}` (or a `reason`: `paused`,
+  `no-certificate`, `not-paired`). The Phone deletes its local entry
+  regardless of the reply (best-effort notify, unconditional local
+  removal), so revoking an unreachable PC still leaves no entry to
+  reconnect to.
+- Revocation is not a ban: the same Phone may pair again later with a
+  fresh Pairing Attempt and code (SPEC section 6.7). There is no
+  silent name-based replacement in either direction (SPEC section 6.8).
 
 ## QR payload
 

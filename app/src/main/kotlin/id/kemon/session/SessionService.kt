@@ -138,6 +138,9 @@ class SessionService : Service() {
                         )
                         _status.value = SessionStatus.Connected
                         _connectedHost.value = result.sessionHost
+                        // FR-11: publish which Paired Device owns the live
+                        // Session, so Settings can revoke it (and only it).
+                        _connectedDevice.value = device
 
                         // FR-05: publish the live Session's input transport —
                         // movement datagrams batched per frame on the
@@ -191,6 +194,7 @@ class SessionService : Service() {
                             ticker.cancel()
                             transport?.close()
                             _input.value = null
+                            _connectedDevice.value = null
                             result.session.close()
                         }
                         // Loop back to Reconnecting on the next iteration.
@@ -237,7 +241,10 @@ class SessionService : Service() {
 
     private fun setStatus(next: SessionStatus) {
         _status.value = next
-        if (next != SessionStatus.Connected) _connectedHost.value = null
+        if (next != SessionStatus.Connected) {
+            _connectedHost.value = null
+            _connectedDevice.value = null
+        }
     }
 
     private fun stopSession() {
@@ -284,6 +291,9 @@ class SessionService : Service() {
         private val _connectedHost = MutableStateFlow<String?>(null)
         private val _input = MutableStateFlow<InputTransport?>(null)
 
+        /** FR-11: the Paired Device owning the live Session, when connected. */
+        private val _connectedDevice = MutableStateFlow<id.kemon.pairing.PairedDevice?>(null)
+
         /** The Session state for the UI; driven by this service. */
         val status: StateFlow<SessionStatus> = _status.asStateFlow()
 
@@ -296,6 +306,20 @@ class SessionService : Service() {
          * UI writes through it; a new Session starts with a fresh one.
          */
         val input: StateFlow<InputTransport?> = _input.asStateFlow()
+
+        /** FR-11: the Paired Device of the live Session, for Settings revoke. */
+        val connectedDevice: StateFlow<id.kemon.pairing.PairedDevice?> =
+            _connectedDevice.asStateFlow()
+
+        /**
+         * FR-11: after the last Paired Device is revoked locally there is
+         * nothing to reconnect to, so the loop stops instead of spinning.
+         * The just-revoked device's Session is already over (its heartbeat
+         * fails or the PC dropped it); this just keeps the service honest.
+         */
+        fun stopIfNoDevices(context: Context, hasDevices: Boolean) {
+            if (!hasDevices) stop(context)
+        }
 
         /** Start the reconnect loop for the last-used Paired Device. */
         fun start(context: Context) {

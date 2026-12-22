@@ -141,9 +141,10 @@ pub fn paired_devices_html(paired: &[PairedDevice], active_device_id: Option<&[u
         body.push_str("</ul>");
     }
     body.push_str(
-        "<p>To remove a paired Phone, choose <strong>Revoke paired devices</strong> \
-         in the tray menu. Revocation ends its Session immediately; the Phone may \
-         pair again later with a fresh pairing code.</p></body></html>",
+        "<p>Open <strong>Paired devices</strong> in the tray menu to rename a \
+         Paired Device or revoke one entry at a time. Revocation ends its \
+         Session immediately; the Phone may pair again later with a fresh \
+         pairing code.</p></body></html>",
     );
     body
 }

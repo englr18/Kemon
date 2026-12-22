@@ -65,6 +65,11 @@ pub enum Inbound {
     Resume { v: u8 },
     #[serde(rename = "heartbeat")]
     Heartbeat { v: u8 },
+    /// FR-11: the Phone revokes its own Paired Device on this PC. The PC
+    /// deletes the entry and ends its Session immediately (same effect as a
+    /// PC-side revocation); the Phone may pair again later with a fresh code.
+    #[serde(rename = "revoke")]
+    Revoke { v: u8 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +102,14 @@ pub enum Outbound {
     },
     #[serde(rename = "heartbeat_result")]
     HeartbeatResult { v: u8 },
+    /// FR-11: acknowledges a Phone-initiated `revoke`; the Paired Device is
+    /// gone from this PC and its Session has ended.
+    #[serde(rename = "revoke_result")]
+    RevokeResult {
+        v: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 fn error(reason: impl Into<String>) -> Vec<Outbound> {
@@ -566,7 +579,7 @@ impl Shared {
     }
 
     /// FR-11: revoke every Paired Device and drop any Session. (Used by the
-    /// tray's "Revoke paired devices"; per-device revocation is FR-11.)
+    /// tray's "Revoke paired devices".)
     pub fn revoke(&self) {
         // Revocation removes every Paired Device and drops its Sessions; the
         // same Phone may pair again later with a fresh attempt (FR-11).
@@ -574,6 +587,43 @@ impl Shared {
         self.release_held(released);
         *self.paired.lock().unwrap() = Vec::new();
         save_paired(&self.data_dir, &[]);
+    }
+
+    /// FR-11: revoke the single Paired Device bound to `device_id` and end
+    /// every Session of that Phone immediately. Identity is the key — a
+    /// stale entry that merely shares a Display Name is a different device
+    /// and is unaffected, and the live Session of another Paired Device
+    /// keeps running. The same Phone may pair again later with a fresh
+    /// code; revocation is not a permanent ban. Returns whether an entry
+    /// was removed.
+    pub fn revoke_device(&self, device_id: &[u8; 32]) -> bool {
+        let mut paired = self.paired.lock().unwrap();
+        let before = paired.len();
+        paired.retain(|device| &device.device_id != device_id);
+        let removed = paired.len() != before;
+        if removed {
+            save_paired(&self.data_dir, &paired);
+        }
+        drop(paired);
+        if !removed {
+            return false;
+        }
+        let released = self.session.lock().unwrap().end_for_device(device_id);
+        self.release_held(released);
+        true
+    }
+
+    /// FR-11: rename the Paired Device bound to `device_id` on this PC
+    /// only. The Display Name is cosmetic and independently renameable on
+    /// each side; it never selects or replaces an entry. Returns the
+    /// renamed entry, or `None` when no such Paired Device exists.
+    pub fn rename_device(&self, device_id: &[u8; 32], display_name: &str) -> Option<PairedDevice> {
+        let mut paired = self.paired.lock().unwrap();
+        let device = paired.iter_mut().find(|device| &device.device_id == device_id)?;
+        device.display_name = display_name.to_owned();
+        let renamed = device.clone();
+        save_paired(&self.data_dir, &paired);
+        Some(renamed)
     }
 
     pub fn remember(&self, device: PairedDevice) {
@@ -698,7 +748,8 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
         | Inbound::Confirm { v }
         | Inbound::Input { v, .. }
         | Inbound::Resume { v }
-        | Inbound::Heartbeat { v } => *v != PROTOCOL_VERSION,
+        | Inbound::Heartbeat { v }
+        | Inbound::Revoke { v } => *v != PROTOCOL_VERSION,
     } {
         return error("unsupported-version");
     }
@@ -903,6 +954,42 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 }],
                 None => error("no-session"),
             }
+        }
+        Inbound::Revoke { .. } => {
+            // FR-11: the Phone revokes its own Paired Device on this PC.
+            // Identity is the TLS peer certificate — a Phone can only revoke
+            // itself, never another Paired Device. The effect mirrors a
+            // PC-side revocation: entry deleted, Session ended, held input
+            // released, and the Phone may pair again later with a fresh code.
+            if shared.is_paused() {
+                return vec![Outbound::RevokeResult {
+                    v: PROTOCOL_VERSION,
+                    reason: Some("paused".into()),
+                }];
+            }
+            let phone_fp = match phone_fingerprint(session) {
+                Some(fp) => fp,
+                None => {
+                    return vec![Outbound::RevokeResult {
+                        v: PROTOCOL_VERSION,
+                        reason: Some("no-certificate".into()),
+                    }]
+                }
+            };
+            if !shared.is_paired(&phone_fp) {
+                return vec![Outbound::RevokeResult {
+                    v: PROTOCOL_VERSION,
+                    reason: Some("not-paired".into()),
+                }];
+            }
+            shared.revoke_device(&phone_fp);
+            // The revoking connection's Session is over; the drop guard must
+            // not end another Session that reuses nothing (token is stale).
+            session.token = None;
+            vec![Outbound::RevokeResult {
+                v: PROTOCOL_VERSION,
+                reason: None,
+            }]
         }
         Inbound::Input { payload, .. } => {
             // FR-10 Pause: input stops while paused, even inside a live
@@ -1534,6 +1621,10 @@ mod tests {
 
     fn heartbeat() -> String {
         serde_json::to_string(&Inbound::Heartbeat { v: PROTOCOL_VERSION }).unwrap()
+    }
+
+    fn revoke_msg() -> String {
+        serde_json::to_string(&Inbound::Revoke { v: PROTOCOL_VERSION }).unwrap()
     }
 
     fn input(payload: &str) -> String {
@@ -2823,6 +2914,214 @@ mod tests {
             handle_message(&shared, &mut session, 2_000, &input("click")),
             error("unpaired"),
         );
+    }
+
+    #[test]
+    fn a_phone_revokes_itself_and_its_session_ends_immediately() {
+        // FR-11: a Phone-initiated `revoke` deletes its Paired Device on
+        // the PC and ends its Session, releasing held input — the same
+        // effect as a PC-side revocation, from the other side.
+        use crate::injector::{InputEvent, RecordingInjector};
+
+        let shared = paired_shared();
+        let injector = Arc::new(RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone() as Arc<_>);
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        let token = session.token.expect("session token");
+        shared.session.lock().unwrap().hold(token, crate::injector::MouseButton::Left.id());
+
+        let replies = handle_message(&shared, &mut session, 1_001, &revoke_msg());
+
+        assert_eq!(
+            replies,
+            vec![Outbound::RevokeResult { v: PROTOCOL_VERSION, reason: None }],
+        );
+        assert!(!shared.is_paired(&fingerprint(b"phone cert")));
+        assert!(shared.session.lock().unwrap().active().is_none());
+        assert!(
+            injector.events().contains(&InputEvent::Button {
+                button: crate::injector::MouseButton::Left,
+                down: false,
+            }),
+            "held input released on Phone-initiated revocation: {:?}",
+            injector.events(),
+        );
+        // Further input from the revoked Phone is rejected, but it is not
+        // banned: the same identity may pair again later (fresh attempt).
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_002, &input(&click("left", true))),
+            error("unpaired"),
+        );
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_002, &resume()),
+            vec![Outbound::ResumeResult {
+                v: PROTOCOL_VERSION,
+                accepted: false,
+                reason: Some("not-paired".into()),
+                epoch: None,
+            }],
+        );
+    }
+
+    #[test]
+    fn a_phone_cannot_revoke_another_paired_device() {
+        // FR-11: `revoke` is authenticated by the TLS peer certificate, so
+        // one Phone can only remove its own entry — never another's.
+        let shared = paired_shared();
+        let other_fp = fingerprint(b"other phone");
+        shared.remember(PairedDevice {
+            device_id: other_fp,
+            display_name: "Other Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        let mut session = paired_session(b"phone cert");
+
+        let replies = handle_message(&shared, &mut session, 1_000, &revoke_msg());
+
+        assert_eq!(
+            replies,
+            vec![Outbound::RevokeResult { v: PROTOCOL_VERSION, reason: None }],
+        );
+        assert!(!shared.is_paired(&fingerprint(b"phone cert")));
+        assert!(shared.is_paired(&other_fp), "the other Paired Device survives");
+    }
+
+    #[test]
+    fn revoke_from_an_unpaired_identity_is_not_paired_and_removes_nothing() {
+        let shared = paired_shared();
+        let mut session = paired_session(b"stranger phone");
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &revoke_msg()),
+            vec![Outbound::RevokeResult {
+                v: PROTOCOL_VERSION,
+                reason: Some("not-paired".into()),
+            }],
+        );
+        assert!(shared.is_paired(&fingerprint(b"phone cert")));
+    }
+
+    #[test]
+    fn revoking_one_device_does_not_end_another_devices_session() {
+        // FR-11/ADR-0004: with one live Session at a time, revoking a stale
+        // entry from the PC leaves the other Phone's Session running.
+        let shared = paired_shared();
+        let other_fp = fingerprint(b"other phone");
+        shared.remember(PairedDevice {
+            device_id: other_fp,
+            display_name: "Other Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        let mut session_b = paired_session(b"other phone");
+        handle_message(&shared, &mut session_b, 1_000, &resume());
+        let token_b = session_b.token.expect("session b token");
+
+        assert!(shared.revoke_device(&fingerprint(b"phone cert")));
+
+        assert!(!shared.is_paired(&fingerprint(b"phone cert")));
+        assert!(shared.session_is_active(token_b));
+        assert_eq!(
+            handle_message(&shared, &mut session_b, 1_001, &input(&click("left", true))),
+            Vec::<Outbound>::new(),
+        );
+    }
+
+    #[test]
+    fn a_revoked_devices_live_session_is_dropped_and_held_input_released() {
+        // FR-11 acceptance: revocation immediately drops the active
+        // connection's Session (held input released) — not at TCP close.
+        use crate::injector::{InputEvent, RecordingInjector};
+
+        let shared = paired_shared();
+        let injector = Arc::new(RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone() as Arc<_>);
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        let token = session.token.expect("session token");
+        shared.session.lock().unwrap().hold(token, crate::injector::MouseButton::Left.id());
+
+        assert!(shared.revoke_device(&fingerprint(b"phone cert")));
+
+        assert!(shared.session.lock().unwrap().active().is_none());
+        assert!(
+            injector.events().contains(&InputEvent::Button {
+                button: crate::injector::MouseButton::Left,
+                down: false,
+            }),
+            "held input released on revocation: {:?}",
+            injector.events(),
+        );
+        // The still-open connection now sends input into nothing.
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_001, &input(&click("left", true))),
+            error("unpaired"),
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn rename_changes_only_the_display_name_of_the_named_identity() {
+        // FR-11: Display Name is cosmetic and independently renameable;
+        // identity, keys and the other same-named entry are untouched.
+        let shared = paired_shared();
+        let other_fp = fingerprint(b"other phone");
+        shared.remember(PairedDevice {
+            device_id: other_fp,
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [9u8; 32],
+            created_at_ms: 5,
+        });
+
+        let renamed = shared
+            .rename_device(&fingerprint(b"phone cert"), "Living Room Phone")
+            .expect("renamed");
+
+        assert_eq!(renamed.display_name, "Living Room Phone");
+        assert_eq!(renamed.device_id, fingerprint(b"phone cert"));
+        let paired = shared.paired.lock().unwrap().clone();
+        assert_eq!(paired.len(), 2);
+        assert_eq!(paired[0].display_name, "Living Room Phone");
+        assert_eq!(paired[1].display_name, "Phone");
+        assert_eq!(paired[1].movement_key, [9u8; 32]);
+        // Unknown identity: nothing renamed, nothing created.
+        assert!(shared.rename_device(&fingerprint(b"ghost"), "X").is_none());
+        assert_eq!(shared.paired.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_reinstalled_phone_gets_a_second_entry_even_with_the_same_name() {
+        // FR-11/§6.8: identity decides; a fresh cert fingerprint is a new
+        // Paired Device even when the Display Name is identical, and the
+        // stale entry is never silently replaced by name.
+        let shared = new_shared();
+        let old_fp = fingerprint(b"phone cert before reset");
+        let new_fp = fingerprint(b"phone cert after reset");
+        shared.remember(PairedDevice {
+            device_id: old_fp,
+            display_name: "Pixel 8".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [1u8; 32],
+            created_at_ms: 0,
+        });
+        shared.remember(PairedDevice {
+            device_id: new_fp,
+            display_name: "Pixel 8".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [2u8; 32],
+            created_at_ms: 1,
+        });
+
+        let paired = shared.paired.lock().unwrap().clone();
+        assert_eq!(paired.len(), 2, "both entries coexist");
+        assert!(paired.iter().all(|d| d.display_name == "Pixel 8"));
+        assert!(shared.is_paired(&old_fp));
+        assert!(shared.is_paired(&new_fp));
     }
 
     #[test]

@@ -14,6 +14,7 @@
 //! limitation — elevated windows and UAC prompts cannot receive its input —
 //! is documented in the README.
 
+mod admin;
 mod cert;
 mod control;
 mod discovery;
@@ -62,6 +63,10 @@ struct Servers {
     advertiser: Option<Advertiser>,
     control: Option<ControlServer>,
     movement: Option<MovementServer>,
+    /// FR-11: the localhost-only paired-devices admin page. Bound to
+    /// 127.0.0.1, so it stays up while the LAN servers are paused and a
+    /// user can still rename/revoke a Paired Device from this PC.
+    admin: Option<admin::AdminServer>,
 }
 
 impl Servers {
@@ -70,6 +75,7 @@ impl Servers {
             advertiser: None,
             control: None,
             movement: None,
+            admin: None,
         }
     }
 
@@ -83,6 +89,9 @@ impl Servers {
         if let Some(movement) = self.movement.take() {
             movement.stop();
         }
+        // The admin page is loopback-only (never LAN-reachable), so pausing
+        // the LAN agent does not take it down: a user must always be able
+        // to revoke a Paired Device from this PC.
     }
 
     /// Start (or restart) discovery and both servers on `port`. Returns
@@ -125,7 +134,26 @@ impl Servers {
             }
             Err(error) => eprintln!("Movement receiver unavailable: {error:?}"),
         }
+        // FR-11: localhost-only admin page for per-device list/rename/revoke.
+        // Started once and kept across Pause (it is not LAN-reachable).
+        if self.admin.is_none() {
+            match admin::AdminServer::start(admin::ADMIN_PORT, shared.clone()) {
+                Ok(server) => {
+                    eprintln!(
+                        "Paired-devices admin page on http://127.0.0.1:{}/ (this PC only)",
+                        server.port()
+                    );
+                    self.admin = Some(server);
+                }
+                Err(error) => eprintln!("Paired-devices admin page unavailable: {error:?}"),
+            }
+        }
         control_started
+    }
+
+    /// The admin page URL for the tray's "Paired devices" entry, when up.
+    fn admin_url(&self) -> Option<String> {
+        self.admin.as_ref().map(|server| format!("http://127.0.0.1:{}/", server.port()))
     }
 }
 
@@ -147,6 +175,20 @@ fn data_dir() -> std::path::PathBuf {
 
 /// Write an HTML page to a temp file and open it in the platform's default
 /// browser. Shared by the pairing dialog and the paired-devices page.
+/// Open a URL in the platform's default browser. Used for the localhost
+/// admin page (FR-11), which needs live forms rather than a static file.
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    let result = std::process::Command::new("cmd")
+        .args(["/c", "start", "", url])
+        .spawn();
+    #[cfg(not(windows))]
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(error) = result {
+        eprintln!("Could not open {url}: {error}");
+    }
+}
+
 fn open_html_page(filename: &str, html: &str, what: &str) {
     let path = std::env::temp_dir().join(filename);
     if let Err(error) = std::fs::write(&path, html) {
@@ -404,9 +446,17 @@ impl ApplicationHandler for Agent {
                 self.confirm_pairing();
             }
             if event.id == self.paired_devices_id {
-                let snap = self.shared.tray_snapshot(now_ms());
-                let html = tray::paired_devices_html(&snap.paired, snap.active_device_id.as_ref());
-                open_html_page("kemon-paired-devices.html", &html, "paired devices");
+                // FR-11: the live localhost page (list, rename, one-click
+                // revoke per entry). If the page failed to start, fall back
+                // to the static snapshot so the list is still readable.
+                match self.servers.admin_url() {
+                    Some(url) => open_url(&url),
+                    None => {
+                        let snap = self.shared.tray_snapshot(now_ms());
+                        let html = tray::paired_devices_html(&snap.paired, snap.active_device_id.as_ref());
+                        open_html_page("kemon-paired-devices.html", &html, "paired devices");
+                    }
+                }
             }
             if event.id == self.revoke_id {
                 self.shared.revoke();

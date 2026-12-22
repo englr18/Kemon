@@ -27,6 +27,20 @@ interface PairedDeviceStore {
     fun findByDeviceId(deviceId: ByteArray): PairedDevice?
     fun save(device: PairedDevice)
     fun revoke(deviceId: ByteArray)
+
+    /**
+     * FR-11: rename the entry bound to [deviceId] on this side only. The
+     * Display Name is cosmetic and independently renameable on each side;
+     * identity, keys and the cached address are untouched, and a same-named
+     * other entry is never affected. Returns the renamed entry, or null
+     * when no such Paired Device exists.
+     */
+    fun rename(deviceId: ByteArray, displayName: String): PairedDevice? {
+        val existing = findByDeviceId(deviceId) ?: return null
+        val renamed = existing.copy(displayName = displayName)
+        save(renamed)
+        return renamed
+    }
 }
 
 class InMemoryPairedDeviceStore : PairedDeviceStore {

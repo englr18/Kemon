@@ -22,6 +22,13 @@ sealed class ControlMessage {
     ) : ControlMessage()
     data class Heartbeat(val v: Int) : ControlMessage()
     data class HeartbeatResult(val v: Int) : ControlMessage()
+    /**
+     * FR-11: the Phone revokes its own Paired Device on the PC. Authenticated
+     * by the TLS peer certificate, so a Phone can only revoke itself; the PC
+     * deletes the entry and ends its Session immediately.
+     */
+    data class Revoke(val v: Int) : ControlMessage()
+    data class RevokeResult(val v: Int, val reason: String? = null) : ControlMessage()
     data class Offer(val v: Int, val nonce: String) : ControlMessage()
     data class SubmitResult(
         val v: Int,
@@ -44,6 +51,10 @@ sealed class ControlMessage {
         }
         is Heartbeat -> obj("heartbeat")
         is HeartbeatResult -> obj("heartbeat_result")
+        is Revoke -> obj("revoke")
+        is RevokeResult -> obj("revoke_result") {
+            reason?.let { put("reason", it) }
+        }
         is Offer -> obj("offer") { put("nonce", nonce) }
         is SubmitResult -> obj("submit_result") {
             put("accepted", accepted)
@@ -77,6 +88,11 @@ sealed class ControlMessage {
                 )
                 "heartbeat" -> Heartbeat(v)
                 "heartbeat_result" -> HeartbeatResult(v)
+                "revoke" -> Revoke(v)
+                "revoke_result" -> RevokeResult(
+                    v,
+                    json.optString("reason").takeIf { it.isNotEmpty() },
+                )
                 "offer" -> Offer(v, json.getString("nonce"))
                 "submit_result" -> SubmitResult(
                     v,

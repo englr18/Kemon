@@ -160,6 +160,22 @@ impl SingleSession {
             .unwrap_or_default()
     }
 
+    /// FR-11: end a Session owned by `device_id` (by Device Identity, never
+    /// by Display Name). A Session of a different Paired Device keeps
+    /// running; its token may belong to a connection this PC has already
+    /// forgotten, so the identity — not the token — is the revocation key.
+    /// Returns the released inputs, empty when nothing of this device ran.
+    pub fn end_for_device(&mut self, device_id: &[u8; 32]) -> Vec<u32> {
+        match self.active.as_ref() {
+            Some(session) if &session.device_id == device_id => self
+                .active
+                .take()
+                .map(|mut session| session.held.release_all())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Hold `input` down inside the Session opened with `token`; false when
     /// that Session no longer runs (its input must stop).
     pub fn hold(&mut self, token: SessionToken, input: u32) -> bool {
@@ -268,6 +284,21 @@ mod tests {
 
         assert!(!sessions.hold(token_a, 9));
         assert!(!sessions.release(token_a, 9));
+    }
+
+    #[test]
+    fn end_for_device_ends_only_that_devices_session() {
+        // FR-11: revoking a stale same-named Phone must not disturb the
+        // live Session of a different identity with the same Display Name.
+        let mut sessions = SingleSession::default();
+        let (token_b, _) = sessions.open(PHONE_B, EPOCH_B);
+        sessions.hold(token_b, 9);
+
+        assert_eq!(sessions.end_for_device(&PHONE_A), Vec::<u32>::new());
+        assert!(sessions.is_open(token_b));
+
+        assert_eq!(sessions.end_for_device(&PHONE_B), vec![9]);
+        assert!(sessions.active().is_none());
     }
 
     #[test]

@@ -96,4 +96,18 @@
     <string name="settings_touchpad_section">Papan sentuh &amp; kursor</string>
     <string name="settings_reverse_scroll">Balik arah penelusuran</string>
     <string name="settings_reverse_scroll_desc">Penelusuran dua jari natural</string>
+
+    <!-- FR-11 Perangkat berpasangan -->
+    <string name="settings_paired_section">Perangkat berpasangan</string>
+    <string name="settings_no_paired_devices">Belum ada perangkat berpasangan. Pasangkan PC dari daftar perangkat.</string>
+    <string name="settings_connected">Terhubung</string>
+    <string name="settings_device_identity">ID %1$s</string>
+    <string name="settings_rename_label">Nama tampilan</string>
+    <string name="settings_rename_action">Ganti nama</string>
+    <string name="settings_rename_save">Simpan nama</string>
+    <string name="settings_rename_cancel">Batal ganti nama</string>
+    <string name="settings_revoke_action">Cabut pasangan</string>
+    <string name="settings_revoke_cancel">Batal</string>
+    <string name="settings_revoke_confirm_title">Cabut pasangan perangkat ini?</string>
+    <string name="settings_revoke_confirm_body">“%1$s” akan dihapus di ponsel ini dan di PC, dan sambungannya langsung berakhir. PC dapat dipasangkan lagi nanti dengan kode baru.</string>
 </resources>

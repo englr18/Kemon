@@ -97,4 +97,18 @@
     <string name="settings_touchpad_section">Touchpad &amp; cursor</string>
     <string name="settings_reverse_scroll">Reverse scroll direction</string>
     <string name="settings_reverse_scroll_desc">Natural two-finger scrolling</string>
+
+    <!-- FR-11 Paired devices -->
+    <string name="settings_paired_section">Paired devices</string>
+    <string name="settings_no_paired_devices">No paired devices yet. Pair a PC from the device list.</string>
+    <string name="settings_connected">Connected</string>
+    <string name="settings_device_identity">ID %1$s</string>
+    <string name="settings_rename_label">Display name</string>
+    <string name="settings_rename_action">Rename</string>
+    <string name="settings_rename_save">Save name</string>
+    <string name="settings_rename_cancel">Cancel rename</string>
+    <string name="settings_revoke_action">Revoke</string>
+    <string name="settings_revoke_cancel">Cancel</string>
+    <string name="settings_revoke_confirm_title">Revoke this paired device?</string>
+    <string name="settings_revoke_confirm_body">“%1$s” will be removed on this Phone and on the PC, and its connection will end immediately. The PC can be paired again later with a fresh code.</string>
 </resources>
