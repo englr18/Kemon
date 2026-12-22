@@ -83,6 +83,44 @@ object TextEdits {
         return kept to (text.length - kept.length)
     }
 
+    /**
+     * FR-08 mirror sync: the grapheme-cluster boundary before [offset]
+     * (or [offset] itself at the start), for the local half of a
+     * Backspace / ArrowLeft press.
+     */
+    fun previousGraphemeBoundary(text: String, offset: Int): Int {
+        val clamped = offset.coerceIn(0, text.length)
+        if (clamped == 0) return 0
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        var boundary = iterator.first()
+        var next = iterator.next()
+        while (next != BreakIterator.DONE && next < clamped) {
+            boundary = next
+            next = iterator.next()
+        }
+        return boundary
+    }
+
+    /**
+     * FR-08 mirror sync: the grapheme-cluster boundary after [offset]
+     * (or [offset] itself at the end), for Delete / ArrowRight.
+     */
+    fun nextGraphemeBoundary(text: String, offset: Int): Int {
+        val clamped = offset.coerceIn(0, text.length)
+        if (clamped >= text.length) return text.length
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        var boundary = iterator.first()
+        var next = iterator.next()
+        while (next != BreakIterator.DONE) {
+            if (next > clamped) return next
+            boundary = next
+            next = iterator.next()
+        }
+        return boundary
+    }
+
     private fun clusters(text: String): List<String> {
         if (text.isEmpty()) return emptyList()
         val iterator = BreakIterator.getCharacterInstance()

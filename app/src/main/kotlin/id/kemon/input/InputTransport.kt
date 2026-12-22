@@ -40,6 +40,12 @@ interface InputTransport {
      */
     fun text(text: String, deleteBefore: Int)
 
+    /**
+     * FR-08: a special-key press or release (key code, layout-independent)
+     * on the reliable control channel.
+     */
+    fun specialKey(key: SpecialKey, down: Boolean)
+
     fun close()
 }
 
@@ -141,6 +147,8 @@ class SessionInputTransport(
             override fun toString(): String =
                 "Text(text=<redacted>, deleteBefore=$deleteBefore)"
         }
+
+        data class Key(val key: SpecialKey, val down: Boolean) : ControlInput
     }
 
     private val inputs = Channel<ControlInput>(Channel.UNLIMITED)
@@ -151,6 +159,7 @@ class SessionInputTransport(
                 when (input) {
                     is ControlInput.Click -> control.mouseButton(input.button, input.down)
                     is ControlInput.Text -> control.text(input.text, input.deleteBefore)
+                    is ControlInput.Key -> control.specialKey(input.key, input.down)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -172,6 +181,11 @@ class SessionInputTransport(
     /** Enqueue only; the drainer sends off the calling thread. Order kept. */
     override fun mouseButton(button: MouseButton, down: Boolean) {
         inputs.trySend(ControlInput.Click(button, down))
+    }
+
+    /** Enqueue only; the drainer sends off the calling thread. Order kept. */
+    override fun specialKey(key: SpecialKey, down: Boolean) {
+        inputs.trySend(ControlInput.Key(key, down))
     }
 
     /** Enqueue only; an empty edit (nothing deleted, nothing inserted) sends nothing. */

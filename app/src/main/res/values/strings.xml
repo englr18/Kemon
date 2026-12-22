@@ -72,6 +72,19 @@
     <string name="keyboard_switch_to_touchpad">Show touchpad</string>
     <string name="keyboard_hint">Type on the Android keyboard — the text appears on the PC.</string>
     <string name="keyboard_field_hint">Start typing…</string>
+    <string name="keyboard_key_escape">Escape</string>
+    <string name="keyboard_key_tab">Tab</string>
+    <string name="keyboard_key_enter">Enter</string>
+    <string name="keyboard_key_backspace">Backspace</string>
+    <string name="keyboard_key_delete">Delete</string>
+    <string name="keyboard_key_home">Home</string>
+    <string name="keyboard_key_end">End</string>
+    <string name="keyboard_key_page_up">Page up</string>
+    <string name="keyboard_key_page_down">Page down</string>
+    <string name="keyboard_key_arrow_up">Arrow up</string>
+    <string name="keyboard_key_arrow_down">Arrow down</string>
+    <string name="keyboard_key_arrow_left">Arrow left</string>
+    <string name="keyboard_key_arrow_right">Arrow right</string>
 
     <!-- Settings (1.0 subset: FR-05 inversion, FR-11 devices) -->
     <string name="settings_title">Settings</string>

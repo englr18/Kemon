@@ -6,7 +6,7 @@
 //! windows-sys dependency; the structs below reproduce the exact Win32
 //! `INPUT`/`MOUSEINPUT` layout used for mouse-only injection.
 
-use crate::injector::{InputEvent, InputInjector, MouseButton};
+use crate::injector::{InputEvent, InputInjector, MouseButton, SpecialKey};
 
 const INPUT_MOUSE: u32 = 0;
 const INPUT_KEYBOARD: u32 = 1;
@@ -18,9 +18,44 @@ const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
 const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
 const MOUSEEVENTF_WHEEL: u32 = 0x0800;
 
+const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 const KEYEVENTF_UNICODE: u32 = 0x0004;
 const VK_BACKSPACE: u16 = 0x08;
+const VK_TAB: u16 = 0x09;
+const VK_RETURN: u16 = 0x0D;
+const VK_ESCAPE: u16 = 0x1B;
+const VK_PRIOR: u16 = 0x21;
+const VK_NEXT: u16 = 0x22;
+const VK_END: u16 = 0x23;
+const VK_HOME: u16 = 0x24;
+const VK_LEFT: u16 = 0x25;
+const VK_UP: u16 = 0x26;
+const VK_RIGHT: u16 = 0x27;
+const VK_DOWN: u16 = 0x28;
+const VK_DELETE: u16 = 0x2E;
+
+/// FR-08: the Win32 virtual-key code for a special key, and whether it is
+/// an extended key (navigation cluster / arrows — `KEYEVENTF_EXTENDEDKEY`,
+/// so applications see the right scan code). The mapping is by logical
+/// key, never by the letters/characters a layout would produce.
+fn virtual_key(key: SpecialKey) -> (u16, bool) {
+    match key {
+        SpecialKey::Escape => (VK_ESCAPE, false),
+        SpecialKey::Tab => (VK_TAB, false),
+        SpecialKey::Enter => (VK_RETURN, false),
+        SpecialKey::Backspace => (VK_BACKSPACE, false),
+        SpecialKey::Delete => (VK_DELETE, true),
+        SpecialKey::Home => (VK_HOME, true),
+        SpecialKey::End => (VK_END, true),
+        SpecialKey::PageUp => (VK_PRIOR, true),
+        SpecialKey::PageDown => (VK_NEXT, true),
+        SpecialKey::ArrowUp => (VK_UP, true),
+        SpecialKey::ArrowDown => (VK_DOWN, true),
+        SpecialKey::ArrowLeft => (VK_LEFT, true),
+        SpecialKey::ArrowRight => (VK_RIGHT, true),
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -181,7 +216,9 @@ fn mouse_input(event: &InputEvent) -> Option<WinInput> {
             input.payload.mouse.mouse_data = *dy as u32;
             input.payload.mouse.dw_flags = MOUSEEVENTF_WHEEL;
         }
-        InputEvent::Text { .. } => return None,
+        // Text and special keys are keyboard inputs, handled by
+        // `inject_text` / the `Key` arm of `inject`.
+        InputEvent::Text { .. } | InputEvent::Key { .. } => return None,
     }
     Some(input)
 }
@@ -194,6 +231,18 @@ impl InputInjector for SendInputInjector {
         } = &event
         {
             self.inject_text(text, *delete_before);
+            return;
+        }
+        if let InputEvent::Key { key, down } = &event {
+            let (vk, extended) = virtual_key(*key);
+            let mut flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+            if !down {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            // SAFETY: see `send_input`.
+            if !unsafe { send_input(WinInput::keyboard(vk, 0, flags)) } {
+                eprintln!("SendInput rejected {event:?} (user level cannot inject into elevated windows)");
+            }
             return;
         }
         let Some(input) = mouse_input(&event) else {
@@ -252,6 +301,31 @@ impl SendInputInjector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_fr08_key_maps_to_its_virtual_key_code() {
+        use crate::injector::SpecialKey;
+
+        // Independently known Win32 virtual-key codes (VK_*).
+        let expected = [
+            (SpecialKey::Escape, 0x1B, false),
+            (SpecialKey::Tab, 0x09, false),
+            (SpecialKey::Enter, 0x0D, false),
+            (SpecialKey::Backspace, 0x08, false),
+            (SpecialKey::Delete, 0x2E, true),
+            (SpecialKey::Home, 0x24, true),
+            (SpecialKey::End, 0x23, true),
+            (SpecialKey::PageUp, 0x21, true),
+            (SpecialKey::PageDown, 0x22, true),
+            (SpecialKey::ArrowUp, 0x26, true),
+            (SpecialKey::ArrowDown, 0x28, true),
+            (SpecialKey::ArrowLeft, 0x25, true),
+            (SpecialKey::ArrowRight, 0x27, true),
+        ];
+        for (key, vk, extended) in expected {
+            assert_eq!(virtual_key(key), (vk, extended), "VK code for {key:?}");
+        }
+    }
 
     #[test]
     fn win_input_layout_matches_the_win32_input_struct() {

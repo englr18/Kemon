@@ -71,6 +71,19 @@
     <string name="keyboard_switch_to_touchpad">Tampilkan papan sentuh</string>
     <string name="keyboard_hint">Ketik di papan ketik Android — teks muncul di PC.</string>
     <string name="keyboard_field_hint">Mulai mengetik…</string>
+    <string name="keyboard_key_escape">Escape</string>
+    <string name="keyboard_key_tab">Tab</string>
+    <string name="keyboard_key_enter">Enter</string>
+    <string name="keyboard_key_backspace">Backspace</string>
+    <string name="keyboard_key_delete">Hapus</string>
+    <string name="keyboard_key_home">Home</string>
+    <string name="keyboard_key_end">End</string>
+    <string name="keyboard_key_page_up">Halaman naik</string>
+    <string name="keyboard_key_page_down">Halaman turun</string>
+    <string name="keyboard_key_arrow_up">Panah atas</string>
+    <string name="keyboard_key_arrow_down">Panah bawah</string>
+    <string name="keyboard_key_arrow_left">Panah kiri</string>
+    <string name="keyboard_key_arrow_right">Panah kanan</string>
 
     <!-- Pengaturan (subset 1.0: FR-05 balik arah, FR-11 perangkat) -->
     <string name="settings_title">Pengaturan</string>

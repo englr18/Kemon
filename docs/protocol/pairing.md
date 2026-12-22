@@ -322,4 +322,36 @@ same gate as clicks — and is never logged or stored on either device
 sent text is transient in-memory UI state (bounded, never persisted).
 The agent bounds a single edit (`deleteBefore` ≤ 100000, `text` ≤ 1 MiB)
 and rejects anything larger, or a missing `deleteBefore`, as `bad-input`.
-Special-key payloads reuse the same `{"kind": ...}` shape in later FRs.
+
+### Special keys (FR-08)
+
+Special keys travel on the **reliable control channel** as `input`
+messages whose payload is newline-free JSON, sent as logical key codes —
+never as characters — so the PC keyboard layout does not change the
+result (SPEC section 5):
+
+```json
+{"kind": "key", "key": "escape", "down": true}
+```
+
+- `key` — one of `escape`, `tab`, `enter`, `backspace`, `delete`, `home`,
+  `end`, `pageUp`, `pageDown`, `arrowUp`, `arrowDown`, `arrowLeft`,
+  `arrowRight`. The F1–F12 function row is 1.1 (FR-13); any other value
+  is rejected as `bad-input` and never reaches the injector.
+- `down` — press (`true`) or release (`false`). A press is held inside
+  the Session until its release, exactly like a mouse button: the agent
+  releases held keys on Session end, preemption or revocation, and a new
+  Session starts with no held keys (SPEC section 8).
+
+On Windows the agent injects the key's virtual-key code with
+`SendInput`, flagging the navigation cluster and arrows as extended
+keys. On Linux the same logical codes reach the XTest/portal-EIS
+injector seam (FR-12 maps them to keysyms/evdev codes there).
+
+Special keys are accepted only inside the open Session of a Paired
+Device — the same gate as clicks and text. On the Phone, the
+Backspace/Delete buttons and the ArrowLeft/ArrowRight/Home/End keys
+mirror their step in the keyboard field on press, keeping the field and
+the sent-text mirror in sync (holding a key repeats on the PC without
+repeating the local step, so a long hold can desync the mirror — the
+same known 1.0 limitation as moving PC focus, above).

@@ -241,6 +241,38 @@ class SessionInputTransportTest {
         }
     }
 
+    /**
+     * FR-08: special keys (key codes, layout-independent) travel on the
+     * reliable control channel as `kind:"key"` payloads, off the calling
+     * thread and in FIFO order, press before release like clicks.
+     */
+    @Test
+    fun `special keys travel on the control channel as kind key payloads`() {
+        val t = SessionInputTransport(sender(), ControlSession(channel, 7), FakeSettings(invert = false))
+        try {
+            val caller = Thread.currentThread()
+            t.specialKey(SpecialKey.Escape, down = true)
+            t.specialKey(SpecialKey.Escape, down = false)
+            t.specialKey(SpecialKey.ArrowRight, down = true)
+            t.specialKey(SpecialKey.ArrowRight, down = false)
+
+            awaitSent(4)
+            val payloads = sent.map { JSONObject((it.first as ControlMessage.Input).payload) }
+            assertEquals(listOf("key", "key", "key", "key"), payloads.map { it.getString("kind") })
+            assertEquals(
+                listOf("escape", "escape", "arrowRight", "arrowRight"),
+                payloads.map { it.getString("key") },
+            )
+            assertEquals(
+                listOf(true, false, true, false),
+                payloads.map { it.getBoolean("down") },
+            )
+            sent.forEach { (_, thread) -> assertNotEquals(caller, thread) }
+        } finally {
+            t.close()
+        }
+    }
+
     @Test
     fun `a failed click send surfaces instead of vanishing`() {
         val failing = object : ControlChannel {

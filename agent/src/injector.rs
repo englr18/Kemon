@@ -29,6 +29,72 @@ impl MouseButton {
     }
 }
 
+/// FR-08: a special key, identified by its logical key code — never by a
+/// layout-dependent character — so every platform maps the same code to
+/// its own key (Windows VK, X11 keysym, ...; SPEC section 5). The
+/// discriminant doubles as the [`crate::session`] held-input id, so the
+/// values are stable, non-zero and distinct from the mouse-button ids
+/// (1 and 2). The F1-F12 function row is 1.1 (FR-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpecialKey {
+    Escape = 16,
+    Tab = 17,
+    Enter = 18,
+    Backspace = 19,
+    Delete = 20,
+    Home = 21,
+    End = 22,
+    PageUp = 23,
+    PageDown = 24,
+    ArrowUp = 25,
+    ArrowDown = 26,
+    ArrowLeft = 27,
+    ArrowRight = 28,
+}
+
+impl SpecialKey {
+    pub fn id(self) -> u32 {
+        self as u32
+    }
+
+    /// The key a released held-input id refers to, if any.
+    pub fn from_id(id: u32) -> Option<Self> {
+        match id {
+            16 => Some(SpecialKey::Escape),
+            17 => Some(SpecialKey::Tab),
+            18 => Some(SpecialKey::Enter),
+            19 => Some(SpecialKey::Backspace),
+            20 => Some(SpecialKey::Delete),
+            21 => Some(SpecialKey::Home),
+            22 => Some(SpecialKey::End),
+            23 => Some(SpecialKey::PageUp),
+            24 => Some(SpecialKey::PageDown),
+            25 => Some(SpecialKey::ArrowUp),
+            26 => Some(SpecialKey::ArrowDown),
+            27 => Some(SpecialKey::ArrowLeft),
+            28 => Some(SpecialKey::ArrowRight),
+            _ => None,
+        }
+    }
+
+    /// Every FR-08 special key, in requirement order.
+    pub const ALL: [Self; 13] = [
+        SpecialKey::Escape,
+        SpecialKey::Tab,
+        SpecialKey::Enter,
+        SpecialKey::Backspace,
+        SpecialKey::Delete,
+        SpecialKey::Home,
+        SpecialKey::End,
+        SpecialKey::PageUp,
+        SpecialKey::PageDown,
+        SpecialKey::ArrowUp,
+        SpecialKey::ArrowDown,
+        SpecialKey::ArrowLeft,
+        SpecialKey::ArrowRight,
+    ];
+}
+
 /// One accepted input event, ready for injection.
 #[derive(Clone, PartialEq, Eq)]
 pub enum InputEvent {
@@ -43,6 +109,9 @@ pub enum InputEvent {
     /// `delete_before` Backspace presses replaying a local deletion.
     /// The text is never logged or stored (SPEC section 12).
     Text { text: String, delete_before: u32 },
+    /// FR-08: a special-key press or release by logical key code. A held
+    /// key is tracked inside the Session and released on Session end.
+    Key { key: SpecialKey, down: bool },
 }
 
 impl std::fmt::Debug for InputEvent {
@@ -64,6 +133,11 @@ impl std::fmt::Debug for InputEvent {
                 .debug_struct("Text")
                 .field("text", &"<redacted>")
                 .field("delete_before", delete_before)
+                .finish(),
+            InputEvent::Key { key, down } => f
+                .debug_struct("Key")
+                .field("key", key)
+                .field("down", down)
                 .finish(),
         }
     }
@@ -145,6 +219,22 @@ mod tests {
         let rendered = format!("{event:?}");
         assert!(!rendered.contains("secret"), "log output must not contain typed text");
         assert!(rendered.contains("delete_before: 2"));
+    }
+
+    #[test]
+    fn special_key_ids_are_stable_and_distinct_from_mouse_buttons() {
+        // Held-input ids are the single namespace shared by buttons and
+        // keys inside a Session; a key id must never alias a button id.
+        for key in SpecialKey::ALL {
+            assert_eq!(SpecialKey::from_id(key.id()), Some(key));
+            assert_ne!(key.id(), MouseButton::Left.id());
+            assert_ne!(key.id(), MouseButton::Right.id());
+            assert_ne!(key.id(), 0);
+        }
+        assert_eq!(SpecialKey::ALL.len(), 13, "FR-08 lists 13 keys (F1-F12 are 1.1)");
+        assert_eq!(SpecialKey::from_id(0), None);
+        assert_eq!(SpecialKey::from_id(3), None);
+        assert_eq!(SpecialKey::from_id(29), None);
     }
 
     #[test]

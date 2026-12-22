@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import id.kemon.R
 import id.kemon.input.InputTransport
 import id.kemon.input.MouseButton
+import id.kemon.input.SpecialKey
 import id.kemon.input.TextEdits
 import id.kemon.input.TouchpadGestures
 import id.kemon.session.SessionService
@@ -347,6 +350,10 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
  * whenever the Session (transport) changes, never persisted, never logged
  * (SPEC section 12). Editing is disabled while disconnected so unsent
  * text cannot accumulate in the mirror.
+ *
+ * Under the field sit the FR-08 special keys (SPEC section 11), sent as
+ * key codes on the control channel; editing/cursor keys mirror their
+ * step locally on press so field and PC stay in sync.
  */
 @Composable
 private fun KeyboardArea(
@@ -366,6 +373,59 @@ private fun KeyboardArea(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(transport) {
         if (connected) focusRequester.requestFocus()
+    }
+
+    // FR-08: a special-key press goes to the PC as a key code. Editing and
+    // cursor keys also mirror the same step in this field (one grapheme
+    // cluster / one cursor move), so the field and the mirror of what the
+    // PC shows stay in sync; the remaining keys (Esc, Tab, Enter, PgUp/PgDn)
+    // act on the PC app directly with no local text effect.
+    fun onSpecialKeyDown(key: SpecialKey) {
+        if (!connected) return
+        transport?.specialKey(key, down = true)
+        val current = value
+        val start = minOf(current.selection.start, current.selection.end)
+        val end = maxOf(current.selection.start, current.selection.end)
+        fun replaceRange(rangeStart: Int, rangeEnd: Int, cursor: Int) {
+            val newText = current.text.removeRange(rangeStart, rangeEnd)
+            value = current.copy(
+                text = newText,
+                selection = TextRange(cursor),
+                composition = null,
+            )
+            textOnPc = newText
+        }
+        when (key) {
+            SpecialKey.Backspace -> when {
+                start != end -> replaceRange(start, end, start)
+                start > 0 -> {
+                    val from = TextEdits.previousGraphemeBoundary(current.text, start)
+                    replaceRange(from, start, from)
+                }
+                else -> Unit
+            }
+            SpecialKey.Delete -> when {
+                start != end -> replaceRange(start, end, start)
+                end < current.text.length -> {
+                    val to = TextEdits.nextGraphemeBoundary(current.text, end)
+                    replaceRange(end, to, end)
+                }
+                else -> Unit
+            }
+            SpecialKey.ArrowLeft -> {
+                val cursor = if (start != end) start
+                    else TextEdits.previousGraphemeBoundary(current.text, start)
+                value = current.copy(selection = TextRange(cursor))
+            }
+            SpecialKey.ArrowRight -> {
+                val cursor = if (start != end) end
+                    else TextEdits.nextGraphemeBoundary(current.text, end)
+                value = current.copy(selection = TextRange(cursor))
+            }
+            SpecialKey.Home -> value = current.copy(selection = TextRange(0))
+            SpecialKey.End -> value = current.copy(selection = TextRange(current.text.length))
+            else -> Unit
+        }
     }
 
     Surface(
@@ -439,10 +499,122 @@ private fun KeyboardArea(
                     inner()
                 },
             )
+            SpecialKeysRow(
+                connected = connected,
+                onKeyDown = ::onSpecialKeyDown,
+                onKeyUp = { key -> transport?.specialKey(key, down = false) },
+            )
         }
     }
 }
 
+/**
+ * FR-08: the special-key rows under the text field (SPEC section 11) —
+ * Esc/Tab/Enter/Backspace/Delete, Home/End/PgUp/PgDn, then the arrows.
+ * Every key is a 48dp+ target (SPEC section 10); holding a key keeps it
+ * down on the PC until lift, exactly like the mouse buttons.
+ */
+@Composable
+private fun SpecialKeysRow(
+    connected: Boolean,
+    onKeyDown: (SpecialKey) -> Unit,
+    onKeyUp: (SpecialKey) -> Unit,
+) {
+    @Composable
+    fun Key(label: String, description: String, key: SpecialKey, modifier: Modifier) {
+        SpecialKeyButton(label, description, connected, modifier, key, onKeyDown, onKeyUp)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+        ) {
+            Key("Esc", stringResource(R.string.keyboard_key_escape), SpecialKey.Escape, Modifier.weight(1f))
+            Key("Tab", stringResource(R.string.keyboard_key_tab), SpecialKey.Tab, Modifier.weight(1f))
+            Key("Enter", stringResource(R.string.keyboard_key_enter), SpecialKey.Enter, Modifier.weight(1f))
+            Key("Bksp", stringResource(R.string.keyboard_key_backspace), SpecialKey.Backspace, Modifier.weight(1f))
+            Key("Del", stringResource(R.string.keyboard_key_delete), SpecialKey.Delete, Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+        ) {
+            Key("Home", stringResource(R.string.keyboard_key_home), SpecialKey.Home, Modifier.weight(1f))
+            Key("End", stringResource(R.string.keyboard_key_end), SpecialKey.End, Modifier.weight(1f))
+            Key("PgUp", stringResource(R.string.keyboard_key_page_up), SpecialKey.PageUp, Modifier.weight(1f))
+            Key("PgDn", stringResource(R.string.keyboard_key_page_down), SpecialKey.PageDown, Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+        ) {
+            Key("\u2190", stringResource(R.string.keyboard_key_arrow_left), SpecialKey.ArrowLeft, Modifier.weight(1f))
+            Key("\u2191", stringResource(R.string.keyboard_key_arrow_up), SpecialKey.ArrowUp, Modifier.weight(1f))
+            Key("\u2193", stringResource(R.string.keyboard_key_arrow_down), SpecialKey.ArrowDown, Modifier.weight(1f))
+            Key("\u2192", stringResource(R.string.keyboard_key_arrow_right), SpecialKey.ArrowRight, Modifier.weight(1f))
+        }
+    }
+}
+
+/** One FR-08 special-key button: press on touch-down, release on lift or disposal. */
+@Composable
+private fun SpecialKeyButton(
+    label: String,
+    description: String,
+    enabled: Boolean,
+    modifier: Modifier,
+    specialKey: SpecialKey,
+    onKeyDown: (SpecialKey) -> Unit,
+    onKeyUp: (SpecialKey) -> Unit,
+) {
+    val colors = KemonTheme.colors
+    val shape = RoundedCornerShape(KemonDimens.CardCorner)
+
+    Surface(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = description }
+            .clip(shape)
+            .border(1.dp, colors.outlineVariant, shape),
+        shape = shape,
+        color = colors.surfaceContainerHigh.copy(alpha = if (enabled) 1f else 0.6f),
+        contentColor = colors.onSurface,
+    ) {
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .pointerInput(enabled, specialKey) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (!enabled) return@awaitEachGesture
+                        try {
+                            onKeyDown(specialKey)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val lifted = event.changes.firstOrNull {
+                                    it.id == down.id && !it.pressed
+                                }
+                                if (lifted != null) break
+                            }
+                        } finally {
+                            // Also runs on disposal: a held key is never
+                            // left down by this side (the agent also
+                            // releases held keys when the Session ends).
+                            onKeyUp(specialKey)
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = KemonTheme.typography.labelLarge,
+                color = colors.onSurface,
+            )
+        }
+    }
+}
 /** Left and right buttons below the movement area; press and hold works. */
 @Composable
 private fun ButtonRow(transport: InputTransport?, connected: Boolean) {

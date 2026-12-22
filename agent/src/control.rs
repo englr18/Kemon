@@ -6,7 +6,7 @@
 //! without sockets.
 
 use crate::cert::Identity;
-use crate::injector::{InputEvent, InputInjector, MouseButton};
+use crate::injector::{InputEvent, InputInjector, MouseButton, SpecialKey};
 use crate::movement;
 use crate::pairing::{
     channel_gate, fingerprint, movement_key, verification_value, ChannelGate, MessageKind,
@@ -128,6 +128,10 @@ pub enum InputPayload {
     /// the wire (FR-07 is the first version carrying text at all).
     #[serde(rename = "text")]
     Text { text: String, delete_before: u32 },
+    /// FR-08: a special key as a logical key code, independent of the PC
+    /// keyboard layout. Still held inside the Session until released.
+    #[serde(rename = "key")]
+    Key { key: SpecialKeyWire, down: bool },
 }
 
 // Hand-written so a `{:?}` of a parsed payload can never print typed text
@@ -145,6 +149,11 @@ impl std::fmt::Debug for InputPayload {
                 .field("text", &"<redacted>")
                 .field("delete_before", delete_before)
                 .finish(),
+            InputPayload::Key { key, down } => f
+                .debug_struct("Key")
+                .field("key", key)
+                .field("down", down)
+                .finish(),
         }
     }
 }
@@ -154,6 +163,80 @@ impl std::fmt::Debug for InputPayload {
 pub enum MouseWireButton {
     Left,
     Right,
+}
+
+/// FR-08 special-key codes on the wire (docs/protocol/pairing.md): stable
+/// names, independent of any host layout or platform keycode numbering.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SpecialKeyWire {
+    #[serde(rename = "escape")]
+    Escape,
+    #[serde(rename = "tab")]
+    Tab,
+    #[serde(rename = "enter")]
+    Enter,
+    #[serde(rename = "backspace")]
+    Backspace,
+    #[serde(rename = "delete")]
+    Delete,
+    #[serde(rename = "home")]
+    Home,
+    #[serde(rename = "end")]
+    End,
+    #[serde(rename = "pageUp")]
+    PageUp,
+    #[serde(rename = "pageDown")]
+    PageDown,
+    #[serde(rename = "arrowUp")]
+    ArrowUp,
+    #[serde(rename = "arrowDown")]
+    ArrowDown,
+    #[serde(rename = "arrowLeft")]
+    ArrowLeft,
+    #[serde(rename = "arrowRight")]
+    ArrowRight,
+}
+
+impl SpecialKeyWire {
+    /// The FR-08 key a wire name refers to, if any (F1-F12 are 1.1).
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "escape" => Self::Escape,
+            "tab" => Self::Tab,
+            "enter" => Self::Enter,
+            "backspace" => Self::Backspace,
+            "delete" => Self::Delete,
+            "home" => Self::Home,
+            "end" => Self::End,
+            "pageUp" => Self::PageUp,
+            "pageDown" => Self::PageDown,
+            "arrowUp" => Self::ArrowUp,
+            "arrowDown" => Self::ArrowDown,
+            "arrowLeft" => Self::ArrowLeft,
+            "arrowRight" => Self::ArrowRight,
+            _ => return None,
+        })
+    }
+}
+
+impl From<SpecialKeyWire> for SpecialKey {
+    fn from(key: SpecialKeyWire) -> Self {
+        match key {
+            SpecialKeyWire::Escape => SpecialKey::Escape,
+            SpecialKeyWire::Tab => SpecialKey::Tab,
+            SpecialKeyWire::Enter => SpecialKey::Enter,
+            SpecialKeyWire::Backspace => SpecialKey::Backspace,
+            SpecialKeyWire::Delete => SpecialKey::Delete,
+            SpecialKeyWire::Home => SpecialKey::Home,
+            SpecialKeyWire::End => SpecialKey::End,
+            SpecialKeyWire::PageUp => SpecialKey::PageUp,
+            SpecialKeyWire::PageDown => SpecialKey::PageDown,
+            SpecialKeyWire::ArrowUp => SpecialKey::ArrowUp,
+            SpecialKeyWire::ArrowDown => SpecialKey::ArrowDown,
+            SpecialKeyWire::ArrowLeft => SpecialKey::ArrowLeft,
+            SpecialKeyWire::ArrowRight => SpecialKey::ArrowRight,
+        }
+    }
 }
 
 impl From<MouseWireButton> for MouseButton {
@@ -318,12 +401,15 @@ impl Shared {
     }
 
     /// Held-input ids released by a Session ending (drop, preemption,
-    /// revocation) become mouse button releases through the injector, so
-    /// nothing is still held down after the Session is gone.
+    /// revocation) become mouse button and special-key releases through
+    /// the injector, so nothing is still held down after the Session is
+    /// gone (SPEC section 8). Button and key ids are disjoint namespaces.
     pub fn release_held(&self, released: Vec<u32>) {
         for id in released {
             if let Some(button) = MouseButton::from_id(id) {
                 self.inject(InputEvent::Button { button, down: false });
+            } else if let Some(key) = SpecialKey::from_id(id) {
+                self.inject(InputEvent::Key { key, down: false });
             }
         }
     }
@@ -637,6 +723,21 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                         text,
                         delete_before,
                     });
+                    *shared.injector_calls.lock().unwrap() += 1;
+                    vec![]
+                }
+                InputPayload::Key { key, down } => {
+                    // FR-08: a special key code. Held inside the Session
+                    // like a button, so losing the connection releases it;
+                    // the injector runs unconditionally (a release without
+                    // a held press still releases).
+                    let key: SpecialKey = key.into();
+                    let _ = if down {
+                        shared.session.lock().unwrap().hold(token, key.id())
+                    } else {
+                        shared.session.lock().unwrap().release(token, key.id())
+                    };
+                    shared.inject(InputEvent::Key { key, down });
                     *shared.injector_calls.lock().unwrap() += 1;
                     vec![]
                 }
@@ -1885,6 +1986,111 @@ mod tests {
             ],
         );
         assert_eq!(*shared.injector_calls.lock().unwrap(), 2);
+    }
+
+    /// FR-08: a special-key payload as the Phone sends it.
+    fn key_payload(wire_name: &str, down: bool) -> String {
+        serde_json::to_string(&InputPayload::Key {
+            key: SpecialKeyWire::from_wire_name(wire_name).expect("known FR-08 key"),
+            down,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn every_fr08_special_key_reaches_the_injector_as_a_key_code() {
+        use crate::injector::SpecialKey;
+
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+
+        let wire_names = [
+            "escape", "tab", "enter", "backspace", "delete",
+            "home", "end", "pageUp", "pageDown",
+            "arrowUp", "arrowDown", "arrowLeft", "arrowRight",
+        ];
+        let expected = [
+            SpecialKey::Escape, SpecialKey::Tab, SpecialKey::Enter, SpecialKey::Backspace,
+            SpecialKey::Delete, SpecialKey::Home, SpecialKey::End, SpecialKey::PageUp,
+            SpecialKey::PageDown, SpecialKey::ArrowUp, SpecialKey::ArrowDown,
+            SpecialKey::ArrowLeft, SpecialKey::ArrowRight,
+        ];
+        for name in wire_names {
+            handle_message(&shared, &mut session, 1_000, &input(&key_payload(name, true)));
+            handle_message(&shared, &mut session, 1_001, &input(&key_payload(name, false)));
+        }
+
+        let mut want = Vec::new();
+        for key in expected {
+            want.push(InputEvent::Key { key, down: true });
+            want.push(InputEvent::Key { key, down: false });
+        }
+        assert_eq!(injector.events(), want);
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 26);
+        // Every press was released inside the Session: nothing stays held.
+        assert!(shared.session.lock().unwrap().active().unwrap().held.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_key_code_is_a_bad_input() {
+        // F1-F12 are 1.1 (FR-13); until then an unknown key code never
+        // reaches the injector.
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+
+        assert_eq!(
+            handle_message(
+                &shared,
+                &mut session,
+                1_000,
+                &input(r#"{"kind":"key","key":"f1","down":true}"#),
+            ),
+            error("bad-input"),
+        );
+        assert!(injector.events().is_empty());
+    }
+
+    #[test]
+    fn a_special_key_outside_a_session_never_reaches_the_injector() {
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &input(&key_payload("escape", true))),
+            error("no-session"),
+        );
+        assert!(injector.events().is_empty());
+    }
+
+    #[test]
+    fn ending_the_session_releases_a_held_special_key() {
+        use crate::injector::SpecialKey;
+
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        handle_message(&shared, &mut session, 1_000, &input(&key_payload("arrowLeft", true)));
+
+        // Connection loss (SPEC section 8): the held key is released through
+        // the injector, and a new Session would start with nothing held.
+        shared.session_end(session.token.expect("session token"));
+        assert_eq!(
+            injector.events(),
+            vec![
+                InputEvent::Key { key: SpecialKey::ArrowLeft, down: true },
+                InputEvent::Key { key: SpecialKey::ArrowLeft, down: false },
+            ],
+        );
     }
 
     #[test]

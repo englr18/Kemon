@@ -1,7 +1,9 @@
 package id.kemon.session
 
 import id.kemon.input.MouseButton
+import id.kemon.input.SpecialKey
 import id.kemon.input.mousePayload
+import id.kemon.input.specialKeyPayload
 import id.kemon.input.textPayload
 import id.kemon.pairing.ControlChannel
 import id.kemon.pairing.ControlMessage
@@ -120,6 +122,13 @@ class ControlSession internal constructor(
     fun text(text: String, deleteBefore: Int) {
         synchronized(sendLock) {
             channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, textPayload(text, deleteBefore)))
+        }
+    }
+
+    /** FR-08: a special-key press or release as a key code. Fire-and-forget. */
+    fun specialKey(key: SpecialKey, down: Boolean) {
+        synchronized(sendLock) {
+            channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, specialKeyPayload(key, down)))
         }
     }
 
