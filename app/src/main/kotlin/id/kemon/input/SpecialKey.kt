@@ -32,13 +32,10 @@ enum class SpecialKey(val wireName: String) {
 
 /**
  * The `input` payload sent on the reliable control channel:
- * `{"kind":"key","key":"escape","down":true}`. A press (`down = true`) is
- * held inside the Session until its release, exactly like a mouse button;
- * a new Session starts with no held keys (SPEC section 8).
+ * `{"kind":"key","key":"escape","down":true}` — [keyPayload] with the key's
+ * own wire name. A press (`down = true`) is held inside the Session until
+ * its release, exactly like a mouse button; a new Session starts with no
+ * held keys (SPEC section 8).
  */
 internal fun specialKeyPayload(key: SpecialKey, down: Boolean): String =
-    JSONObject()
-        .put("kind", "key")
-        .put("key", key.wireName)
-        .put("down", down)
-        .toString()
+    keyPayload(key.wireName, down)

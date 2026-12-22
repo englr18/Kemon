@@ -46,6 +46,20 @@ interface InputTransport {
      */
     fun specialKey(key: SpecialKey, down: Boolean)
 
+    /**
+     * FR-09: a modifier press or release (Ctrl, Alt, Shift, Win/Super) as
+     * a key code on the reliable control channel. Held on the PC inside
+     * the Session until its release or connection loss (SPEC section 8).
+     */
+    fun modifier(modifier: Modifier, down: Boolean)
+
+    /**
+     * FR-09: one ASCII letter key (`a`-`z`) press or release — the partner
+     * of a combination such as Ctrl+C, sent while a modifier is active so
+     * the PC combines the two. A key code, never text (SPEC section 5).
+     */
+    fun letter(letter: Char, down: Boolean)
+
     fun close()
 }
 
@@ -149,6 +163,13 @@ class SessionInputTransport(
         }
 
         data class Key(val key: SpecialKey, val down: Boolean) : ControlInput
+
+        /** FR-09: a modifier press or release. Named `ModifierInput` so the
+         *  [Modifier] enum stays resolvable inside this class. */
+        data class ModifierInput(val modifier: Modifier, val down: Boolean) : ControlInput
+
+        /** FR-09: one ASCII letter key press or release. */
+        data class Letter(val letter: Char, val down: Boolean) : ControlInput
     }
 
     private val inputs = Channel<ControlInput>(Channel.UNLIMITED)
@@ -160,6 +181,8 @@ class SessionInputTransport(
                     is ControlInput.Click -> control.mouseButton(input.button, input.down)
                     is ControlInput.Text -> control.text(input.text, input.deleteBefore)
                     is ControlInput.Key -> control.specialKey(input.key, input.down)
+                    is ControlInput.ModifierInput -> control.modifier(input.modifier, input.down)
+                    is ControlInput.Letter -> control.letter(input.letter, input.down)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -186,6 +209,16 @@ class SessionInputTransport(
     /** Enqueue only; the drainer sends off the calling thread. Order kept. */
     override fun specialKey(key: SpecialKey, down: Boolean) {
         inputs.trySend(ControlInput.Key(key, down))
+    }
+
+    /** Enqueue only; the drainer sends off the calling thread. Order kept. */
+    override fun modifier(modifier: Modifier, down: Boolean) {
+        inputs.trySend(ControlInput.ModifierInput(modifier, down))
+    }
+
+    /** Enqueue only; the drainer sends off the calling thread. Order kept. */
+    override fun letter(letter: Char, down: Boolean) {
+        inputs.trySend(ControlInput.Letter(letter, down))
     }
 
     /** Enqueue only; an empty edit (nothing deleted, nothing inserted) sends nothing. */

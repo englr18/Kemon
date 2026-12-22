@@ -273,6 +273,41 @@ class SessionInputTransportTest {
         }
     }
 
+    /**
+     * FR-09: modifiers and letters travel the reliable control channel as
+     * `kind:"key"` payloads — key codes, never text — off the calling
+     * thread and in FIFO order with the other control input, so the
+     * modifier press lands before the letter of its combination.
+     */
+    @Test
+    fun `modifiers and letters travel on the control channel as kind key payloads`() {
+        val t = SessionInputTransport(sender(), ControlSession(channel, 7), FakeSettings(invert = false))
+        try {
+            val caller = Thread.currentThread()
+            // Ctrl+C: the modifier press, the letter press, its release,
+            // then the modifier release — exactly the PC key state order.
+            t.modifier(Modifier.Ctrl, down = true)
+            t.letter('c', down = true)
+            t.letter('c', down = false)
+            t.modifier(Modifier.Ctrl, down = false)
+
+            awaitSent(4)
+            val payloads = sent.map { JSONObject((it.first as ControlMessage.Input).payload) }
+            assertEquals(listOf("key", "key", "key", "key"), payloads.map { it.getString("kind") })
+            assertEquals(
+                listOf("ctrl", "c", "c", "ctrl"),
+                payloads.map { it.getString("key") },
+            )
+            assertEquals(
+                listOf(true, true, false, false),
+                payloads.map { it.getBoolean("down") },
+            )
+            sent.forEach { (_, thread) -> assertNotEquals(caller, thread) }
+        } finally {
+            t.close()
+        }
+    }
+
     @Test
     fun `a failed click send surfaces instead of vanishing`() {
         val failing = object : ControlChannel {

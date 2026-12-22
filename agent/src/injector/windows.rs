@@ -6,7 +6,7 @@
 //! windows-sys dependency; the structs below reproduce the exact Win32
 //! `INPUT`/`MOUSEINPUT` layout used for mouse-only injection.
 
-use crate::injector::{InputEvent, InputInjector, MouseButton, SpecialKey};
+use crate::injector::{InputEvent, InputInjector, Letter, Modifier, MouseButton, SpecialKey};
 
 const INPUT_MOUSE: u32 = 0;
 const INPUT_KEYBOARD: u32 = 1;
@@ -23,8 +23,12 @@ const KEYEVENTF_KEYUP: u32 = 0x0002;
 const KEYEVENTF_UNICODE: u32 = 0x0004;
 const VK_BACKSPACE: u16 = 0x08;
 const VK_TAB: u16 = 0x09;
+const VK_SHIFT: u16 = 0x10;
+const VK_CONTROL: u16 = 0x11;
+const VK_MENU: u16 = 0x12;
 const VK_RETURN: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
+const VK_LWIN: u16 = 0x5B;
 const VK_PRIOR: u16 = 0x21;
 const VK_NEXT: u16 = 0x22;
 const VK_END: u16 = 0x23;
@@ -66,6 +70,37 @@ struct MouseInput {
     dw_flags: u32,
     time: u32,
     dw_extra_info: usize,
+}
+
+/// Win32 `KEYEVENTF_*` flags for a key press or release: extended keys
+/// (navigation cluster, arrows) are flagged so applications see the right
+/// scan code; a release adds `KEYEVENTF_KEYUP`.
+fn keybd_flags(extended: bool, down: bool) -> u32 {
+    let mut flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    flags
+}
+
+/// FR-09: the Win32 virtual-key code for a modifier, and whether it is an
+/// extended key. Ctrl/Alt/Shift use the generic left-hand VK codes
+/// (`VK_CONTROL`/`VK_MENU`/`VK_SHIFT`); Win is `VK_LWIN` (`VK_RWIN` would
+/// be the right-hand key; the Windows keys are not extended keys).
+fn modifier_virtual_key(modifier: Modifier) -> (u16, bool) {
+    match modifier {
+        Modifier::Ctrl => (VK_CONTROL, false),
+        Modifier::Alt => (VK_MENU, false),
+        Modifier::Shift => (VK_SHIFT, false),
+        Modifier::Win => (VK_LWIN, false),
+    }
+}
+
+/// FR-09: the Win32 virtual-key code for a letter key: its uppercase ASCII
+/// value (`VK_A` = 0x41, shared by every layout — the layout maps VK to
+/// character, so `Ctrl+C` is `Ctrl+C` on any layout). Never extended.
+fn letter_virtual_key(letter: Letter) -> (u16, bool) {
+    (0x41 + (letter.as_char() as u16 - 'a' as u16), false)
 }
 
 /// Win32 `KEYBDINPUT`. With `KEYEVENTF_UNICODE`, `scan` carries one UTF-16
@@ -216,9 +251,13 @@ fn mouse_input(event: &InputEvent) -> Option<WinInput> {
             input.payload.mouse.mouse_data = *dy as u32;
             input.payload.mouse.dw_flags = MOUSEEVENTF_WHEEL;
         }
-        // Text and special keys are keyboard inputs, handled by
-        // `inject_text` / the `Key` arm of `inject`.
-        InputEvent::Text { .. } | InputEvent::Key { .. } => return None,
+        // Text is a keyboard input handled by `inject_text`; keys,
+        // modifiers and letters are keyboard inputs handled by the
+        // dedicated `Key`/`Modifier`/`Letter` arms of `inject`.
+        InputEvent::Text { .. }
+        | InputEvent::Key { .. }
+        | InputEvent::Modifier { .. }
+        | InputEvent::Letter { .. } => return None,
     }
     Some(input)
 }
@@ -234,10 +273,21 @@ impl InputInjector for SendInputInjector {
             }
             InputEvent::Key { key, down } => {
                 let (vk, extended) = virtual_key(*key);
-                let mut flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-                if !*down {
-                    flags |= KEYEVENTF_KEYUP;
-                }
+                let mut flags = keybd_flags(extended, *down);
+                self.send_one(&event, WinInput::keyboard(vk, 0, flags));
+            }
+            InputEvent::Modifier { modifier, down } => {
+                // FR-09: generic left-hand VK codes (VK_CONTROL/VK_MENU/
+                // VK_SHIFT); the Windows keys are not extended keys.
+                let (vk, extended) = modifier_virtual_key(*modifier);
+                let flags = keybd_flags(extended, *down);
+                self.send_one(&event, WinInput::keyboard(vk, 0, flags));
+            }
+            InputEvent::Letter { letter, down } => {
+                // FR-09: a real key press of the letter's VK, so it combines
+                // with whatever modifiers the Session holds down.
+                let (vk, extended) = letter_virtual_key(*letter);
+                let flags = keybd_flags(extended, *down);
                 self.send_one(&event, WinInput::keyboard(vk, 0, flags));
             }
             _ => {
@@ -331,6 +381,38 @@ mod tests {
         for (key, vk, extended) in expected {
             assert_eq!(virtual_key(key), (vk, extended), "VK code for {key:?}");
         }
+    }
+
+    #[test]
+    fn every_fr09_modifier_maps_to_its_virtual_key_code() {
+        use crate::injector::Modifier;
+
+        // Independently known Win32 virtual-key codes: the generic
+        // left-hand modifier VKs and VK_LWIN. None is an extended key.
+        let expected = [
+            (Modifier::Ctrl, 0x11),
+            (Modifier::Alt, 0x12),
+            (Modifier::Shift, 0x10),
+            (Modifier::Win, 0x5B),
+        ];
+        for (modifier, vk) in expected {
+            assert_eq!(
+                modifier_virtual_key(modifier),
+                (vk, false),
+                "VK code for {modifier:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn fr09_letters_map_to_their_uppercase_ascii_virtual_key_codes() {
+        // VK_A = 0x41 through VK_Z = 0x5A: a letter's VK is its uppercase
+        // ASCII value, on every keyboard layout.
+        assert_eq!(letter_virtual_key(Letter::from_char('a').unwrap()), (0x41, false));
+        assert_eq!(letter_virtual_key(Letter::from_char('c').unwrap()), (0x43, false));
+        assert_eq!(letter_virtual_key(Letter::from_char('d').unwrap()), (0x44, false));
+        assert_eq!(letter_virtual_key(Letter::from_char('t').unwrap()), (0x54, false));
+        assert_eq!(letter_virtual_key(Letter::from_char('z').unwrap()), (0x5A, false));
     }
 
     #[test]

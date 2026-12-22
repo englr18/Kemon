@@ -1,7 +1,10 @@
 package id.kemon.session
 
 import id.kemon.input.MouseButton
+import id.kemon.input.Modifier
 import id.kemon.input.SpecialKey
+import id.kemon.input.letterPayload
+import id.kemon.input.modifierPayload
 import id.kemon.input.mousePayload
 import id.kemon.input.specialKeyPayload
 import id.kemon.input.textPayload
@@ -129,6 +132,23 @@ class ControlSession internal constructor(
     fun specialKey(key: SpecialKey, down: Boolean) {
         synchronized(sendLock) {
             channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, specialKeyPayload(key, down)))
+        }
+    }
+
+    /** FR-09: a modifier press or release as a key code. Fire-and-forget. */
+    fun modifier(modifier: Modifier, down: Boolean) {
+        synchronized(sendLock) {
+            channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, modifierPayload(modifier, down)))
+        }
+    }
+
+    /**
+     * FR-09: one ASCII letter key (`a`-`z`) press or release, while a
+     * modifier is active. Fire-and-forget like clicks.
+     */
+    fun letter(letter: Char, down: Boolean) {
+        synchronized(sendLock) {
+            channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, letterPayload(letter, down)))
         }
     }
 

@@ -6,7 +6,7 @@
 //! without sockets.
 
 use crate::cert::Identity;
-use crate::injector::{InputEvent, InputInjector, MouseButton, SpecialKey};
+use crate::injector::{InputEvent, InputInjector, Letter, Modifier, MouseButton, SpecialKey};
 use crate::movement;
 use crate::pairing::{
     channel_gate, fingerprint, movement_key, verification_value, ChannelGate, MessageKind,
@@ -113,7 +113,8 @@ pub const MAX_TEXT_DELETE_BEFORE: u32 = 100_000;
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 /// `input` payloads on the control channel: newline-free JSON tagged by
-/// `kind`. Clicks are FR-05; text is FR-07; special keys reuse the shape.
+/// `kind`. Clicks are FR-05; text is FR-07; key codes (FR-08 special keys,
+/// FR-09 modifiers and letters) reuse the same `kind:"key"` shape.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all_fields = "camelCase")]
 pub enum InputPayload {
@@ -128,10 +129,11 @@ pub enum InputPayload {
     /// the wire (FR-07 is the first version carrying text at all).
     #[serde(rename = "text")]
     Text { text: String, delete_before: u32 },
-    /// FR-08: a special key as a logical key code, independent of the PC
-    /// keyboard layout. Still held inside the Session until released.
+    /// FR-08/FR-09: a key code — special key, modifier or ASCII letter —
+    /// as a stable logical name, independent of the PC keyboard layout.
+    /// Still held inside the Session until released.
     #[serde(rename = "key")]
-    Key { key: SpecialKeyWire, down: bool },
+    Key { key: KeyCodeWire, down: bool },
 }
 
 // Hand-written so a `{:?}` of a parsed payload can never print typed text
@@ -198,6 +200,25 @@ pub enum SpecialKeyWire {
 }
 
 impl SpecialKeyWire {
+    /// The stable wire name of a FR-08 key (docs/protocol/pairing.md).
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            SpecialKeyWire::Escape => "escape",
+            SpecialKeyWire::Tab => "tab",
+            SpecialKeyWire::Enter => "enter",
+            SpecialKeyWire::Backspace => "backspace",
+            SpecialKeyWire::Delete => "delete",
+            SpecialKeyWire::Home => "home",
+            SpecialKeyWire::End => "end",
+            SpecialKeyWire::PageUp => "pageUp",
+            SpecialKeyWire::PageDown => "pageDown",
+            SpecialKeyWire::ArrowUp => "arrowUp",
+            SpecialKeyWire::ArrowDown => "arrowDown",
+            SpecialKeyWire::ArrowLeft => "arrowLeft",
+            SpecialKeyWire::ArrowRight => "arrowRight",
+        }
+    }
+
     /// The FR-08 key a wire name refers to, if any (F1-F12 are 1.1).
     pub fn from_wire_name(name: &str) -> Option<Self> {
         Some(match name {
@@ -216,6 +237,125 @@ impl SpecialKeyWire {
             "arrowRight" => Self::ArrowRight,
             _ => return None,
         })
+    }
+}
+
+/// FR-09 modifier keys on the wire (docs/protocol/pairing.md): stable names,
+/// independent of any host layout or platform keycode numbering, exactly
+/// like [`SpecialKeyWire`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ModifierWire {
+    #[serde(rename = "ctrl")]
+    Ctrl,
+    #[serde(rename = "alt")]
+    Alt,
+    #[serde(rename = "shift")]
+    Shift,
+    #[serde(rename = "win")]
+    Win,
+}
+
+impl ModifierWire {
+    /// The stable wire name of a FR-09 modifier.
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            ModifierWire::Ctrl => "ctrl",
+            ModifierWire::Alt => "alt",
+            ModifierWire::Shift => "shift",
+            ModifierWire::Win => "win",
+        }
+    }
+
+    /// The FR-09 modifier a wire name refers to, if any.
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "ctrl" => Self::Ctrl,
+            "alt" => Self::Alt,
+            "shift" => Self::Shift,
+            "win" => Self::Win,
+            _ => return None,
+        })
+    }
+}
+
+impl From<ModifierWire> for Modifier {
+    fn from(modifier: ModifierWire) -> Self {
+        match modifier {
+            ModifierWire::Ctrl => Modifier::Ctrl,
+            ModifierWire::Alt => Modifier::Alt,
+            ModifierWire::Shift => Modifier::Shift,
+            ModifierWire::Win => Modifier::Win,
+        }
+    }
+}
+
+/// One logical key code on the wire: a FR-08 special key, a FR-09 modifier,
+/// or a FR-09 ASCII letter (`a`-`z`). All travel the same `kind:"key"`
+/// payload as stable names — never characters, never host keycodes — so
+/// the PC keyboard layout cannot alter them (SPEC section 5). Letters ride
+/// as their own single-character names and nothing else does: `escape` and
+/// friends are longer, `ctrl`/`alt`/`shift`/`win` are reserved above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCodeWire {
+    Special(SpecialKeyWire),
+    Modifier(ModifierWire),
+    Letter(Letter),
+}
+
+impl KeyCodeWire {
+    /// The wire name of any key code (docs/protocol/pairing.md).
+    pub fn wire_name(&self) -> String {
+        match self {
+            KeyCodeWire::Special(key) => key.wire_name().into(),
+            KeyCodeWire::Modifier(modifier) => modifier.wire_name().into(),
+            // The name of a letter key is the lowercase letter itself.
+            KeyCodeWire::Letter(letter) => letter.as_char().to_string(),
+        }
+    }
+
+    /// The key code a wire name refers to, if any. Anything else — `f1`
+    /// (1.1, FR-13), uppercase letters, multi-character strings — is
+    /// `None` and rejected as `bad-input` by the caller.
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        if let Some(key) = SpecialKeyWire::from_wire_name(name) {
+            return Some(KeyCodeWire::Special(key));
+        }
+        if let Some(modifier) = ModifierWire::from_wire_name(name) {
+            return Some(KeyCodeWire::Modifier(modifier));
+        }
+        let mut chars = name.chars();
+        match (chars.next(), chars.next()) {
+            // Exactly one ASCII lowercase letter: a letter key.
+            (Some(c), None) => Letter::from_char(c).map(KeyCodeWire::Letter),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for KeyCodeWire {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.wire_name())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyCodeWire {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyCodeVisitor;
+
+        impl serde::de::Visitor<'_> for KeyCodeVisitor {
+            type Value = KeyCodeWire;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a key code name (docs/protocol/pairing.md)")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                KeyCodeWire::from_wire_name(name)
+                    .ok_or_else(|| E::custom(format!("unknown key code: {name:?}")))
+            }
+        }
+
+        deserializer.deserialize_str(KeyCodeVisitor)
     }
 }
 
@@ -401,15 +541,20 @@ impl Shared {
     }
 
     /// Held-input ids released by a Session ending (drop, preemption,
-    /// revocation) become mouse button and special-key releases through
-    /// the injector, so nothing is still held down after the Session is
-    /// gone (SPEC section 8). Button and key ids are disjoint namespaces.
+    /// revocation) become mouse button and key releases through the
+    /// injector, so nothing is still held down after the Session is
+    /// gone (SPEC section 8). Buttons, special keys, modifiers and
+    /// letters are disjoint id namespaces.
     pub fn release_held(&self, released: Vec<u32>) {
         for id in released {
             if let Some(button) = MouseButton::from_id(id) {
                 self.inject(InputEvent::Button { button, down: false });
             } else if let Some(key) = SpecialKey::from_id(id) {
                 self.inject(InputEvent::Key { key, down: false });
+            } else if let Some(modifier) = Modifier::from_id(id) {
+                self.inject(InputEvent::Modifier { modifier, down: false });
+            } else if let Some(letter) = Letter::from_id(id) {
+                self.inject(InputEvent::Letter { letter, down: false });
             }
         }
     }
@@ -723,13 +868,28 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                     vec![]
                 }
                 InputPayload::Key { key, down } => {
-                    // FR-08: a special key code. Held inside the Session
-                    // like a button, so losing the connection releases it;
-                    // the injector runs unconditionally — a release without
-                    // a held press still releases.
-                    let key: SpecialKey = key.into();
-                    hold_or_release(&shared, token, key.id(), down);
-                    shared.inject(InputEvent::Key { key, down });
+                    // FR-08/FR-09: a key code. Held inside the Session like
+                    // a button, so losing the connection releases it; the
+                    // injector runs unconditionally — a release without a
+                    // held press still releases (SPEC section 8).
+                    // Combinations are emergent: the Phone presses the
+                    // modifier first, so the OS key state already holds it
+                    // when the partner key arrives.
+                    let (event, id) = match key {
+                        KeyCodeWire::Special(key) => {
+                            let key: SpecialKey = key.into();
+                            (InputEvent::Key { key, down }, key.id())
+                        }
+                        KeyCodeWire::Modifier(key) => {
+                            let modifier: Modifier = key.into();
+                            (InputEvent::Modifier { modifier, down }, modifier.id())
+                        }
+                        KeyCodeWire::Letter(letter) => {
+                            (InputEvent::Letter { letter, down }, letter.id())
+                        }
+                    };
+                    hold_or_release(&shared, token, id, down);
+                    shared.inject(event);
                     *shared.injector_calls.lock().unwrap() += 1;
                     vec![]
                 }
@@ -1994,10 +2154,109 @@ mod tests {
     /// FR-08: a special-key payload as the Phone sends it.
     fn key_payload(wire_name: &str, down: bool) -> String {
         serde_json::to_string(&InputPayload::Key {
-            key: SpecialKeyWire::from_wire_name(wire_name).expect("known FR-08 key"),
+            key: KeyCodeWire::from_wire_name(wire_name).expect("known FR-08/FR-09 key"),
             down,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn every_fr09_modifier_reaches_the_injector_as_a_modifier_key_code() {
+        use crate::injector::Modifier;
+
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+
+        // Wire names from docs/protocol/pairing.md, an independent source of
+        // truth for the mapping under test.
+        let modifiers = [
+            ("ctrl", Modifier::Ctrl),
+            ("alt", Modifier::Alt),
+            ("shift", Modifier::Shift),
+            ("win", Modifier::Win),
+        ];
+        for (name, modifier) in modifiers {
+            handle_message(&shared, &mut session, 1_000, &input(&key_payload(name, true)));
+            handle_message(&shared, &mut session, 1_001, &input(&key_payload(name, false)));
+        }
+
+        let mut want = Vec::new();
+        for (_, modifier) in modifiers {
+            want.push(InputEvent::Modifier { modifier, down: true });
+            want.push(InputEvent::Modifier { modifier, down: false });
+        }
+        assert_eq!(injector.events(), want);
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 8);
+        // Every press was released inside the Session: nothing stays held.
+        assert!(shared.session.lock().unwrap().active().unwrap().held.is_empty());
+    }
+
+    #[test]
+    fn fr09_letter_key_codes_reach_the_injector_as_letter_key_presses() {
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+
+        // Ctrl+C, Win+D and Ctrl+Alt+T ride the wire as modifier and letter
+        // key codes (docs/protocol/pairing.md, Key codes).
+        for name in ["ctrl", "c", "d", "t", "win", "alt"] {
+            handle_message(&shared, &mut session, 1_000, &input(&key_payload(name, true)));
+            handle_message(&shared, &mut session, 1_001, &input(&key_payload(name, false)));
+        }
+
+        let mut letters = Vec::new();
+        let mut modifiers = Vec::new();
+        for event in injector.events() {
+            match event {
+                InputEvent::Modifier { modifier, down } if down => modifiers.push(modifier),
+                InputEvent::Letter { letter, down } if down => letters.push(letter.as_char()),
+                _ => {}
+            }
+        }
+        assert_eq!(letters, vec!['c', 'd', 't']);
+        assert_eq!(
+            modifiers,
+            vec![crate::injector::Modifier::Ctrl, crate::injector::Modifier::Win, crate::injector::Modifier::Alt],
+        );
+        assert!(shared.session.lock().unwrap().active().unwrap().held.is_empty());
+    }
+
+    #[test]
+    fn held_modifiers_and_letters_are_released_when_the_session_ends() {
+        use crate::injector::{Letter, Modifier};
+
+        // FR-09 acceptance shape: Ctrl held, then C pressed — the injector
+        // sees a genuine Ctrl+C — and the connection drops before the Phone
+        // released anything: §8 releases all of it (never restored).
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        handle_message(&shared, &mut session, 1_000, &input(&key_payload("ctrl", true)));
+        handle_message(&shared, &mut session, 1_001, &input(&key_payload("c", true)));
+
+        shared.session_end(session.token.expect("session token"));
+
+        // §8 releases every held input in held-id order (Ctrl = 29 sorts
+        // before the letter c = 35): both releases land, none is restored.
+        let ctrl = Modifier::Ctrl;
+        let c = Letter::from_char('c').expect("letter key");
+        assert_eq!(
+            injector.events(),
+            vec![
+                InputEvent::Modifier { modifier: ctrl, down: true },
+                InputEvent::Letter { letter: c, down: true },
+                InputEvent::Modifier { modifier: ctrl, down: false },
+                InputEvent::Letter { letter: c, down: false },
+            ],
+        );
+        assert!(shared.session.lock().unwrap().active().is_none());
     }
 
     #[test]
@@ -2047,15 +2306,20 @@ mod tests {
         let mut session = paired_session(b"phone cert");
         handle_message(&shared, &mut session, 1_000, &resume());
 
-        assert_eq!(
-            handle_message(
-                &shared,
-                &mut session,
-                1_000,
-                &input(r#"{"kind":"key","key":"f1","down":true}"#),
-            ),
-            error("bad-input"),
-        );
+        // Not a key code: the FR-09 name space is FR-08 names, the four
+        // modifier names and one lowercase ASCII letter — nothing else.
+        for name in ["f1", "ctrl-c", "C", "é", "!", "", "a b"] {
+            assert_eq!(
+                handle_message(
+                    &shared,
+                    &mut session,
+                    1_000,
+                    &input(&format!(r#"{{"kind":"key","key":{name:?},"down":true}}"#)),
+                ),
+                error("bad-input"),
+                "{name:?} must be a bad input",
+            );
+        }
         assert!(injector.events().is_empty());
     }
 

@@ -45,3 +45,13 @@ _Avoid_: PIN, password, OTP
 **Session**:
 One live connection between a **Phone** and a **PC** carrying input on behalf of a **Paired Device**. A Session ends when the connection drops; the Paired Device remains. A new Session starts with no held keys or mouse buttons. In 1.0 a PC runs at most one Session; a new Session **preempts** the running one and its held state is released (ADR-0004).
 _Avoid_: connection, link, pairing session
+
+## Input
+
+**Held Modifier**:
+A modifier key (Ctrl, Alt, Shift, Win/Super) the **Phone** keeps pressed on the **PC**: by a finger on its keyboard button, or **latched** by a double-tap so it stays down without one. Held state belongs to the **Session**: the agent releases it on connection loss or heartbeat timeout, and a new Session starts with none (SPEC section 8).
+_Avoid_: sticky key, modifier lock
+
+**Key Code**:
+The logical identity of a key on the wire — a FR-08 special-key name, a FR-09 modifier name, or one ASCII letter — independent of the PC keyboard layout. Text is never sent as key codes and key codes are never sent as text (SPEC section 5).
+_Avoid_: scan code, character code

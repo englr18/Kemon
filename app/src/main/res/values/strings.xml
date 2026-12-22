@@ -86,6 +86,12 @@
     <string name="keyboard_key_arrow_left">Arrow left</string>
     <string name="keyboard_key_arrow_right">Arrow right</string>
 
+    <!-- FR-09 Held modifiers -->
+    <string name="keyboard_key_ctrl">Control</string>
+    <string name="keyboard_key_alt">Alt</string>
+    <string name="keyboard_key_shift">Shift</string>
+    <string name="keyboard_key_win">Win</string>
+
     <!-- Settings (1.0 subset: FR-05 inversion, FR-11 devices) -->
     <string name="settings_title">Settings</string>
     <string name="settings_touchpad_section">Touchpad &amp; cursor</string>

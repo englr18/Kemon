@@ -95,6 +95,78 @@ impl SpecialKey {
     ];
 }
 
+/// FR-09: a modifier key (Ctrl, Alt, Shift, Win/Super), identified by its
+/// logical key code like a [`SpecialKey`] so the PC keyboard layout cannot
+/// alter it (SPEC section 5). A held modifier is tracked inside the Session
+/// exactly like a key or button, so losing the connection releases it
+/// (SPEC section 8). The discriminant doubles as the held-input id: stable,
+/// non-zero, and distinct from mouse buttons (1-2) and special keys (16-28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Modifier {
+    Ctrl = 29,
+    Alt = 30,
+    Shift = 31,
+    Win = 32,
+}
+
+impl Modifier {
+    pub fn id(self) -> u32 {
+        self as u32
+    }
+
+    /// The modifier a released held-input id refers to, if any.
+    pub fn from_id(id: u32) -> Option<Self> {
+        match id {
+            29 => Some(Modifier::Ctrl),
+            30 => Some(Modifier::Alt),
+            31 => Some(Modifier::Shift),
+            32 => Some(Modifier::Win),
+            _ => None,
+        }
+    }
+
+    /// Every FR-09 modifier, in requirement order.
+    pub const ALL: [Self; 4] = [Modifier::Ctrl, Modifier::Alt, Modifier::Shift, Modifier::Win];
+}
+
+/// FR-09: one ASCII letter key (`a`-`z`) — the second half of a key
+/// combination such as Ctrl+C or Win+D. Letters ride the wire as key codes,
+/// never as text: a real key press is what combines with the held modifier
+/// on the PC, while FR-07 Unicode text would type beside it instead.
+/// Committed letters reach the PC as [`InputEvent::Text`] unless a
+/// modifier is active (see docs/protocol/pairing.md, Key codes).
+///
+/// The id space (`33`-`58`) is the held-input namespace shared with buttons
+/// (1-2), special keys (16-28) and modifiers (29-32): a press is tracked
+/// inside the Session and released on loss like every other key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Letter(char);
+
+impl Letter {
+    /// The letter key for `c`, if it is one (`a`-`z`, lowercase only — the
+    /// wire names are lowercase and case carries no VK distinction).
+    pub fn from_char(c: char) -> Option<Self> {
+        c.is_ascii_lowercase().then_some(Self(c))
+    }
+
+    pub fn as_char(self) -> char {
+        self.0
+    }
+
+    pub fn id(self) -> u32 {
+        LETTER_ID_BASE + u32::from(self.0 as u8 - b'a')
+    }
+
+    /// The letter key a released held-input id refers to, if any.
+    pub fn from_id(id: u32) -> Option<Self> {
+        let offset = id.checked_sub(LETTER_ID_BASE)?;
+        (offset < 26).then_some(Self((b'a' + offset as u8) as char))
+    }
+}
+
+/// First held-input id of the FR-09 letter keys (`a` = 33, ..., `z` = 58).
+const LETTER_ID_BASE: u32 = 33;
+
 /// One accepted input event, ready for injection.
 #[derive(Clone, PartialEq, Eq)]
 pub enum InputEvent {
@@ -112,6 +184,16 @@ pub enum InputEvent {
     /// FR-08: a special-key press or release by logical key code. A held
     /// key is tracked inside the Session and released on Session end.
     Key { key: SpecialKey, down: bool },
+    /// FR-09: a modifier press or release (Ctrl, Alt, Shift, Win/Super),
+    /// by logical key code like a special key. Held inside the Session and
+    /// released on Session end, preemption or revocation (SPEC section 8);
+    /// combinations emerge from the OS key state, in arrival order.
+    Modifier { modifier: Modifier, down: bool },
+    /// FR-09: one ASCII letter key press or release (`a`-`z`), the partner
+    /// of a combination such as Ctrl+C. Sent as a key code — never as
+    /// FR-07 text — so it combines with whatever modifiers the Session
+    /// holds down. Also tracked and released on Session end.
+    Letter { letter: Letter, down: bool },
 }
 
 impl std::fmt::Debug for InputEvent {
@@ -137,6 +219,16 @@ impl std::fmt::Debug for InputEvent {
             InputEvent::Key { key, down } => f
                 .debug_struct("Key")
                 .field("key", key)
+                .field("down", down)
+                .finish(),
+            InputEvent::Modifier { modifier, down } => f
+                .debug_struct("Modifier")
+                .field("modifier", modifier)
+                .field("down", down)
+                .finish(),
+            InputEvent::Letter { letter, down } => f
+                .debug_struct("Letter")
+                .field("letter", letter)
                 .field("down", down)
                 .finish(),
         }
@@ -245,5 +337,40 @@ mod tests {
         assert_eq!(MouseButton::from_id(2), Some(MouseButton::Right));
         assert_eq!(MouseButton::from_id(0), None, "zero is not a session");
         assert_eq!(MouseButton::from_id(3), None);
+    }
+
+    #[test]
+    fn fr09_modifier_ids_are_stable_and_alias_no_other_input() {
+        // FR-09 modifiers live in the same held-input id namespace as mouse
+        // buttons (1-2) and FR-08 special keys (16-28): stable, non-zero,
+        // and never aliasing either (a released id must map to one input).
+        for modifier in Modifier::ALL {
+            assert_eq!(Modifier::from_id(modifier.id()), Some(modifier));
+            assert_ne!(modifier.id(), 0);
+            assert_eq!(MouseButton::from_id(modifier.id()), None);
+            assert_eq!(SpecialKey::from_id(modifier.id()), None);
+        }
+        assert_eq!(Modifier::ALL.len(), 4, "FR-09 lists Ctrl, Alt, Shift, Win");
+        assert_eq!(Modifier::from_id(0), None);
+    }
+
+    #[test]
+    fn fr09_letter_ids_round_trip_and_alias_no_other_input() {
+        // Every ASCII letter a-z is a key code, and the id round-trips.
+        for c in 'a'..='z' {
+            let letter = Letter::from_char(c).expect("a-z is a letter key");
+            assert_eq!(letter.as_char(), c);
+            assert_eq!(Letter::from_id(letter.id()), Some(letter));
+            assert_ne!(letter.id(), 0);
+            assert_eq!(MouseButton::from_id(letter.id()), None);
+            assert_eq!(SpecialKey::from_id(letter.id()), None);
+            assert_eq!(Modifier::from_id(letter.id()), None);
+        }
+        assert_eq!(Letter::from_id(0), None);
+        // Case matters on the wire (names are lowercase) and nothing beyond
+        // ASCII a-z is a letter key: those travel as FR-07 Unicode text.
+        for c in ['A', 'Z', 'É', 'é', '1', ' '] {
+            assert_eq!(Letter::from_char(c), None, "{c:?} is not a letter key");
+        }
     }
 }

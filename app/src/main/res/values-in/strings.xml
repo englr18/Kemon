@@ -85,6 +85,12 @@
     <string name="keyboard_key_arrow_left">Panah kiri</string>
     <string name="keyboard_key_arrow_right">Panah kanan</string>
 
+    <!-- FR-09 Modifier tahan -->
+    <string name="keyboard_key_ctrl">Control</string>
+    <string name="keyboard_key_alt">Alt</string>
+    <string name="keyboard_key_shift">Shift</string>
+    <string name="keyboard_key_win">Win</string>
+
     <!-- Pengaturan (subset 1.0: FR-05 balik arah, FR-11 perangkat) -->
     <string name="settings_title">Pengaturan</string>
     <string name="settings_touchpad_section">Papan sentuh &amp; kursor</string>

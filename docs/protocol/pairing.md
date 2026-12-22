@@ -336,8 +336,8 @@ result (SPEC section 5):
 
 - `key` — one of `escape`, `tab`, `enter`, `backspace`, `delete`, `home`,
   `end`, `pageUp`, `pageDown`, `arrowUp`, `arrowDown`, `arrowLeft`,
-  `arrowRight`. The F1–F12 function row is 1.1 (FR-13); any other value
-  is rejected as `bad-input` and never reaches the injector.
+  `arrowRight`. The F1–F12 function row is 1.1 (FR-13). FR-09 extends the
+  same payload with modifier and letter names — see the next section.
 - `down` — press (`true`) or release (`false`). A press is held inside
   the Session until its release, exactly like a mouse button: the agent
   releases held keys on Session end, preemption or revocation, and a new
@@ -366,3 +366,57 @@ repeating any local step, and moving the Phone-side cursor by tapping
 the field desynchronises the mirror the same way — both stay within
 the known 1.0 limitation above: the Phone cannot observe the PC
 cursor.)
+
+### Modifiers and letters (FR-09)
+
+Held modifiers (Ctrl, Alt, Shift, Win/Super) travel the **reliable control
+channel** as `input` payloads too — the same `kind:"key"` shape as FR-08
+special keys, because modifiers are key codes (never characters, never
+text):
+
+```json
+{"kind": "key", "key": "ctrl", "down": true}
+```
+
+- `key` — one of `ctrl`, `alt`, `shift`, `win`, or one ASCII letter
+  `a`–`z` (the name of a letter key is the lowercase letter itself).
+  Anything else — uppercase, `é`, multi-character strings, `f1` — is
+  rejected as `bad-input` and never reaches the injector.
+- `down` — press or release. A press is held inside the Session until its
+  release, exactly like a button or key: the agent releases held modifiers
+  on Session end — drop, preemption, heartbeat timeout or revocation —
+  and a new Session starts with none, never restoring held state across a
+  reconnect (SPEC section 8).
+
+**Combinations are emergent, not encoded.** The Phone presses the modifier
+first, so the PC key state already holds it when the partner key arrives:
+`Ctrl+C` is `ctrl down`, `c down`, `c up`, `ctrl up`; `Alt+Tab` latches Alt
+and taps Tab; `Ctrl+Alt+T` latches Ctrl and Alt and taps T. The agent adds
+no combination logic — the OS key state does the combining. That is also
+why a letter must arrive as a real key press and never as FR-07 Unicode
+text: injected Unicode text types *beside* the held modifier instead of
+triggering the shortcut with it.
+
+On the Phone, the modifier buttons sit in the keyboard's bottom row (SPEC
+section 11): touch-down presses, lift releases, and a quick **double-tap
+latches** a modifier — it stays down without a finger on it and the button
+shows the active tint; tapping a latched button unlatches. While any
+modifier is held or latched, one committed ASCII letter is sent as a letter
+key press/release pair instead of text (uppercase input is normalised to
+the lowercase key; virtual keys carry no case). Everything else —
+multi-letter or autocorrected insertions, deletions, non-ASCII — still
+replays through the text path, because sending those as key codes would
+fire a burst of shortcuts. A shortcut's PC-side effects (Ctrl+Backspace
+deleting a word, a shortcut moving the focus) can desynchronise the Phone's
+text mirror; that stays within the known 1.0 limitation above: the Phone
+cannot observe the PC cursor.
+
+On Windows the agent injects `VK_CONTROL`/`VK_MENU`/`VK_SHIFT`/`VK_LWIN` for
+the modifiers and the letter's virtual-key code (`VK_A` = 0x41, shared by
+every layout — the layout maps VK to character, never the reverse) for
+letters, through the same `SendInput` path as FR-08 keys. On Linux the
+same logical names reach the XTest/portal-EIS seam (FR-12 maps them to
+keysyms/evdev codes there).
+
+Modifiers and letters are accepted only inside the open Session of a
+Paired Device — the same gate as clicks, text and special keys.
