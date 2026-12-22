@@ -49,7 +49,7 @@ import id.kemon.ui.theme.KemonTheme
 import kotlin.math.roundToInt
 
 /**
- * FR-05 touchpad (design reference: docs/design/screens/kemon_touchpad):
+ * FR-05/FR-06 touchpad (design reference: docs/design/screens/kemon_touchpad):
  * connection status always visible in the top bar, the full movement area
  * in the middle, and left/right buttons below it.
  *

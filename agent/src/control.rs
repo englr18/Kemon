@@ -32,6 +32,20 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// On a timeout we keep the connection while the attempt is still valid.
 pub const READ_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// FR-06/§8: a live Session whose Phone stops heartbeating (every 2 s) for
+/// this long is treated as lost even if its TCP socket stays open-but-dead,
+/// so held keys/buttons are released instead of sticking. Spans several
+/// missed heartbeats — one slow reply never ends a Session.
+pub const SESSION_IDLE_TIMEOUT_MS: u128 = 10_000;
+
+/// True when a connection that owns a Session has heard nothing from the
+/// Phone for [SESSION_IDLE_TIMEOUT_MS]. Connections still pairing (no
+/// Session token) never time out here: the two-minute Pairing Attempt
+/// expiry governs them, however long the human pauses.
+fn session_timed_out(token: Option<SessionToken>, last_seen_ms: u128, now: u128) -> bool {
+    token.is_some() && now.saturating_sub(last_seen_ms) >= SESSION_IDLE_TIMEOUT_MS
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum Inbound {
@@ -926,12 +940,22 @@ fn serve_connection(
 
     let mut pending = Vec::new();
     let mut scratch = [0u8; 4096];
+    // Last time this connection heard from the Phone; a live Session silent
+    // past SESSION_IDLE_TIMEOUT_MS ends here and the drop guard above
+    // releases its held input (§8) — a clean TCP drop never has to arrive.
+    let mut last_seen_ms = now_ms();
     loop {
         if conn.wants_read() {
             match conn.read_tls(&mut stream) {
                 Ok(0) => break,
-                Ok(_) => {}
+                Ok(_) => last_seen_ms = now_ms(),
                 Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    if session_timed_out(session.token, last_seen_ms, now_ms()) {
+                        break;
+                    }
+                    if session.token.is_some() {
+                        continue;
+                    }
                     // Human pause between offer and submit: keep the session
                     // alive while the Pairing Attempt is still valid.
                     if shared.pairing_window_open(now_ms()) {
@@ -1587,6 +1611,64 @@ mod tests {
         shared.open_attempt(opened, nonce());
         assert!(shared.pairing_window_open(opened + 5_001));
         assert!(!shared.pairing_window_open(opened + ATTEMPT_TTL_MS));
+    }
+
+    #[test]
+    fn a_silent_live_session_times_out_but_pairing_and_fresh_sessions_do_not() {
+        // FR-06/§8: a held drag button must be released when the Phone
+        // vanishes silently (open-but-dead TCP), not only on a clean drop.
+        // The Phone heartbeats every 2 s, so the timeout spans several
+        // missed heartbeats — never one slow reply.
+        let token: SessionToken = 1;
+        let last_seen = 100_000u128;
+        assert!(!session_timed_out(Some(token), last_seen, last_seen));
+        assert!(!session_timed_out(
+            Some(token),
+            last_seen,
+            last_seen + SESSION_IDLE_TIMEOUT_MS - 1
+        ));
+        assert!(session_timed_out(
+            Some(token),
+            last_seen,
+            last_seen + SESSION_IDLE_TIMEOUT_MS
+        ));
+        // No Session on this connection (still pairing): the two-minute
+        // Pairing Attempt expiry governs, however long the human pauses.
+        assert!(!session_timed_out(None, last_seen, last_seen + 10 * 60_000));
+    }
+
+    #[test]
+    fn a_held_button_plus_movement_is_a_drag_at_the_injector() {
+        // FR-06 acceptance (text selection / window dragging) at the agent
+        // seam: button down (control channel), movement deltas (UDP), then
+        // button up — the injector must see exactly that sequence.
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        let replies = handle_message(&shared, &mut session, 1_000, &resume());
+        let epoch = match &replies[..] {
+            [Outbound::ResumeResult { epoch: Some(epoch), .. }] => *epoch,
+            other => panic!("expected resume_result, got {other:?}"),
+        };
+
+        handle_message(&shared, &mut session, 1_001, &input(&click("left", true)));
+        let datagram = movement::encrypt(
+            &[0u8; 32],
+            movement::Packet { epoch, seq: 1, dx: 10, dy: 0, scroll: 0 },
+            &[7u8; 12],
+        );
+        assert!(shared.accept_movement(&datagram).is_some());
+        handle_message(&shared, &mut session, 1_002, &input(&click("left", false)));
+
+        assert_eq!(
+            injector.events(),
+            vec![
+                InputEvent::Button { button: MouseButton::Left, down: true },
+                InputEvent::MoveRelative { dx: 10, dy: 0 },
+                InputEvent::Button { button: MouseButton::Left, down: false },
+            ],
+        );
     }
 
     #[test]

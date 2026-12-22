@@ -173,7 +173,10 @@ Ordering:
    channel error, ends the Phone's Session and triggers the reconnect path
    below. The agent uses the heartbeat only as liveness; it routes no input.
 5. The Session ends when the TCP connection drops, when another Session
-   preempts it, or on Revocation. Held keys and mouse buttons are released
+   preempts it, or on Revocation. Symmetrically, the agent ends a Session
+   when nothing arrives from the Phone for ten seconds (five missed
+   heartbeats), so a held button is released even if the Phone vanishes
+   without closing its socket. Held keys and mouse buttons are released
    then — not only on an explicit goodbye. A new Session starts with no held
    state; held state is never restored across a reconnect.
 

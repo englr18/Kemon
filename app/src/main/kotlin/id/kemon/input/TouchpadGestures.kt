@@ -4,8 +4,9 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * FR-05 touchpad gesture recognition: one-finger movement, tap for left
- * click, two-finger tap for right click, and two-finger scroll. Pure — fed
+ * FR-05/FR-06 touchpad gesture recognition: one-finger movement, tap for
+ * left click, two-finger tap for right click, two-finger scroll, and
+ * tap-hold click-and-drag. Pure — fed
  * by raw pointer events from Compose, so the rules are unit-testable with a
  * fake clock. All positions are in pixels.
  *
@@ -14,9 +15,12 @@ import kotlin.math.sqrt
  * - Travel beyond [tapSlopPx] from the landing point, or lifting later than
  *   [oneFingerTapTimeoutMs], disqualifies the left-tap candidate.
  * - FR-06 tap-hold drag: holding within [tapSlopPx] of the landing point
- *   for [dragHoldTimeoutMs], then moving, presses the left button
- *   ([onDragStart]) before that move's delta; further moves keep dragging
- *   and lifting ends it ([onDragEnd]) instead of clicking. Travel beyond
+ *   for [dragHoldTimeoutMs], then moving, queues the left press
+ *   ([onDragStart]) before that move's delta enters the movement batcher;
+ *   further moves keep dragging and lifting ends it ([onDragEnd]) instead
+ *   of clicking. The press (control channel) and the deltas (UDP) travel
+ *   separately, so which arrives first at the PC is not guaranteed — at
+ *   most the first batched delta can outrun the press by a tick. Travel beyond
  *   the slop *before* the hold threshold is a plain cursor move and can
  *   never start a drag, so FR-05 movement is unchanged until activation.
  *   A second finger landing during the drag is inert. [reset] also ends
@@ -157,10 +161,11 @@ class TouchpadGestures(
                     return
                 }
                 // FR-06: held within the slop past the hold threshold, this
-                // move starts the drag — press first, then carry the delta,
-                // so the button-down is queued before the movement it drags
-                // with. Slop travel from *earlier* moves disqualifies: a
-                // deliberate cursor move never becomes a mid-path drag.
+                // move starts the drag — queue the press, then carry the
+                // delta into the batcher. Cross-channel arrival order is
+                // still not guaranteed (see the class doc). Slop travel
+                // from *earlier* moves disqualifies: a deliberate cursor
+                // move never becomes a mid-path drag.
                 if (!oneFingerBeyondTapSlop && clock() - downAtMs >= dragHoldTimeoutMs) {
                     dragActive = true
                     dragPointerId = id
