@@ -215,7 +215,12 @@ scroll-direction inversion (FR-05).
   buttons are released, and the revoked connection's further input,
   heartbeat and `resume` are rejected (`unpaired` / `not-paired`). The
   bulk tray entry revokes every Paired Device the same way. Served on a
-  loopback-only admin page (127.0.0.1), never on the LAN.
+  loopback-only admin page (127.0.0.1), never on the LAN. Loopback alone
+  is not enough — a malicious web page in the user's browser could POST
+  to it — so the page mints a random per-agent-run CSRF token embedded in
+  every form and required on every mutating POST (403 on a missing or
+  wrong token, before anything mutates), and refuses any request whose
+  `Host` is not the page's own `127.0.0.1:<port>` authority.
 - **Revoke from the Phone.** The Phone sends `revoke` over a fresh TLS
   connection authenticated by its own certificate, after verifying the
   PC's fingerprint against the pairing (the same gate as `resume`). The
