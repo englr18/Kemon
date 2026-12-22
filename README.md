@@ -89,20 +89,28 @@ The PC name comes from `COMPUTERNAME` (Windows) or `HOSTNAME` (Linux). The adver
 `47840` by default and can be changed with `KEMON_PORT=<1-65535>`; the Phone reads it from the
 advertisement, so FR-02 manual entry will use the same value.
 
-Running the binary adds a tray icon with three entries:
+Running the binary adds a tray icon. The first line is the connection status
+(`Status: …`, grey-blue waiting, amber while a Pairing Attempt is open, green
+while a Phone is connected, red while paused); hovering shows the PC name and
+port. The agent is a user-level background app per
+[ADR-0002](./docs/adr/0002-user-level-tray-agent-with-documented-uac-limitation.md), so it
+cannot inject input into elevated windows or UAC prompts — that limitation is
+deliberate and documented, not a bug.
 
 | Entry | Behaviour |
 | --- | --- |
-| Start | No-op: discovery runs whenever the agent is running; reserved for FR-10. |
-| Stop | Withdraws the advertisement, removes the tray icon and exits the process. |
+| Show pairing code | Opens a Pairing Attempt (two minutes, five wrong codes) and shows the Phone's Display Name, the Verification Value and the QR once the Phone connects. |
+| Confirm pairing | The one explicit PC confirmation both pairing flows require. |
+| Paired devices | Opens a page listing every Paired Device by Display Name, marking the connected one. |
+| Revoke paired devices | Removes every Paired Device and drops any Session; a Phone may pair again later. |
+| Pause / Resume | Pause withdraws the advertisement, stops both servers and rejects input, keeping Paired Devices; Resume re-listens on the same port. |
+| Start | Starts (or restarts) discovery and both servers. |
+| Stop | Pauses and quits. |
 | Quit | Withdraws the advertisement, removes the tray icon and exits the process. |
 
 The Linux tray uses the StatusNotifierItem (D-Bus) backend, so it works on both X11 and Wayland
 without GTK development packages at build time. KDE shows the icon natively; GNOME needs the
 "AppIndicator and KStatusNotifierItem Support" shell extension for the icon to be visible.
-
-The agent is a user-level application per [ADR-0002](./docs/adr/0002-user-level-tray-agent-with-documented-uac-limitation.md),
-so it cannot inject input into elevated windows or UAC prompts.
 
 ## Where feature work goes
 

@@ -424,6 +424,10 @@ pub struct Shared {
     /// The platform injection seam (FR-05). Registered once at startup;
     /// tests install a [`crate::injector::RecordingInjector`].
     pub injector: Mutex<Option<Arc<dyn InputInjector>>>,
+    /// FR-10 Pause: while true the agent stops listening and accepting
+    /// input (the tray also withdraws the advertisement and stops the
+    /// servers). Paired Devices are kept.
+    paused: AtomicBool,
 }
 
 impl Shared {
@@ -440,6 +444,42 @@ impl Shared {
             on_paired: Mutex::new(Vec::new()),
             injector_calls: Mutex::new(0),
             injector: Mutex::new(None),
+            paused: AtomicBool::new(false),
+        }
+    }
+
+    /// FR-10 Pause: stop accepting new handshakes and input. The tray stops
+    /// the servers too, so this is defence in depth for connections already
+    /// in flight. Paired Devices are kept.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// One consistent snapshot for the tray status derivation (FR-10).
+    /// Lock order is attempt → session → paired, everywhere.
+    pub fn tray_snapshot(&self, now_ms: u128) -> crate::tray::TraySnapshot {
+        let pairing_open = self
+            .attempt
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|attempt| attempt.is_open() && !attempt.is_expired(now_ms));
+        let active_device_id = self
+            .session
+            .lock()
+            .unwrap()
+            .active()
+            .map(|active| active.device_id);
+        let paired = self.paired.lock().unwrap().clone();
+        crate::tray::TraySnapshot {
+            paused: self.is_paused(),
+            pairing_open,
+            active_device_id,
+            paired,
         }
     }
 
@@ -517,6 +557,8 @@ impl Shared {
         attempt_open || self.has_paired_device()
     }
 
+    /// FR-11: revoke every Paired Device and drop any Session. (Used by the
+    /// tray's "Revoke paired devices"; per-device revocation is FR-11.)
     pub fn revoke(&self) {
         // Revocation removes every Paired Device and drops its Sessions; the
         // same Phone may pair again later with a fresh attempt (FR-11).
@@ -564,6 +606,10 @@ impl Shared {
     /// `None` when the datagram is unpaired, stale, replayed, out-of-order
     /// or corrupt — never queued, never replayed.
     pub fn accept_movement(&self, datagram: &[u8]) -> Option<movement::Packet> {
+        // FR-10 Pause: movement is input too and stops while paused.
+        if self.is_paused() {
+            return None;
+        }
         // The key that decrypts the datagram identifies the Paired Device;
         // an unpaired sender fails against every stored key right here.
         let (device_id, packet) = {
@@ -651,6 +697,12 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
 
     match message {
         Inbound::Hello { display_name, .. } => {
+            // FR-10 Pause: a paired Phone that connects new while paused is
+            // rejected, exactly like an unpaired one without an open attempt.
+            if shared.is_paused() {
+                let _ = display_name;
+                return error("paused");
+            }
             let attempt_open = shared
                 .attempt
                 .lock()
@@ -770,6 +822,15 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             }]
         }
         Inbound::Resume { .. } => {
+            // FR-10 Pause: no new Session while paused.
+            if shared.is_paused() {
+                return vec![Outbound::ResumeResult {
+                    v: PROTOCOL_VERSION,
+                    accepted: false,
+                    reason: Some("paused".into()),
+                    epoch: None,
+                }];
+            }
             // FR-04: a Paired Device opens a Session by resuming. No Pairing
             // Attempt is or must be open; the trust is the TLS peer
             // certificate, matched against a stored Paired Device.
@@ -821,6 +882,11 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             }
         }
         Inbound::Input { payload, .. } => {
+            // FR-10 Pause: input stops while paused, even inside a live
+            // Session whose socket has not dropped yet.
+            if shared.is_paused() {
+                return error("paused");
+            }
             if !shared.has_paired_device() {
                 return error("unpaired");
             }
@@ -941,6 +1007,12 @@ impl ClientCertVerifier for CapturingVerifier {
     ) -> Result<ClientCertVerified, TlsError> {
         // Reject channels from unpaired devices at the TLS layer itself,
         // except during an open Pairing Attempt (SPEC section 5/12).
+        // FR-10 Pause gates the same way.
+        if self.shared.is_paused() {
+            return Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ));
+        }
         let attempt_open = self
             .shared
             .attempt
@@ -1484,6 +1556,160 @@ mod tests {
             phone_fp: Some(fingerprint(cert)),
             ..Default::default()
         }
+    }
+
+    // FR-10: pausing from the tray stops the agent listening and accepting
+    // input, without removing Paired Devices. These are the seams the tray
+    // cycle (status text) and the pause gate are built on.
+    #[test]
+    fn paused_agent_rejects_new_handshakes_and_input_but_keeps_paired_devices() {
+        use crate::injector::RecordingInjector;
+
+        let (shared, now) = setup();
+        let injector = Arc::new(RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone() as Arc<_>);
+        let phone_cert = b"phone cert";
+        let mut paired = ConnectionState {
+            phone_cert_der: Some(phone_cert.to_vec()),
+            phone_fp: Some(fingerprint(phone_cert)),
+            display_name: "Phone".into(),
+            ..Default::default()
+        };
+        shared.remember(PairedDevice {
+            device_id: fingerprint(phone_cert),
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0; 32],
+            created_at_ms: 0,
+        });
+
+        // A paired device with a live Session is the only input source.
+        let mut session = ConnectionState {
+            phone_fp: Some(fingerprint(phone_cert)),
+            ..Default::default()
+        };
+        let replies = handle_message(
+            &shared,
+            &mut session,
+            now,
+            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+        );
+        assert!(matches!(
+            replies.first(),
+            Some(Outbound::ResumeResult { accepted: true, .. })
+        ));
+
+        shared.set_paused(true);
+        assert!(shared.is_paused());
+
+        // Input from the live Session is rejected while paused and never
+        // reaches the injector.
+        let before = injector.events().len();
+        let replies = handle_message(
+            &shared,
+            &mut session,
+            now,
+            &serde_json::to_string(&Inbound::Input {
+                v: PROTOCOL_VERSION,
+                payload: r#"{"kind":"mouse","button":"left","down":true}"#.into(),
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            replies,
+            vec![Outbound::Error {
+                v: PROTOCOL_VERSION,
+                reason: "paused".into()
+            }]
+        );
+        assert_eq!(injector.events().len(), before);
+
+        // A new handshake is rejected while paused even though the Phone is
+        // already paired (channel_gate itself is pause-agnostic).
+        let replies = handle_message(
+            &shared,
+            &mut paired,
+            now,
+            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+        );
+        assert!(matches!(
+            replies.first(),
+            Some(Outbound::ResumeResult { accepted: false, .. })
+        ));
+
+        let hello = hello_message(b"pending phone cert");
+        let mut pending = ConnectionState {
+            phone_cert_der: Some(b"pending phone cert".to_vec()),
+            ..Default::default()
+        };
+        let replies = handle_message(
+            &shared,
+            &mut pending,
+            now,
+            &serde_json::to_string(&hello).unwrap(),
+        );
+        assert_eq!(
+            replies,
+            vec![Outbound::Error {
+                v: PROTOCOL_VERSION,
+                reason: "paused".into()
+            }]
+        );
+
+        // Unpausing restores input and keeps the paired device.
+        shared.set_paused(false);
+        assert!(!shared.is_paused());
+        let replies = handle_message(
+            &shared,
+            &mut session,
+            now,
+            &serde_json::to_string(&Inbound::Input {
+                v: PROTOCOL_VERSION,
+                payload: r#"{"kind":"mouse","button":"left","down":true}"#.into(),
+            })
+            .unwrap(),
+        );
+        assert!(replies.is_empty());
+        assert!(injector.events().len() > before);
+        assert!(shared.is_paired(&fingerprint(phone_cert)));
+    }
+
+    #[test]
+    fn tray_snapshot_reflects_pause_pairing_session_and_paired_devices() {
+        use crate::tray::TraySnapshot;
+
+        let (shared, now) = setup();
+        let phone_cert = b"phone cert";
+        let device = PairedDevice {
+            device_id: fingerprint(phone_cert),
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0; 32],
+            created_at_ms: 0,
+        };
+        shared.remember(device.clone());
+
+        let mut session = ConnectionState {
+            phone_fp: Some(fingerprint(phone_cert)),
+            ..Default::default()
+        };
+        handle_message(
+            &shared,
+            &mut session,
+            now,
+            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+        );
+
+        let snap: TraySnapshot = shared.tray_snapshot(now);
+        assert!(!snap.paused);
+        assert!(snap.pairing_open);
+        assert_eq!(snap.active_device_id, Some(device.device_id));
+        assert_eq!(snap.paired, vec![device.clone()]);
+
+        shared.set_paused(true);
+        let snap: TraySnapshot = shared.tray_snapshot(now);
+        assert!(snap.paused);
+        assert_eq!(snap.active_device_id, Some(device.device_id));
     }
 
     #[test]
