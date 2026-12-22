@@ -103,9 +103,8 @@ deliberate and documented, not a bug.
 | Confirm pairing | The one explicit PC confirmation both pairing flows require. |
 | Paired devices | Opens a page listing every Paired Device by Display Name, marking the connected one. |
 | Revoke paired devices | Removes every Paired Device and drops any Session; a Phone may pair again later. |
-| Pause / Resume | Pause withdraws the advertisement, stops both servers and rejects input, keeping Paired Devices; Resume re-listens on the same port. |
+| Pause / Resume | Pause withdraws the advertisement, stops both servers, ends the live Session (releasing held keys/buttons) and rejects input, keeping Paired Devices; Resume re-listens on the same port and the Phone opens a fresh Session. |
 | Start | Starts (or restarts) discovery and both servers. |
-| Stop | Pauses and quits. |
 | Quit | Withdraws the advertisement, removes the tray icon and exits the process. |
 
 The Linux tray uses the StatusNotifierItem (D-Bus) backend, so it works on both X11 and Wayland

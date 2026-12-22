@@ -453,6 +453,14 @@ impl Shared {
     /// in flight. Paired Devices are kept.
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
+        if paused {
+            // FR-10/§8: pausing ends the live Session, releasing every held
+            // key and mouse button, exactly like a connection loss. A later
+            // Resume therefore starts from no held state; the Phone must
+            // open a fresh Session (resume) to send input again.
+            let released = self.session.lock().unwrap().end_any();
+            self.release_held(released);
+        }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -748,6 +756,11 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             }]
         }
         Inbound::Submit { value, .. } => {
+            // FR-10 Pause: a Pairing Attempt can be in flight on a pre-pause
+            // connection; no value is accepted or counted while paused.
+            if shared.is_paused() {
+                return error("paused");
+            }
             if session.phone_fp.is_none() || session.expected.is_none() {
                 return error("hello-required");
             }
@@ -784,6 +797,11 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             }
         }
         Inbound::Confirm { .. } => {
+            // FR-10 Pause: pairing cannot complete while paused, even on a
+            // connection opened before the pause.
+            if shared.is_paused() {
+                return error("paused");
+            }
             let mut attempt_guard = shared.attempt.lock().unwrap();
             let Some(attempt) = attempt_guard.as_ref() else {
                 return error("no-open-attempt");
@@ -872,6 +890,11 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             }]
         }
         Inbound::Heartbeat { .. } => {
+            // FR-10 Pause: pausing already ended the Session (set_paused);
+            // a heartbeat must not keep it alive or appear accepted.
+            if shared.is_paused() {
+                return error("paused");
+            }
             // Liveness only: a heartbeat routes no input and needs the open
             // Session of this same connection.
             match session.token.filter(|t| shared.session_is_active(*t)) {
@@ -1339,6 +1362,13 @@ fn serve_connection(
                 Ok(0) => break,
                 Ok(_) => last_seen_ms = now_ms(),
                 Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    // FR-10 Pause: stop serving a paused connection at the
+                    // next poll instead of idling on its socket; the drop
+                    // guard below ends its Session (already ended by
+                    // set_paused, whose held-input release runs first).
+                    if shared.is_paused() && session.token.is_none() {
+                        break;
+                    }
                     if session_timed_out(session.token, last_seen_ms, now_ms()) {
                         break;
                     }
@@ -1656,9 +1686,21 @@ mod tests {
             }]
         );
 
-        // Unpausing restores input and keeps the paired device.
+        // Unpausing keeps the paired device; the Phone opens a fresh Session
+        // (FR-04 resume) before input flows again — the pause ended the old
+        // Session, so nothing is held and the stale token is dead.
         shared.set_paused(false);
         assert!(!shared.is_paused());
+        let replies = handle_message(
+            &shared,
+            &mut session,
+            now,
+            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+        );
+        assert!(matches!(
+            replies.first(),
+            Some(Outbound::ResumeResult { accepted: true, .. })
+        ));
         let replies = handle_message(
             &shared,
             &mut session,
@@ -1709,7 +1751,68 @@ mod tests {
         shared.set_paused(true);
         let snap: TraySnapshot = shared.tray_snapshot(now);
         assert!(snap.paused);
-        assert_eq!(snap.active_device_id, Some(device.device_id));
+        // Pausing ends the live Session (§8): no active device survives it.
+        assert_eq!(snap.active_device_id, None);
+    }
+
+    // FR-10 review fix: pausing must release held input (SPEC §8/§12,
+    // ADR-0004). The held Ctrl is injected as a release by set_paused, and
+    // the Session is gone, so nothing is held when the agent resumes.
+    #[test]
+    fn pausing_releases_held_input_and_ends_the_session() {
+        use crate::injector::{InputEvent, Modifier, RecordingInjector};
+
+        let (shared, now) = setup();
+        let injector = Arc::new(RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone() as Arc<_>);
+        let phone_cert = b"phone cert";
+        shared.remember(PairedDevice {
+            device_id: fingerprint(phone_cert),
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0; 32],
+            created_at_ms: 0,
+        });
+
+        let mut session = ConnectionState {
+            phone_fp: Some(fingerprint(phone_cert)),
+            ..Default::default()
+        };
+        handle_message(
+            &shared,
+            &mut session,
+            now,
+            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+        );
+        // Hold Ctrl inside the Session.
+        handle_message(
+            &shared,
+            &mut session,
+            now,
+            &serde_json::to_string(&Inbound::Input {
+                v: PROTOCOL_VERSION,
+                payload: r#"{"kind":"key","key":"ctrl","down":true}"#.into(),
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            injector.events().len(),
+            1,
+            "Ctrl press reached the injector"
+        );
+
+        shared.set_paused(true);
+
+        // The Session is ended and the held Ctrl was released through the
+        // injector — nothing stays down while paused.
+        assert!(shared.session.lock().unwrap().active().is_none());
+        assert!(injector.events().iter().any(|event| matches!(
+            event,
+            InputEvent::Modifier {
+                modifier: Modifier::Ctrl,
+                down: false
+            }
+        )));
     }
 
     #[test]

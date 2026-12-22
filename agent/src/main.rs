@@ -8,10 +8,11 @@
 //! FR-10: the agent is a user-level background app (ADR-0002) with one tray
 //! icon. The tray menu carries the connection status, Show pairing code,
 //! Confirm pairing, Paired devices, Revoke paired devices, Pause/Resume,
-//! Start, Stop and Quit; Pause withdraws the advertisement and stops the
-//! servers, Resume/Start re-listens on the configurable port, and Quit (or
-//! Stop) exits. The user-level limitation — elevated windows and UAC prompts
-//! cannot receive its input — is documented in the README.
+//! Start and Quit; Pause withdraws the advertisement, stops the servers and
+//! ends the live Session (releasing held input, SPEC §8), Resume/Start
+//! re-listens on the configurable port, and Quit exits. The user-level
+//! limitation — elevated windows and UAC prompts cannot receive its input —
+//! is documented in the README.
 
 mod cert;
 mod control;
@@ -39,7 +40,6 @@ use winit::application::ApplicationHandler;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 
 const START_LABEL: &str = "Start";
-const STOP_LABEL: &str = "Stop";
 const PAUSE_LABEL: &str = "Pause";
 const RESUME_LABEL: &str = "Resume";
 const QUIT_LABEL: &str = "Quit";
@@ -85,16 +85,17 @@ impl Servers {
         }
     }
 
-    /// Start (or restart) discovery and both servers on `port`. A server
-    /// that fails to bind is logged and left `None`; the tray status shows
-    /// the resulting state honestly rather than claiming all is well.
+    /// Start (or restart) discovery and both servers on `port`. Returns
+    /// true only when the control server bound; on failure the caller keeps
+    /// the agent paused so the tray status never claims "Waiting" while
+    /// nothing listens.
     fn start_all(
         &mut self,
         pc_name: &str,
         port: u16,
         identity: &Identity,
         shared: &Arc<Shared>,
-    ) {
+    ) -> bool {
         self.stop_all();
         match Advertiser::start(pc_name, port) {
             Ok(advertiser) => {
@@ -103,13 +104,17 @@ impl Servers {
             }
             Err(error) => eprintln!("mDNS advertisement unavailable: {error}"),
         }
-        match ControlServer::start(port, identity.clone(), shared.clone()) {
+        let control_started = match ControlServer::start(port, identity.clone(), shared.clone()) {
             Ok(server) => {
                 eprintln!("TLS 1.3 control server listening on port {port}");
                 self.control = Some(server);
+                true
             }
-            Err(error) => eprintln!("Control server unavailable: {error:?}"),
-        }
+            Err(error) => {
+                eprintln!("Control server unavailable: {error:?}");
+                false
+            }
+        };
         match MovementServer::start(port + MOVEMENT_PORT_OFFSET, shared.clone()) {
             Ok(server) => {
                 eprintln!(
@@ -120,6 +125,7 @@ impl Servers {
             }
             Err(error) => eprintln!("Movement receiver unavailable: {error:?}"),
         }
+        control_started
     }
 }
 
@@ -196,7 +202,6 @@ fn show_pairing_dialog(payload: &QrPayload, value: &str, display_name: &str) {
 struct Agent {
     menu: Option<Menu>,
     start_id: MenuId,
-    stop_id: MenuId,
     quit_id: MenuId,
     show_pairing_id: MenuId,
     confirm_pairing_id: MenuId,
@@ -204,6 +209,7 @@ struct Agent {
     revoke_id: MenuId,
     status_item: MenuItem,
     pause_item: MenuItem,
+    pause_id: MenuId,
     tray: Option<TrayIcon>,
     servers: Servers,
     shared: Arc<Shared>,
@@ -224,7 +230,6 @@ impl Agent {
         let revoke = MenuItem::new(REVOKE_LABEL, true, None);
         let pause = MenuItem::new(PAUSE_LABEL, true, None);
         let start = MenuItem::new(START_LABEL, true, None);
-        let stop = MenuItem::new(STOP_LABEL, true, None);
         let quit = MenuItem::new(QUIT_LABEL, true, None);
         menu.append_items(&[
             &status_item,
@@ -234,7 +239,6 @@ impl Agent {
             &revoke,
             &pause,
             &start,
-            &stop,
             &quit,
         ])
         .expect("failed to build tray menu");
@@ -242,14 +246,14 @@ impl Agent {
         Self {
             menu: Some(menu),
             start_id: start.id().clone(),
-            stop_id: stop.id().clone(),
             quit_id: quit.id().clone(),
             show_pairing_id: show_pairing.id().clone(),
             confirm_pairing_id: confirm_pairing.id().clone(),
             paired_devices_id: paired_devices.id().clone(),
             revoke_id: revoke.id().clone(),
             status_item,
-            pause_item: pause,
+            pause_item: pause.clone(),
+            pause_id: pause.id().clone(),
             tray: None,
             servers,
             shared,
@@ -271,11 +275,17 @@ impl Agent {
     }
 
     /// FR-10 Resume/Start: restart discovery and both servers on the same
-    /// configurable port (KEMON_PORT).
+    /// configurable port (KEMON_PORT). If the control server cannot bind,
+    /// stay paused so the tray status (red "Paused") never claims the agent
+    /// is waiting for a Phone while nothing listens.
     fn resume_or_start(&mut self) {
-        self.shared.set_paused(false);
-        self.servers
+        let started = self
+            .servers
             .start_all(&self.pc_name, self.port, &self.identity, &self.shared);
+        self.shared.set_paused(!started);
+        if !started {
+            eprintln!("Kemon agent could not bind port {}; staying paused", self.port);
+        }
     }
 
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
@@ -351,7 +361,7 @@ impl ApplicationHandler for Agent {
             PAUSE_LABEL
         });
         eprintln!(
-            "Kemon agent running; tray menu: {SHOW_PAIRING_LABEL} / {CONFIRM_PAIRING_LABEL} / {PAIRED_DEVICES_LABEL} / {REVOKE_LABEL} / {PAUSE_LABEL} / {START_LABEL} / {STOP_LABEL} / {QUIT_LABEL}"
+            "Kemon agent running; tray menu: {SHOW_PAIRING_LABEL} / {CONFIRM_PAIRING_LABEL} / {PAIRED_DEVICES_LABEL} / {REVOKE_LABEL} / {PAUSE_LABEL} / {START_LABEL} / {QUIT_LABEL}"
         );
     }
 
@@ -371,16 +381,7 @@ impl ApplicationHandler for Agent {
                 self.shutdown(event_loop);
                 return;
             }
-            if event.id == self.stop_id {
-                // Stop is Pause here plus Quit follows from the same menu;
-                // kept as its own entry because FR-10 names both actions
-                // ("start, stop and see connection status from the icon").
-                eprintln!("Kemon agent stopping from tray menu");
-                self.pause();
-                self.shutdown(event_loop);
-                return;
-            }
-            if event.id == self.pause_item.id() {
+            if event.id == self.pause_id {
                 if self.shared.is_paused() {
                     self.resume_or_start();
                     eprintln!("Kemon agent resumed from tray menu");
