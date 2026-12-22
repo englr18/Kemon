@@ -33,9 +33,9 @@ class UdpMovementSenderTest {
                 epoch = 99,
                 clock = { now },
             )
+            // The transport owns the sender; closing it closes the sender.
+            val transport = SessionInputTransport(sender, fakeControl(), fakeSettings())
             try {
-                val transport = SessionInputTransport(sender, fakeControl(), fakeSettings())
-
                 // Two frames of movement plus a scroll, batched per frame.
                 transport.move(10, -3)
                 transport.scroll(48)
@@ -61,7 +61,7 @@ class UdpMovementSenderTest {
                 assertEquals(4, next.dy)
                 assertEquals(0, next.scroll)
             } finally {
-                sender.close()
+                transport.close()
             }
         } finally {
             receiver.close()

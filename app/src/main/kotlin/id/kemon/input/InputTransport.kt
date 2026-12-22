@@ -2,6 +2,13 @@ package id.kemon.input
 
 import id.kemon.session.ControlSession
 import id.kemon.settings.SettingsStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -10,6 +17,10 @@ import java.net.InetAddress
  * FR-05: what the touchpad UI writes input through — the live Session's
  * sender. The Session service publishes the current one; `null` transport
  * (not connected) is simply ignored by the UI.
+ *
+ * Implementations may be called from the UI thread, so no method may touch
+ * the network on the calling thread: [move]/[scroll] only batch (the
+ * service's IO tick flushes the UDP channel), [mouseButton] only queues.
  */
 interface InputTransport {
     /** Relative cursor movement in pixels; batched and flushed per frame. */
@@ -83,12 +94,51 @@ class UdpMovementSender(
  * The live Session's [InputTransport]: movement and scroll on the encrypted
  * UDP channel, clicks on the control channel, scroll inversion from the
  * persisted settings read at each scroll.
+ *
+ * Clicks (press and release) never touch the socket from the calling thread:
+ * Android rejects network I/O there, which is exactly why taps and the
+ * on-screen buttons were silently dead before. [mouseButton] only enqueues;
+ * a single drainer coroutine on [dispatcher] sends, so
+ *
+ * - no control-channel write happens on the caller (UI) thread, and
+ * - the FIFO queue plus the one drainer keep press-before-release order.
+ *
+ * Sends inside [ControlSession] stay serialised with the heartbeat loop by
+ * its send lock; a click can interleave between a heartbeat send and its
+ * reply (the agent handles each line independently) but never consumes a
+ * heartbeat reply, because only the heartbeat thread reads the channel.
  */
 class SessionInputTransport(
     private val sender: UdpMovementSender,
     private val control: ControlSession,
     private val settings: SettingsStore,
+    /** Where click sends run; never the main thread. */
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * A failed click send surfaces here — a broken control channel must be
+     * visible during development and testing, not swallowed. The default
+     * prints to stderr; the Session service logs it.
+     */
+    private val onSendFailure: (Throwable) -> Unit = { error ->
+        System.err.println("KemonSession: click send failed: $error")
+    },
 ) : InputTransport {
+    private data class Click(val button: MouseButton, val down: Boolean)
+
+    private val clicks = Channel<Click>(Channel.UNLIMITED)
+    private val drainerScope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val drainer = drainerScope.launch {
+        for (click in clicks) {
+            try {
+                control.mouseButton(click.button, click.down)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                onSendFailure(error)
+            }
+        }
+    }
+
     override fun move(dx: Int, dy: Int) {
         sender.batcher.move(dx, dy)
     }
@@ -98,13 +148,17 @@ class SessionInputTransport(
         if (wheel != 0) sender.batcher.scroll(wheel)
     }
 
+    /** Enqueue only; the drainer sends off the calling thread. Order kept. */
     override fun mouseButton(button: MouseButton, down: Boolean) {
-        // Never let a dead control channel crash a gesture; a failed send
-        // means the Session is dead and the reconnect path takes over.
-        runCatching { control.mouseButton(button, down) }
+        clicks.trySend(Click(button, down))
     }
 
     override fun close() {
+        // Cancel the drainer first; the agent releases held buttons on the
+        // Session ending anyway (SPEC section 8), so in-flight clicks are
+        // not worth flushing — a new Session starts with no held state.
+        drainer.cancel()
+        clicks.close()
         sender.close()
     }
 }

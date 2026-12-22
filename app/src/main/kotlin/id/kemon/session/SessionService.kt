@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import id.kemon.discovery.DiscoveredPc
@@ -157,7 +158,17 @@ class SessionService : Service() {
                                 )
                             }.getOrNull()
                             if (sender != null) {
-                                transport = SessionInputTransport(sender, result.session, settings)
+                                // FR-05: click sends run off the UI thread
+                                // (Android forbids network I/O there) and a
+                                // failed send is logged, never swallowed.
+                                transport = SessionInputTransport(
+                                    sender = sender,
+                                    control = result.session,
+                                    settings = settings,
+                                    onSendFailure = { error ->
+                                        Log.w(LOG_TAG, "click send failed on the control channel", error)
+                                    },
+                                )
                                 _input.value = transport
                             }
                         }
@@ -258,6 +269,7 @@ class SessionService : Service() {
     companion object {
         const val NOTIFICATION_ID = 42
         const val ACTION_STOP = "id.kemon.session.STOP"
+        private const val LOG_TAG = "KemonSession"
 
         const val HEARTBEAT_PERIOD_MS = 2_000L
         const val HEARTBEAT_READ_TIMEOUT_MS = 3_000

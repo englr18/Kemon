@@ -76,8 +76,10 @@ class SessionClient(private val pairedPcFp: ByteArray) {
 /**
  * One open Session's control half: liveness ([heartbeat]) and, from FR-05,
  * clicks ([mouseButton]) on the reliable channel. Sends are serialised by a
- * lock so the service's heartbeat loop and a UI gesture can share the
- * channel; a heartbeat that fails means the Session is dead and the
+ * lock so the service's heartbeat loop and the click drainer can share the
+ * channel; only [heartbeat] reads, and only on its own thread, so a click
+ * can interleave between a heartbeat send and its reply but never consumes
+ * the reply. A heartbeat that fails means the Session is dead and the
  * reconnect path takes over.
  */
 class ControlSession internal constructor(
