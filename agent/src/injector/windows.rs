@@ -225,32 +225,38 @@ fn mouse_input(event: &InputEvent) -> Option<WinInput> {
 
 impl InputInjector for SendInputInjector {
     fn inject(&self, event: InputEvent) {
-        if let InputEvent::Text {
-            text,
-            delete_before,
-        } = &event
-        {
-            self.inject_text(text, *delete_before);
-            return;
-        }
-        if let InputEvent::Key { key, down } = &event {
-            let (vk, extended) = virtual_key(*key);
-            let mut flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-            if !down {
-                flags |= KEYEVENTF_KEYUP;
+        match &event {
+            InputEvent::Text {
+                text,
+                delete_before,
+            } => {
+                self.inject_text(text, *delete_before);
             }
-            // SAFETY: see `send_input`.
-            if !unsafe { send_input(WinInput::keyboard(vk, 0, flags)) } {
-                eprintln!("SendInput rejected {event:?} (user level cannot inject into elevated windows)");
+            InputEvent::Key { key, down } => {
+                let (vk, extended) = virtual_key(*key);
+                let mut flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+                if !*down {
+                    flags |= KEYEVENTF_KEYUP;
+                }
+                self.send_one(&event, WinInput::keyboard(vk, 0, flags));
             }
-            return;
+            _ => {
+                if let Some(input) = mouse_input(&event) {
+                    self.send_one(&event, input);
+                }
+            }
         }
-        let Some(input) = mouse_input(&event) else {
-            return;
-        };
-        // SAFETY: see `send_input`.
+    }
+}
+
+impl SendInputInjector {
+    /// One OS input; a rejection is logged generically — a user-level agent
+    /// cannot reach elevated windows (ADR-0002), and `InputEvent`'s Debug
+    /// redacts typed text (SPEC section 12).
+    fn send_one(&self, event: &InputEvent, input: WinInput) {
+        // SAFETY: `input` is a plain, fully-initialised Win32 INPUT struct;
+        // SendInput only reads it.
         if !unsafe { send_input(input) } {
-            // A user-level agent cannot reach elevated windows (ADR-0002).
             eprintln!("SendInput rejected {event:?} (user level cannot inject into elevated windows)");
         }
     }

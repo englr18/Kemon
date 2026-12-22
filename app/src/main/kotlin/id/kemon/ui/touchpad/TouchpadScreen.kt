@@ -352,8 +352,9 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
  * text cannot accumulate in the mirror.
  *
  * Under the field sit the FR-08 special keys (SPEC section 11), sent as
- * key codes on the control channel; editing/cursor keys mirror their
- * step locally on press so field and PC stay in sync.
+ * key codes on the control channel. Backspace mirrors the PC's deletion
+ * locally; cursor- or focus-moving keys restart the field and mirror as a
+ * fresh scratchpad anchored at the PC cursor (see [onSpecialKeyDown]).
  */
 @Composable
 private fun KeyboardArea(
@@ -375,56 +376,49 @@ private fun KeyboardArea(
         if (connected) focusRequester.requestFocus()
     }
 
-    // FR-08: a special-key press goes to the PC as a key code. Editing and
-    // cursor keys also mirror the same step in this field (one grapheme
-    // cluster / one cursor move), so the field and the mirror of what the
-    // PC shows stay in sync; the remaining keys (Esc, Tab, Enter, PgUp/PgDn)
-    // act on the PC app directly with no local text effect.
+    // FR-08: a special-key press goes to the PC as a key code. The Phone
+    // field is a *mirror* of the PC text ending at the PC cursor — the
+    // invariant the end-anchored [TextEdits.diff] replay depends on — so:
+    //
+    // - Backspace mirrors the PC's own deletion (one grapheme cluster
+    //   before the mirror's end, where the PC cursor sits) in the field,
+    //   ignoring any Phone-side selection or cursor: the PC cannot see it.
+    // - Delete deletes forward on the PC, past the mirror region, so
+    //   there is nothing to mirror locally.
+    // - The keys that can move the PC cursor or the PC focus (arrows,
+    //   Home, End, Tab, Enter, Esc) act on the PC only, and the press also
+    //   clears the field and restarts the mirror empty: the Phone cannot
+    //   observe where the PC cursor landed, and later typed text must
+    //   insert at that cursor instead of corrupting the end-anchored
+    //   replay (docs/protocol/pairing.md, Special keys).
+    // - PageUp/PageDown scroll without moving the cursor or the focus, so
+    //   the field and mirror stay valid as they are.
     fun onSpecialKeyDown(key: SpecialKey) {
         if (!connected) return
         transport?.specialKey(key, down = true)
         val current = value
-        val start = minOf(current.selection.start, current.selection.end)
-        val end = maxOf(current.selection.start, current.selection.end)
-        fun replaceRange(rangeStart: Int, rangeEnd: Int, cursor: Int) {
-            val newText = current.text.removeRange(rangeStart, rangeEnd)
-            value = current.copy(
-                text = newText,
-                selection = TextRange(cursor),
-                composition = null,
-            )
-            textOnPc = newText
-        }
         when (key) {
-            SpecialKey.Backspace -> when {
-                start != end -> replaceRange(start, end, start)
-                start > 0 -> {
-                    val from = TextEdits.previousGraphemeBoundary(current.text, start)
-                    replaceRange(from, start, from)
+            SpecialKey.Backspace -> {
+                val text = current.text
+                if (text.isNotEmpty()) {
+                    val from = TextEdits.previousGraphemeBoundary(text, text.length)
+                    value = current.copy(
+                        text = text.removeRange(from, text.length),
+                        selection = TextRange(from),
+                        composition = null,
+                    )
+                    textOnPc = value.text
                 }
-                else -> Unit
             }
-            SpecialKey.Delete -> when {
-                start != end -> replaceRange(start, end, start)
-                end < current.text.length -> {
-                    val to = TextEdits.nextGraphemeBoundary(current.text, end)
-                    replaceRange(end, to, end)
-                }
-                else -> Unit
+            SpecialKey.Delete -> Unit
+            SpecialKey.ArrowUp, SpecialKey.ArrowDown, SpecialKey.ArrowLeft,
+            SpecialKey.ArrowRight, SpecialKey.Home, SpecialKey.End,
+            SpecialKey.Tab, SpecialKey.Enter, SpecialKey.Escape -> {
+                value = TextFieldValue("")
+                textOnPc = ""
             }
-            SpecialKey.ArrowLeft -> {
-                val cursor = if (start != end) start
-                    else TextEdits.previousGraphemeBoundary(current.text, start)
-                value = current.copy(selection = TextRange(cursor))
-            }
-            SpecialKey.ArrowRight -> {
-                val cursor = if (start != end) end
-                    else TextEdits.nextGraphemeBoundary(current.text, end)
-                value = current.copy(selection = TextRange(cursor))
-            }
-            SpecialKey.Home -> value = current.copy(selection = TextRange(0))
-            SpecialKey.End -> value = current.copy(selection = TextRange(current.text.length))
-            else -> Unit
+            // PageUp/PageDown: PC-side only, cursor and focus stay put.
+            SpecialKey.PageUp, SpecialKey.PageDown -> Unit
         }
     }
 
@@ -499,60 +493,57 @@ private fun KeyboardArea(
                     inner()
                 },
             )
-            SpecialKeysRow(
+            SpecialKeysPanel(
                 connected = connected,
                 onKeyDown = ::onSpecialKeyDown,
-                onKeyUp = { key -> transport?.specialKey(key, down = false) },
+                onKeyUp = { key ->
+                    if (connected) transport?.specialKey(key, down = false)
+                },
             )
         }
     }
 }
 
 /**
- * FR-08: the special-key rows under the text field (SPEC section 11) —
+ * FR-08: the special-key panel under the text field (SPEC section 11) —
  * Esc/Tab/Enter/Backspace/Delete, Home/End/PgUp/PgDn, then the arrows.
  * Every key is a 48dp+ target (SPEC section 10); holding a key keeps it
  * down on the PC until lift, exactly like the mouse buttons.
  */
 @Composable
-private fun SpecialKeysRow(
+private fun SpecialKeysPanel(
     connected: Boolean,
     onKeyDown: (SpecialKey) -> Unit,
     onKeyUp: (SpecialKey) -> Unit,
 ) {
-    @Composable
-    fun Key(label: String, description: String, key: SpecialKey, modifier: Modifier) {
-        SpecialKeyButton(label, description, connected, modifier, key, onKeyDown, onKeyUp)
-    }
-
     Column(verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
         ) {
-            Key("Esc", stringResource(R.string.keyboard_key_escape), SpecialKey.Escape, Modifier.weight(1f))
-            Key("Tab", stringResource(R.string.keyboard_key_tab), SpecialKey.Tab, Modifier.weight(1f))
-            Key("Enter", stringResource(R.string.keyboard_key_enter), SpecialKey.Enter, Modifier.weight(1f))
-            Key("Bksp", stringResource(R.string.keyboard_key_backspace), SpecialKey.Backspace, Modifier.weight(1f))
-            Key("Del", stringResource(R.string.keyboard_key_delete), SpecialKey.Delete, Modifier.weight(1f))
+            SpecialKeyButton("Esc", stringResource(R.string.keyboard_key_escape), connected, Modifier.weight(1f), SpecialKey.Escape, onKeyDown, onKeyUp)
+            SpecialKeyButton("Tab", stringResource(R.string.keyboard_key_tab), connected, Modifier.weight(1f), SpecialKey.Tab, onKeyDown, onKeyUp)
+            SpecialKeyButton("Enter", stringResource(R.string.keyboard_key_enter), connected, Modifier.weight(1f), SpecialKey.Enter, onKeyDown, onKeyUp)
+            SpecialKeyButton("Bksp", stringResource(R.string.keyboard_key_backspace), connected, Modifier.weight(1f), SpecialKey.Backspace, onKeyDown, onKeyUp)
+            SpecialKeyButton("Del", stringResource(R.string.keyboard_key_delete), connected, Modifier.weight(1f), SpecialKey.Delete, onKeyDown, onKeyUp)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
         ) {
-            Key("Home", stringResource(R.string.keyboard_key_home), SpecialKey.Home, Modifier.weight(1f))
-            Key("End", stringResource(R.string.keyboard_key_end), SpecialKey.End, Modifier.weight(1f))
-            Key("PgUp", stringResource(R.string.keyboard_key_page_up), SpecialKey.PageUp, Modifier.weight(1f))
-            Key("PgDn", stringResource(R.string.keyboard_key_page_down), SpecialKey.PageDown, Modifier.weight(1f))
+            SpecialKeyButton("Home", stringResource(R.string.keyboard_key_home), connected, Modifier.weight(1f), SpecialKey.Home, onKeyDown, onKeyUp)
+            SpecialKeyButton("End", stringResource(R.string.keyboard_key_end), connected, Modifier.weight(1f), SpecialKey.End, onKeyDown, onKeyUp)
+            SpecialKeyButton("PgUp", stringResource(R.string.keyboard_key_page_up), connected, Modifier.weight(1f), SpecialKey.PageUp, onKeyDown, onKeyUp)
+            SpecialKeyButton("PgDn", stringResource(R.string.keyboard_key_page_down), connected, Modifier.weight(1f), SpecialKey.PageDown, onKeyDown, onKeyUp)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
         ) {
-            Key("\u2190", stringResource(R.string.keyboard_key_arrow_left), SpecialKey.ArrowLeft, Modifier.weight(1f))
-            Key("\u2191", stringResource(R.string.keyboard_key_arrow_up), SpecialKey.ArrowUp, Modifier.weight(1f))
-            Key("\u2193", stringResource(R.string.keyboard_key_arrow_down), SpecialKey.ArrowDown, Modifier.weight(1f))
-            Key("\u2192", stringResource(R.string.keyboard_key_arrow_right), SpecialKey.ArrowRight, Modifier.weight(1f))
+            SpecialKeyButton("\u2190", stringResource(R.string.keyboard_key_arrow_left), connected, Modifier.weight(1f), SpecialKey.ArrowLeft, onKeyDown, onKeyUp)
+            SpecialKeyButton("\u2191", stringResource(R.string.keyboard_key_arrow_up), connected, Modifier.weight(1f), SpecialKey.ArrowUp, onKeyDown, onKeyUp)
+            SpecialKeyButton("\u2193", stringResource(R.string.keyboard_key_arrow_down), connected, Modifier.weight(1f), SpecialKey.ArrowDown, onKeyDown, onKeyUp)
+            SpecialKeyButton("\u2192", stringResource(R.string.keyboard_key_arrow_right), connected, Modifier.weight(1f), SpecialKey.ArrowRight, onKeyDown, onKeyUp)
         }
     }
 }
@@ -615,6 +606,7 @@ private fun SpecialKeyButton(
         }
     }
 }
+
 /** Left and right buttons below the movement area; press and hold works. */
 @Composable
 private fun ButtonRow(transport: InputTransport?, connected: Boolean) {

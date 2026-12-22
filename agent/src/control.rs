@@ -697,11 +697,7 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                     // Held tracking belongs to the Session so a lost connection
                     // releases the button (SPEC section 12); the injector runs
                     // unconditionally — a release without a held press still releases.
-                    let _ = if down {
-                        shared.session.lock().unwrap().hold(token, button.id())
-                    } else {
-                        shared.session.lock().unwrap().release(token, button.id())
-                    };
+                    hold_or_release(&shared, token, button.id(), down);
                     shared.inject(InputEvent::Button { button, down });
                     *shared.injector_calls.lock().unwrap() += 1;
                     vec![]
@@ -729,14 +725,10 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 InputPayload::Key { key, down } => {
                     // FR-08: a special key code. Held inside the Session
                     // like a button, so losing the connection releases it;
-                    // the injector runs unconditionally (a release without
-                    // a held press still releases).
+                    // the injector runs unconditionally — a release without
+                    // a held press still releases.
                     let key: SpecialKey = key.into();
-                    let _ = if down {
-                        shared.session.lock().unwrap().hold(token, key.id())
-                    } else {
-                        shared.session.lock().unwrap().release(token, key.id())
-                    };
+                    hold_or_release(&shared, token, key.id(), down);
                     shared.inject(InputEvent::Key { key, down });
                     *shared.injector_calls.lock().unwrap() += 1;
                     vec![]
@@ -744,6 +736,17 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             }
         }
     }
+}
+
+/// Hold or release a mouse button or special key inside the Session opened
+/// with `token`. The injector runs unconditionally in the caller — a
+/// release without a held press still releases (SPEC section 8).
+fn hold_or_release(shared: &Shared, token: SessionToken, id: u32, down: bool) {
+    let _ = if down {
+        shared.session.lock().unwrap().hold(token, id)
+    } else {
+        shared.session.lock().unwrap().release(token, id)
+    };
 }
 
 fn hex(bytes: &[u8]) -> String {

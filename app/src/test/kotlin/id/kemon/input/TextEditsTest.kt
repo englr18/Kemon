@@ -74,22 +74,20 @@ class TextEditsTest {
     }
 
     /**
-     * FR-08 mirror sync: the Backspace/Delete/arrow/Home/End buttons act on
-     * the PC by key code and mirror the same edit locally, one grapheme
-     * cluster at a time (an emoji ZWJ sequence is one step, never split).
+     * FR-08 mirror sync: Backspace deletes one grapheme cluster before
+     * the mirror's end (an emoji ZWJ sequence is one step, never split).
      */
     @Test
-    fun `grapheme boundaries step one cluster at a time`() {
+    fun `backspace steps one grapheme cluster at a time`() {
         val text = "a😀👩‍💻b" // clusters: a | 😀 | 👩‍💻 | b
-        assertEquals(1, TextEdits.previousGraphemeBoundary(text, 3)) // 😀 is UTF-16 pair at 1..3
-        assertEquals(0, TextEdits.previousGraphemeBoundary(text, 1))
         assertEquals(0, TextEdits.previousGraphemeBoundary(text, 0))
-        assertEquals(3, TextEdits.nextGraphemeBoundary(text, 1))
-        assertEquals(8, TextEdits.nextGraphemeBoundary(text, 3)) // 👩‍💻 is 5 UTF-16 units
-        assertEquals(text.length, TextEdits.nextGraphemeBoundary(text, text.length))
+        assertEquals(0, TextEdits.previousGraphemeBoundary(text, 1))
+        assertEquals(1, TextEdits.previousGraphemeBoundary(text, 3)) // 😀 is a UTF-16 pair at 1..3
         // Cursor just before `b` (offset 8): Backspace deletes the whole
         // 👩‍💻 cluster (3..8), landing at 3.
         assertEquals(3, TextEdits.previousGraphemeBoundary(text, text.length - 1))
+        // Cursor at the very end: Backspace deletes `b` (8..9), landing at 8.
+        assertEquals(8, TextEdits.previousGraphemeBoundary(text, text.length))
     }
 
     @Test
