@@ -2,6 +2,7 @@ package id.kemon.session
 
 import id.kemon.input.MouseButton
 import id.kemon.input.mousePayload
+import id.kemon.input.textPayload
 import id.kemon.pairing.ControlChannel
 import id.kemon.pairing.ControlMessage
 import id.kemon.pairing.VerificationValue
@@ -108,6 +109,17 @@ class ControlSession internal constructor(
     fun mouseButton(button: MouseButton, down: Boolean) {
         synchronized(sendLock) {
             channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, mousePayload(button, down)))
+        }
+    }
+
+    /**
+     * FR-07: committed keyboard text as Unicode on the control channel.
+     * Fire-and-forget like clicks; any failure surfaces to the caller and
+     * must never be logged with the text itself (SPEC section 12).
+     */
+    fun text(text: String, deleteBefore: Int) {
+        synchronized(sendLock) {
+            channel.send(ControlMessage.Input(ControlMessage.PROTOCOL_VERSION, textPayload(text, deleteBefore)))
         }
     }
 

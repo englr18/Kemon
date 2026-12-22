@@ -285,5 +285,32 @@ newline-free JSON:
 
 `button` is `"left"` or `"right"`. A press is held inside the Session and
 released on Session end, preemption or revocation, exactly like held keys
-(SPEC section 8); a new Session starts with no held buttons. Text and
-special-key payloads reuse the same `{"kind": ...}` shape in later FRs.
+(SPEC section 8); a new Session starts with no held buttons.
+
+### Text (FR-07)
+
+Committed keyboard text travels on the **reliable control channel** as
+`input` messages whose payload is newline-free JSON:
+
+```json
+{"kind": "text", "text": "café 😀!", "deleteBefore": 0}
+```
+
+- `text` — the inserted text as Unicode characters (letters, numbers,
+  symbols, accented characters, emoji), never as host keycodes, so the PC
+  keyboard layout does not change the result (SPEC section 5). On Windows
+  the agent injects each UTF-16 code unit with `KEYEVENTF_UNICODE`; an
+  emoji's surrogate pair is two units in order.
+- `deleteBefore` — grapheme clusters deleted on the PC first (Backspace
+  presses), replaying a local deletion such as a backspace or an IME
+  autocorrect replacement before the insertion. Optional on the wire;
+  a missing field means 0. The Phone only sends an edit when something
+  was deleted or inserted, and only once the IME has committed it (text
+  still being composed is held back).
+
+Text is accepted only inside the open Session of a Paired Device — the
+same gate as clicks — and is never logged or stored on either device
+(SPEC section 12); agent log lines redact it. The agent bounds a single
+edit (`deleteBefore` ≤ 100000, `text` ≤ 1 MiB) and rejects anything
+larger as `bad-input`. Special-key payloads reuse the same
+`{"kind": ...}` shape in later FRs.

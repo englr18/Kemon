@@ -67,6 +67,12 @@
     <string name="touchpad_right_click">Right click</string>
     <string name="touchpad_hold_to_drag">Hold: drag</string>
 
+    <!-- FR-07 Keyboard -->
+    <string name="keyboard_switch_to_keyboard">Show keyboard</string>
+    <string name="keyboard_switch_to_touchpad">Show touchpad</string>
+    <string name="keyboard_hint">Type on the Android keyboard — the text appears on the PC.</string>
+    <string name="keyboard_field_hint">Start typing…</string>
+
     <!-- Settings (1.0 subset: FR-05 inversion, FR-11 devices) -->
     <string name="settings_title">Settings</string>
     <string name="settings_touchpad_section">Touchpad &amp; cursor</string>

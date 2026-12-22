@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -24,20 +27,29 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import id.kemon.R
 import id.kemon.input.InputTransport
 import id.kemon.input.MouseButton
+import id.kemon.input.TextEdits
 import id.kemon.input.TouchpadGestures
 import id.kemon.session.SessionService
 import id.kemon.session.SessionStatus
@@ -58,6 +70,10 @@ import kotlin.math.roundToInt
  * click-and-drag (FR-06; the left button below held while dragging works
  * too). Movement and scroll leave on the encrypted UDP channel batched per
  * frame; click and drag button events on the reliable control channel.
+ *
+ * The header button switches to the keyboard (FR-07, SPEC section 11):
+ * the system Android keyboard edits a local field, and each committed
+ * edit is replayed on the PC as Unicode text on the control channel.
  */
 @Composable
 fun TouchpadScreen(
@@ -67,6 +83,7 @@ fun TouchpadScreen(
     val status by SessionService.status.collectAsState()
     val host by SessionService.connectedHost.collectAsState()
     val transport by SessionService.input.collectAsState()
+    var keyboardMode by remember { mutableStateOf(false) }
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
@@ -82,19 +99,31 @@ fun TouchpadScreen(
             TouchpadHeader(
                 status = status,
                 host = host,
+                keyboardMode = keyboardMode,
+                onToggleKeyboard = { keyboardMode = !keyboardMode },
                 onBack = onBack,
                 onOpenSettings = onOpenSettings,
             )
-            MovementArea(
-                transport = transport,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            )
-            ButtonRow(
-                transport = transport,
-                connected = status == SessionStatus.Connected,
-            )
+            if (keyboardMode) {
+                KeyboardArea(
+                    transport = transport,
+                    connected = status == SessionStatus.Connected,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+            } else {
+                MovementArea(
+                    transport = transport,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+                ButtonRow(
+                    transport = transport,
+                    connected = status == SessionStatus.Connected,
+                )
+            }
         }
     }
 }
@@ -103,6 +132,8 @@ fun TouchpadScreen(
 private fun TouchpadHeader(
     status: SessionStatus,
     host: String?,
+    keyboardMode: Boolean,
+    onToggleKeyboard: () -> Unit,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -142,6 +173,24 @@ private fun TouchpadHeader(
             )
             KemonStatusBadge(status = ui, label = label)
         }
+        // FR-07: switch between touchpad and keyboard. Always reachable,
+        // even while the IME covers the bottom of the screen.
+        KemonIconButton(
+            icon = {
+                if (keyboardMode) {
+                    Icon(
+                        Icons.Filled.Mouse,
+                        contentDescription = stringResource(R.string.keyboard_switch_to_touchpad),
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Keyboard,
+                        contentDescription = stringResource(R.string.keyboard_switch_to_keyboard),
+                    )
+                }
+            },
+            onClick = onToggleKeyboard,
+        )
         KemonIconButton(
             icon = {
                 Icon(
@@ -279,6 +328,93 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
                 style = KemonTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/**
+ * FR-07 keyboard: the system Android keyboard edits this field; only
+ * committed text (composition finished — never a half-composed IME word)
+ * is replayed on the PC, as the diff against what was last sent
+ * ([TextEdits.diff]): insertions go as Unicode text, local deletions as
+ * the matching Backspace count. Letters, numbers, symbols, accented
+ * characters and emoji all travel the same way, independent of the PC
+ * keyboard layout.
+ *
+ * The field content is transient UI state held in `remember` only — reset
+ * whenever the Session (transport) changes, never persisted, never logged
+ * (SPEC section 12). Editing is disabled while disconnected so unsent
+ * text cannot accumulate in the mirror.
+ */
+@Composable
+private fun KeyboardArea(
+    transport: InputTransport?,
+    connected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = KemonTheme.colors
+    val shape = RoundedCornerShape(KemonDimens.CardCorner)
+
+    var value by remember(transport) { mutableStateOf(TextFieldValue("")) }
+    var sent by remember(transport) { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(transport) {
+        if (connected) focusRequester.requestFocus()
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .border(1.dp, colors.outlineVariant, shape),
+        shape = shape,
+        color = colors.surfaceContainer,
+        contentColor = colors.onSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(KemonDimens.GutterXl),
+                verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+        ) {
+            Text(
+                text = stringResource(R.string.keyboard_hint),
+                style = KemonTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+            BasicTextField(
+                value = value,
+                onValueChange = { newValue ->
+                    value = newValue
+                    // While the IME is composing, the text is not committed
+                    // yet; send only once composition ends, so the PC never
+                    // sees half-composed words or their corrections twice.
+                    if (newValue.composition == null && connected) {
+                        val edit = TextEdits.diff(sent, newValue.text)
+                        if (!edit.isEmpty) {
+                            transport?.text(edit.text, edit.backspaces)
+                            sent = newValue.text
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .focusRequester(focusRequester),
+                enabled = connected,
+                textStyle = KemonTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                decorationBox = { inner ->
+                    if (value.text.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.keyboard_field_hint),
+                            style = KemonTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    inner()
+                },
             )
         }
     }

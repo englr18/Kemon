@@ -29,5 +29,20 @@ internal fun mousePayload(button: MouseButton, down: Boolean): String =
         .put("down", down)
         .toString()
 
+/**
+ * FR-07: the `input` payload for committed keyboard text:
+ * `{"kind":"text","text":"café 😀","deleteBefore":0}`. The text is sent as
+ * Unicode characters, never as host keycodes, so the PC keyboard layout
+ * does not change the result (SPEC section 5). [deleteBefore] is the number
+ * of grapheme clusters the preceding local edit removed (backspace,
+ * autocorrect), replayed on the PC before the insertion.
+ */
+internal fun textPayload(text: String, deleteBefore: Int): String =
+    JSONObject()
+        .put("kind", "text")
+        .put("text", text)
+        .put("deleteBefore", deleteBefore)
+        .toString()
+
 /** The movement channel listens on the control port + 1 (docs/protocol/pairing.md). */
 const val MOVEMENT_PORT_OFFSET: Int = 1

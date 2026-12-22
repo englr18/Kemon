@@ -9,6 +9,7 @@
 use crate::injector::{InputEvent, InputInjector, MouseButton};
 
 const INPUT_MOUSE: u32 = 0;
+const INPUT_KEYBOARD: u32 = 1;
 
 const MOUSEEVENTF_MOVE: u32 = 0x0001;
 const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
@@ -16,6 +17,10 @@ const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
 const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
 const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
 const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+
+const KEYEVENTF_KEYUP: u32 = 0x0002;
+const KEYEVENTF_UNICODE: u32 = 0x0004;
+const VK_BACKSPACE: u16 = 0x08;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -28,13 +33,36 @@ struct MouseInput {
     dw_extra_info: usize,
 }
 
-/// Win32 `INPUT` with the union fixed to its largest member (`MOUSEINPUT`);
-/// the layout matches what `SendInput` expects for mouse input.
+/// Win32 `KEYBDINPUT`. With `KEYEVENTF_UNICODE`, `scan` carries one UTF-16
+/// code unit of the character to type and `vk` is unused — this is what
+/// makes the result independent of the PC keyboard layout (FR-07, SPEC §5):
+/// accented letters are single BMP units, emoji are surrogate pairs sent
+/// as two units in order.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct KeyboardInput {
+    vk: u16,
+    scan: u16,
+    flags: u32,
+    time: u32,
+    dw_extra_info: usize,
+}
+
+/// Win32 `INPUT`: `kind` plus the union of its payloads, fixed to the
+/// largest member (`MOUSEINPUT`, 32 bytes on 64-bit Windows) so the layout
+/// and `cbSize` match what `SendInput` expects for both kinds.
+#[repr(C)]
+#[derive(Clone, Copy)]
+union InputPayload {
+    mouse: MouseInput,
+    keyboard: KeyboardInput,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct WinInput {
     kind: u32,
-    mouse: MouseInput,
+    payload: InputPayload,
 }
 
 impl Default for MouseInput {
@@ -50,11 +78,28 @@ impl Default for MouseInput {
     }
 }
 
-impl Default for WinInput {
-    fn default() -> Self {
+impl WinInput {
+    fn mouse() -> Self {
         Self {
             kind: INPUT_MOUSE,
-            mouse: MouseInput::default(),
+            payload: InputPayload {
+                mouse: MouseInput::default(),
+            },
+        }
+    }
+
+    fn keyboard(vk: u16, scan: u16, flags: u32) -> Self {
+        Self {
+            kind: INPUT_KEYBOARD,
+            payload: InputPayload {
+                keyboard: KeyboardInput {
+                    vk,
+                    scan,
+                    flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
         }
     }
 }
@@ -84,18 +129,28 @@ impl SendInputInjector {
 
 impl InputInjector for SendInputInjector {
     fn inject(&self, event: InputEvent) {
-        let mut input = WinInput::default();
+        match &event {
+            InputEvent::Text {
+                text,
+                delete_before,
+            } => {
+                self.inject_text(text, *delete_before);
+                return;
+            }
+            _ => {}
+        }
+        let mut input = WinInput::mouse();
         match event {
             InputEvent::MoveRelative { dx, dy } => {
                 if dx == 0 && dy == 0 {
                     return;
                 }
-                input.mouse.dx = dx;
-                input.mouse.dy = dy;
-                input.mouse.dw_flags = MOUSEEVENTF_MOVE;
+                input.payload.mouse.dx = dx;
+                input.payload.mouse.dy = dy;
+                input.payload.mouse.dw_flags = MOUSEEVENTF_MOVE;
             }
             InputEvent::Button { button, down } => {
-                input.mouse.dw_flags = match (button, down) {
+                input.payload.mouse.dw_flags = match (button, down) {
                     (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
                     (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
                     (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
@@ -108,14 +163,68 @@ impl InputInjector for SendInputInjector {
                 }
                 // The wheel amount is a signed value carried in mouseData;
                 // one notch is WHEEL_DELTA (120), positive scrolls up.
-                input.mouse.mouse_data = dy as u32;
-                input.mouse.dw_flags = MOUSEEVENTF_WHEEL;
+                input.payload.mouse.mouse_data = dy as u32;
+                input.payload.mouse.dw_flags = MOUSEEVENTF_WHEEL;
             }
+            InputEvent::Text { .. } => unreachable!("handled above"),
         }
         // SAFETY: see `send_input`.
         if !unsafe { send_input(input) } {
             // A user-level agent cannot reach elevated windows (ADR-0002).
             eprintln!("SendInput rejected {event:?} (user level cannot inject into elevated windows)");
         }
+    }
+}
+
+impl SendInputInjector {
+    /// FR-07: replay a local deletion as Backspace presses, then type the
+    /// inserted text as UTF-16 code units with `KEYEVENTF_UNICODE` (a
+    /// surrogate pair for an emoji is two press/release pairs in order).
+    /// Failures log generically — typed text is never logged (SPEC §12).
+    fn inject_text(&self, text: &str, delete_before: u32) {
+        let mut all_sent = true;
+        for _ in 0..delete_before {
+            all_sent &= unsafe { send_input(WinInput::keyboard(VK_BACKSPACE, 0, 0)) };
+            all_sent &= unsafe {
+                send_input(WinInput::keyboard(VK_BACKSPACE, 0, KEYEVENTF_KEYUP))
+            };
+        }
+        for unit in text.encode_utf16() {
+            all_sent &=
+                unsafe { send_input(WinInput::keyboard(0, unit, KEYEVENTF_UNICODE)) };
+            all_sent &= unsafe {
+                send_input(WinInput::keyboard(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+            };
+        }
+        if !all_sent {
+            eprintln!("SendInput rejected text input (user level cannot inject into elevated windows)");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn win_input_layout_matches_the_win32_input_struct() {
+        // `cbSize` must be sizeof(INPUT): 4 (kind) + 4 padding + the
+        // 32-byte MOUSEINPUT union member on 64-bit Windows. KEYBDINPUT
+        // (24 bytes) fits inside the same union.
+        assert_eq!(std::mem::size_of::<WinInput>(), 40);
+        assert_eq!(std::mem::size_of::<MouseInput>(), 32);
+        assert_eq!(std::mem::size_of::<KeyboardInput>(), 24);
+        assert!(std::mem::size_of::<KeyboardInput>() <= std::mem::size_of::<MouseInput>());
+    }
+
+    #[test]
+    fn debug_output_redacts_typed_text() {
+        let event = InputEvent::Text {
+            text: "secret 😀".into(),
+            delete_before: 2,
+        };
+        let rendered = format!("{event:?}");
+        assert!(!rendered.contains("secret"), "log output must not contain typed text");
+        assert!(rendered.contains("delete_before: 2"));
     }
 }

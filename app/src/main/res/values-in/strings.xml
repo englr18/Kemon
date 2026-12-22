@@ -66,6 +66,12 @@
     <string name="touchpad_right_click">Klik kanan</string>
     <string name="touchpad_hold_to_drag">Tahan: seret</string>
 
+    <!-- FR-07 Papan ketik -->
+    <string name="keyboard_switch_to_keyboard">Tampilkan papan ketik</string>
+    <string name="keyboard_switch_to_touchpad">Tampilkan papan sentuh</string>
+    <string name="keyboard_hint">Ketik di papan ketik Android — teks muncul di PC.</string>
+    <string name="keyboard_field_hint">Mulai mengetik…</string>
+
     <!-- Pengaturan (subset 1.0: FR-05 balik arah, FR-11 perangkat) -->
     <string name="settings_title">Pengaturan</string>
     <string name="settings_touchpad_section">Papan sentuh &amp; kursor</string>

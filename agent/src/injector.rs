@@ -30,7 +30,7 @@ impl MouseButton {
 }
 
 /// One accepted input event, ready for injection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum InputEvent {
     /// Relative cursor movement in pixels; may be combined with scroll.
     MoveRelative { dx: i32, dy: i32 },
@@ -38,6 +38,35 @@ pub enum InputEvent {
     Button { button: MouseButton, down: bool },
     /// Vertical scroll in wheel units (one notch is 120, positive scrolls up).
     Scroll { dy: i32 },
+    /// FR-07: committed keyboard text as Unicode characters (never host
+    /// keycodes, so the PC layout cannot alter it), preceded by
+    /// `delete_before` Backspace presses replaying a local deletion.
+    /// The text is never logged or stored (SPEC section 12).
+    Text { text: String, delete_before: u32 },
+}
+
+impl std::fmt::Debug for InputEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InputEvent::MoveRelative { dx, dy } => f
+                .debug_struct("MoveRelative")
+                .field("dx", dx)
+                .field("dy", dy)
+                .finish(),
+            InputEvent::Button { button, down } => f
+                .debug_struct("Button")
+                .field("button", button)
+                .field("down", down)
+                .finish(),
+            InputEvent::Scroll { dy } => f.debug_struct("Scroll").field("dy", dy).finish(),
+            // Typed text must never reach a log line, even via `{:?}`.
+            InputEvent::Text { delete_before, .. } => f
+                .debug_struct("Text")
+                .field("text", &"<redacted>")
+                .field("delete_before", delete_before)
+                .finish(),
+        }
+    }
 }
 
 /// The platform injection seam. Implementations must be cheap and
@@ -94,7 +123,12 @@ pub mod windows {
 
     impl InputInjector for SendInputInjector {
         fn inject(&self, event: InputEvent) {
-            eprintln!("dropped input event, no injector on this platform yet: {event:?}");
+            match &event {
+                InputEvent::Text { .. } => {
+                    eprintln!("dropped text input, no injector on this platform yet");
+                }
+                _ => eprintln!("dropped input event, no injector on this platform yet: {event:?}"),
+            }
         }
     }
 }

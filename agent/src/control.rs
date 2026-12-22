@@ -106,8 +106,14 @@ fn error(reason: impl Into<String>) -> Vec<Outbound> {
     }]
 }
 
-/// FR-05 `input` payload on the control channel: newline-free JSON tagged by
-/// `kind`. Clicks are the 1.0 slice; text and special keys reuse the shape.
+/// Sanity bounds for FR-07 text edits: a Paired Device is trusted, but a
+/// corrupt or hostile payload must not turn into an unbounded injection
+/// loop on the PC.
+pub const MAX_TEXT_DELETE_BEFORE: u32 = 100_000;
+pub const MAX_TEXT_BYTES: usize = 1_000_000;
+
+/// `input` payloads on the control channel: newline-free JSON tagged by
+/// `kind`. Clicks are FR-05; text is FR-07; special keys reuse the shape.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all_fields = "camelCase")]
 pub enum InputPayload {
@@ -116,6 +122,15 @@ pub enum InputPayload {
         #[serde(rename = "button")]
         button: MouseWireButton,
         down: bool,
+    },
+    /// FR-07: Unicode text to insert, after `delete_before` Backspace
+    /// presses replaying the corresponding local deletion. A missing
+    /// `deleteBefore` (older Phone) means no deletion.
+    #[serde(rename = "text")]
+    Text {
+        text: String,
+        #[serde(default)]
+        delete_before: u32,
     },
 }
 
@@ -575,19 +590,42 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 Ok(input) => input,
                 Err(_) => return error("bad-input"),
             };
-            let InputPayload::Mouse { button, down } = input;
-            let button: MouseButton = button.into();
-            // Held tracking belongs to the Session so a lost connection
-            // releases the button (SPEC section 12); the injector runs
-            // unconditionally — a release without a held press still releases.
-            let _ = if down {
-                shared.session.lock().unwrap().hold(token, button.id())
-            } else {
-                shared.session.lock().unwrap().release(token, button.id())
-            };
-            shared.inject(InputEvent::Button { button, down });
-            *shared.injector_calls.lock().unwrap() += 1;
-            vec![]
+            match input {
+                InputPayload::Mouse { button, down } => {
+                    let button: MouseButton = button.into();
+                    // Held tracking belongs to the Session so a lost connection
+                    // releases the button (SPEC section 12); the injector runs
+                    // unconditionally — a release without a held press still releases.
+                    let _ = if down {
+                        shared.session.lock().unwrap().hold(token, button.id())
+                    } else {
+                        shared.session.lock().unwrap().release(token, button.id())
+                    };
+                    shared.inject(InputEvent::Button { button, down });
+                    *shared.injector_calls.lock().unwrap() += 1;
+                    vec![]
+                }
+                InputPayload::Text {
+                    text,
+                    delete_before,
+                } => {
+                    // FR-07: committed Unicode text. Never logged or stored;
+                    // forwarded straight to the injector, inside the Session
+                    // gate above, like every other input.
+                    if delete_before > MAX_TEXT_DELETE_BEFORE || text.len() > MAX_TEXT_BYTES {
+                        return error("bad-input");
+                    }
+                    if text.is_empty() && delete_before == 0 {
+                        return vec![];
+                    }
+                    shared.inject(InputEvent::Text {
+                        text,
+                        delete_before,
+                    });
+                    *shared.injector_calls.lock().unwrap() += 1;
+                    vec![]
+                }
+            }
         }
     }
 }
@@ -1121,6 +1159,15 @@ mod tests {
         serde_json::to_string(&Inbound::Input {
             v: PROTOCOL_VERSION,
             payload: payload.into(),
+        })
+        .unwrap()
+    }
+
+    /// FR-07: a text payload as the Phone sends it.
+    fn text_payload(text: &str, delete_before: u32) -> String {
+        serde_json::to_string(&InputPayload::Text {
+            text: text.into(),
+            delete_before,
         })
         .unwrap()
     }
@@ -1779,6 +1826,78 @@ mod tests {
         drop(active);
         drop(session);
         let _ = token;
+    }
+
+    #[test]
+    fn committed_text_reaches_the_injector_as_unicode_text() {
+        // FR-07 acceptance at the agent seam: text sent by a Paired Device
+        // inside its Session (accented letters, symbols, emoji) reaches the
+        // injector verbatim; a missing deleteBefore defaults to 0.
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+
+        handle_message(
+            &shared,
+            &mut session,
+            1_000,
+            &input(&text_payload("café 😀! 42", 0)),
+        );
+        handle_message(
+            &shared,
+            &mut session,
+            1_001,
+            &input(&text_payload("u", 1)),
+        );
+        // deleteBefore omitted entirely (older Phone): defaults to 0.
+        handle_message(
+            &shared,
+            &mut session,
+            1_002,
+            &input(r#"{"kind":"text","text":"é"}"#),
+        );
+
+        assert_eq!(
+            injector.events(),
+            vec![
+                InputEvent::Text { text: "café 😀! 42".into(), delete_before: 0 },
+                InputEvent::Text { text: "u".into(), delete_before: 1 },
+                InputEvent::Text { text: "é".into(), delete_before: 0 },
+            ],
+        );
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 3);
+    }
+
+    #[test]
+    fn text_outside_a_session_never_reaches_the_injector() {
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &input(&text_payload("hi", 0))),
+            error("no-session"),
+        );
+        assert!(injector.events().is_empty());
+    }
+
+    #[test]
+    fn an_empty_text_edit_injects_nothing() {
+        let shared = paired_shared();
+        let injector = Arc::new(crate::injector::RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone());
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_000, &input(&text_payload("", 0))),
+            Vec::<Outbound>::new(),
+        );
+        assert!(injector.events().is_empty());
+        assert_eq!(*shared.injector_calls.lock().unwrap(), 0);
     }
 
     #[test]

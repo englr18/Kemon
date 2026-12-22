@@ -200,6 +200,47 @@ class SessionInputTransportTest {
         }
     }
 
+    /**
+     * FR-07: committed text (letters, symbols, accented characters, emoji)
+     * travels on the reliable control channel as a `kind:"text"` payload —
+     * never as host keycodes, so the PC layout cannot change the result.
+     * An edit that deletes first (autocorrect, local backspace) carries the
+     * backspace count alongside the inserted text.
+     */
+    @Test
+    fun `text travels on the control channel as a kind text payload`() {
+        val t = SessionInputTransport(sender(), ControlSession(channel, 7), FakeSettings(invert = false))
+        try {
+            val caller = Thread.currentThread()
+            t.text("café 😀!", deleteBefore = 0)
+            t.text("u", deleteBefore = 1)
+
+            awaitSent(2)
+            val payloads = sent.map { JSONObject((it.first as ControlMessage.Input).payload) }
+            assertEquals(listOf("text", "text"), payloads.map { it.getString("kind") })
+            assertEquals("café 😀!", payloads[0].getString("text"))
+            assertEquals(0, payloads[0].getInt("deleteBefore"))
+            assertEquals("u", payloads[1].getString("text"))
+            assertEquals(1, payloads[1].getInt("deleteBefore"))
+            // Like clicks, text sends off the calling thread.
+            sent.forEach { (_, thread) -> assertNotEquals(caller, thread) }
+        } finally {
+            t.close()
+        }
+    }
+
+    @Test
+    fun `an empty text edit sends nothing`() {
+        val t = SessionInputTransport(sender(), ControlSession(channel, 7), FakeSettings(invert = false))
+        try {
+            t.text("", deleteBefore = 0)
+            Thread.sleep(150)
+            assertEquals(0, sent.size)
+        } finally {
+            t.close()
+        }
+    }
+
     @Test
     fun `a failed click send surfaces instead of vanishing`() {
         val failing = object : ControlChannel {

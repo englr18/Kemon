@@ -32,6 +32,14 @@ interface InputTransport {
     /** Clicks on the reliable control channel, never on UDP. */
     fun mouseButton(button: MouseButton, down: Boolean)
 
+    /**
+     * FR-07: committed keyboard text (Unicode, including emoji) on the
+     * reliable control channel. [deleteBefore] grapheme clusters are
+     * deleted on the PC first (local backspace / autocorrect replacement).
+     * The text must never be logged or stored on either device.
+     */
+    fun text(text: String, deleteBefore: Int)
+
     fun close()
 }
 
@@ -115,22 +123,30 @@ class SessionInputTransport(
     /** Where click sends run; never the main thread. */
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     /**
-     * A failed click send surfaces here — a broken control channel must be
-     * visible during development and testing, not swallowed. The default
-     * prints to stderr; the Session service logs it.
+     * A failed control-channel send surfaces here — a broken control channel
+     * must be visible during development and testing, not swallowed. The
+     * default prints to stderr; the Session service logs it. The failure
+     * carries only the transport error, never any typed text (SPEC §12).
      */
     private val onSendFailure: (Throwable) -> Unit = { error ->
-        System.err.println("KemonSession: click send failed: $error")
+        System.err.println("KemonSession: input send failed: $error")
     },
 ) : InputTransport {
-    private data class Click(val button: MouseButton, val down: Boolean)
+    /** One reliable-channel send, in enqueue order (clicks and text alike). */
+    private sealed interface ControlInput {
+        data class Click(val button: MouseButton, val down: Boolean) : ControlInput
+        data class Text(val text: String, val deleteBefore: Int) : ControlInput
+    }
 
-    private val clicks = Channel<Click>(Channel.UNLIMITED)
+    private val inputs = Channel<ControlInput>(Channel.UNLIMITED)
     private val drainerScope = CoroutineScope(SupervisorJob() + dispatcher)
     private val drainer = drainerScope.launch {
-        for (click in clicks) {
+        for (input in inputs) {
             try {
-                control.mouseButton(click.button, click.down)
+                when (input) {
+                    is ControlInput.Click -> control.mouseButton(input.button, input.down)
+                    is ControlInput.Text -> control.text(input.text, input.deleteBefore)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -150,7 +166,14 @@ class SessionInputTransport(
 
     /** Enqueue only; the drainer sends off the calling thread. Order kept. */
     override fun mouseButton(button: MouseButton, down: Boolean) {
-        clicks.trySend(Click(button, down))
+        inputs.trySend(ControlInput.Click(button, down))
+    }
+
+    /** Enqueue only; an empty edit (nothing deleted, nothing inserted) sends nothing. */
+    override fun text(text: String, deleteBefore: Int) {
+        val deletes = deleteBefore.coerceAtLeast(0)
+        if (text.isEmpty() && deletes == 0) return
+        inputs.trySend(ControlInput.Text(text, deletes))
     }
 
     override fun close() {
@@ -158,7 +181,7 @@ class SessionInputTransport(
         // Session ending anyway (SPEC section 8), so in-flight clicks are
         // not worth flushing — a new Session starts with no held state.
         drainer.cancel()
-        clicks.close()
+        inputs.close()
         sender.close()
     }
 }
