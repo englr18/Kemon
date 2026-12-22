@@ -172,7 +172,7 @@ The Windows agent is a user-level tray application (ADR-0002). It cannot send in
 | Device list | Discovered and paired PCs, online/offline status, manual-add button, last-used PC first |
 | Pairing | Six-digit code entry or QR scan from the PC; clear errors for wrong or expired codes |
 | Touchpad | Full movement area, left and right buttons below, edge scroll strip, switch to keyboard; landscape mode; light haptics on click |
-| Keyboard | System Android keyboard plus a row of special keys (Esc, Tab, Ctrl, Alt, Shift, Win, arrows); double-tap to latch a modifier |
+| Keyboard | System Android keyboard plus a row of special keys (Esc, Tab, arrows, navigation) and a bottom row of modifiers (Ctrl, Alt, Shift, Win); press and hold a modifier, or double-tap to latch it (tapping the latched one unlatches); while a modifier is active, one committed ASCII letter is sent as a key combination rather than text |
 | Media and presentation (1.1) | Media buttons (FR-14), next/previous slide and laser pointer (FR-16) are deferred to 1.1; no such controls appear in the 1.0 bottom bar |
 | Settings (1.0 subset) | Only paired-device management (FR-11) and scroll-direction inversion (FR-05). Language follows the device locale (Indonesian and English). Sensitivity, pointer acceleration, theme, vibration and physical volume-key control (FR-15, FR-17) are 1.1 |
 

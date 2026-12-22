@@ -85,14 +85,17 @@ fn keybd_flags(extended: bool, down: bool) -> u32 {
 
 /// FR-09: the Win32 virtual-key code for a modifier, and whether it is an
 /// extended key. Ctrl/Alt/Shift use the generic left-hand VK codes
-/// (`VK_CONTROL`/`VK_MENU`/`VK_SHIFT`); Win is `VK_LWIN` (`VK_RWIN` would
-/// be the right-hand key; the Windows keys are not extended keys).
+/// (`VK_CONTROL`/`VK_MENU`/`VK_SHIFT`); they are never extended. Win is
+/// `VK_LWIN` (the left Windows key; `VK_RWIN` is the right), but unlike
+/// the others it IS an extended key: its scan code is `E0 5B`, and
+/// `KEYEVENTF_EXTENDEDKEY` must flag it or the shell (Win+D) won't take
+/// the synthetic key as a real Windows key (FR-09 acceptance).
 fn modifier_virtual_key(modifier: Modifier) -> (u16, bool) {
     match modifier {
         Modifier::Ctrl => (VK_CONTROL, false),
         Modifier::Alt => (VK_MENU, false),
         Modifier::Shift => (VK_SHIFT, false),
-        Modifier::Win => (VK_LWIN, false),
+        Modifier::Win => (VK_LWIN, true),
     }
 }
 
@@ -388,17 +391,20 @@ mod tests {
         use crate::injector::Modifier;
 
         // Independently known Win32 virtual-key codes: the generic
-        // left-hand modifier VKs and VK_LWIN. None is an extended key.
+        // left-hand modifier VKs and VK_LWIN. Only Win is an extended key
+        // (scan code E0 5B) — the Ctrl/Alt/Shift VKs are generic and never
+        // extended, and FR-09's Win+D needs the flag to land as a real
+        // Windows key for the shell.
         let expected = [
-            (Modifier::Ctrl, 0x11),
-            (Modifier::Alt, 0x12),
-            (Modifier::Shift, 0x10),
-            (Modifier::Win, 0x5B),
+            (Modifier::Ctrl, 0x11, false),
+            (Modifier::Alt, 0x12, false),
+            (Modifier::Shift, 0x10, false),
+            (Modifier::Win, 0x5B, true),
         ];
-        for (modifier, vk) in expected {
+        for (modifier, vk, extended) in expected {
             assert_eq!(
                 modifier_virtual_key(modifier),
-                (vk, false),
+                (vk, extended),
                 "VK code for {modifier:?}",
             );
         }

@@ -97,7 +97,7 @@ class ModifierKeys(
  * modifier is [active][ModifierKeys.active] (held or latched), ONE
  * committed ASCII letter travels as a letter key press/release pair — a
  * real key press on the PC, so it combines with the held modifier
- * (Ctrl+C, Win+D, Ctrl+Alt+T; docs/protocol/pairing.md, Key codes).
+ * (Ctrl+C, Win+D, Ctrl+Alt+T; docs/protocol/pairing.md, "Modifiers and letters (FR-09)").
  *
  * Everything else replays through the normal FR-07 text path: multi-letter
  * or autocorrected insertions, deletions, and any non-ASCII character —

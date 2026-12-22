@@ -67,7 +67,9 @@ class ModifierKeysTest {
     fun `a held press longer than a tap never latches`() {
         now = 0
         keys.onDown(Modifier.Alt)
-        now = ModifierKeys.QUICK_PRESS_MS + 1
+        // 301 ms: past the 300 ms quick-press window (pinned literally, not
+        // via the impl constant, so the threshold itself is under test).
+        now = 301
         keys.onUp(Modifier.Alt)
         assertEquals(emptySet<Modifier>(), keys.active)
         assertEquals(listOf("down alt", "up alt"), rec.events)
@@ -79,8 +81,9 @@ class ModifierKeysTest {
         keys.onDown(Modifier.Shift)
         now = 100
         keys.onUp(Modifier.Shift)
-        // The next tap starts later than the window from the last lift.
-        now = 100 + ModifierKeys.DOUBLE_TAP_MS + 1
+        // The next tap starts later than the window from the last lift
+        // (501 ms past a 100 ms lift: past the 500 ms double-tap window).
+        now = 601
         keys.onDown(Modifier.Shift)
         now = 500
         keys.onUp(Modifier.Shift)

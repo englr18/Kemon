@@ -2203,7 +2203,7 @@ mod tests {
         handle_message(&shared, &mut session, 1_000, &resume());
 
         // Ctrl+C, Win+D and Ctrl+Alt+T ride the wire as modifier and letter
-        // key codes (docs/protocol/pairing.md, Key codes).
+        // key codes (docs/protocol/pairing.md, "Modifiers and letters (FR-09)").
         for name in ["ctrl", "c", "d", "t", "win", "alt"] {
             handle_message(&shared, &mut session, 1_000, &input(&key_payload(name, true)));
             handle_message(&shared, &mut session, 1_001, &input(&key_payload(name, false)));

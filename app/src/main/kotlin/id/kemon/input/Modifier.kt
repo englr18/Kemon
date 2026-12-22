@@ -29,7 +29,7 @@ enum class Modifier(val wireName: String) {
  * `{"kind":"key","key":"escape","down":true}`. The `key` is the stable wire
  * name of a special key, a modifier, or one lowercase ASCII letter (a-z) —
  * key codes, never characters, so the PC layout cannot change the result
- * (docs/protocol/pairing.md, Key codes).
+ * (docs/protocol/pairing.md, "Modifiers and letters (FR-09)").
  */
 internal fun keyPayload(keyName: String, down: Boolean): String =
     JSONObject()

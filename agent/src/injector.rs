@@ -134,7 +134,7 @@ impl Modifier {
 /// never as text: a real key press is what combines with the held modifier
 /// on the PC, while FR-07 Unicode text would type beside it instead.
 /// Committed letters reach the PC as [`InputEvent::Text`] unless a
-/// modifier is active (see docs/protocol/pairing.md, Key codes).
+/// modifier is active (see docs/protocol/pairing.md, "Modifiers and letters (FR-09)").
 ///
 /// The id space (`33`-`58`) is the held-input namespace shared with buttons
 /// (1-2), special keys (16-28) and modifiers (29-32): a press is tracked

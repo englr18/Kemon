@@ -25,7 +25,7 @@ class ModifierTest {
 
     /**
      * FR-09: modifiers and letters ride the same `kind:"key"` payload shape
-     * as FR-08 special keys (docs/protocol/pairing.md, Key codes) — key
+     * as FR-08 special keys (docs/protocol/pairing.md, "Modifiers and letters (FR-09)") — key
      * codes, never characters or text.
      */
     @Test
