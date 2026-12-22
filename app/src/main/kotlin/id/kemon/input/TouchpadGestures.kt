@@ -13,6 +13,14 @@ import kotlin.math.sqrt
  * - down → move mode; every move emits its delta immediately.
  * - Travel beyond [tapSlopPx] from the landing point, or lifting later than
  *   [oneFingerTapTimeoutMs], disqualifies the left-tap candidate.
+ * - FR-06 tap-hold drag: holding within [tapSlopPx] of the landing point
+ *   for [dragHoldTimeoutMs], then moving, presses the left button
+ *   ([onDragStart]) before that move's delta; further moves keep dragging
+ *   and lifting ends it ([onDragEnd]) instead of clicking. Travel beyond
+ *   the slop *before* the hold threshold is a plain cursor move and can
+ *   never start a drag, so FR-05 movement is unchanged until activation.
+ *   A second finger landing during the drag is inert. [reset] also ends
+ *   an active drag, so a cancelled gesture never leaves the button held.
  *
  * Two fingers:
  * - The second landing enters the two-finger candidate; a right tap is then
@@ -53,10 +61,20 @@ class TouchpadGestures(
      * activation threshold costs no scroll responsiveness).
      */
     private val scrollActivationSlopPx: Float,
+    /**
+     * FR-06 tap-hold threshold: after holding one finger within
+     * [tapSlopPx] of where it landed for this long, the next move presses
+     * the left button and the gesture becomes a drag.
+     */
+    private val dragHoldTimeoutMs: Long,
     private val onMove: (dx: Float, dy: Float) -> Unit,
     private val onTapLeft: () -> Unit,
     private val onTapRight: () -> Unit,
     private val onScroll: (dY: Float) -> Unit,
+    /** FR-06: the tap-hold drag's left button went down. */
+    private val onDragStart: () -> Unit,
+    /** FR-06: the tap-hold drag's left button went up (lift, or [reset]). */
+    private val onDragEnd: () -> Unit,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private enum class Mode {
@@ -85,6 +103,10 @@ class TouchpadGestures(
     private var tapStartY = 0f
     private var oneFingerBeyondTapSlop = false
 
+    // FR-06 tap-hold drag (inside ONE_FINGER)
+    private var dragActive = false
+    private var dragPointerId = -1
+
     // TWO_FINGER / TWO_FINGER_LIFTING
     private var scrollActive = false
     private var scrollAnchorY = 0f
@@ -95,6 +117,9 @@ class TouchpadGestures(
     fun onDown(id: Int, x: Float, y: Float) {
         if (pointers.containsKey(id)) return
         pointers[id] = Pointer(x, y)
+        // FR-06: a finger landing mid-drag is inert — it neither starts a
+        // two-finger gesture nor ends the drag; the drag finger keeps moving.
+        if (dragActive) return
         downAtMs = clock()
         when (pointers.size) {
             1 -> {
@@ -125,6 +150,22 @@ class TouchpadGestures(
                 val dy = y - pointer.y
                 pointer.x = x
                 pointer.y = y
+                if (dragActive) {
+                    // Only the drag finger moves the cursor; fingers that
+                    // landed mid-drag just track position inertly.
+                    if (id == dragPointerId && (dx != 0f || dy != 0f)) onMove(dx, dy)
+                    return
+                }
+                // FR-06: held within the slop past the hold threshold, this
+                // move starts the drag — press first, then carry the delta,
+                // so the button-down is queued before the movement it drags
+                // with. Slop travel from *earlier* moves disqualifies: a
+                // deliberate cursor move never becomes a mid-path drag.
+                if (!oneFingerBeyondTapSlop && clock() - downAtMs >= dragHoldTimeoutMs) {
+                    dragActive = true
+                    dragPointerId = id
+                    onDragStart()
+                }
                 if (dx != 0f || dy != 0f) onMove(dx, dy)
                 if (!oneFingerBeyondTapSlop &&
                     distance(tapStartX, tapStartY, x, y) > tapSlopPx
@@ -164,6 +205,16 @@ class TouchpadGestures(
 
     fun onUp(id: Int, x: Float, y: Float) {
         if (pointers.remove(id) == null) return
+        if (dragActive) {
+            // FR-06: lifting a bystander finger never ends the drag; lifting
+            // the drag finger releases the button (never a tap click).
+            // Other fingers still down stay inert until they all lift.
+            if (id == dragPointerId) {
+                endDrag()
+                if (pointers.isEmpty()) reset() else mode = Mode.IGNORE
+            }
+            return
+        }
         if (pointers.isEmpty()) {
             val elapsed = clock() - downAtMs
             when (mode) {
@@ -202,13 +253,26 @@ class TouchpadGestures(
         }
     }
 
-    /** Clear every pointer and candidate; called when a gesture ends abnormally. */
+    /**
+     * Clear every pointer and candidate; called when a gesture ends
+     * abnormally. An active FR-06 drag is released first, so a cancelled
+     * or disposed gesture never leaves the left button held on the PC
+     * (the agent also releases it when the Session ends, SPEC section 8).
+     */
     fun reset() {
+        endDrag()
         pointers.clear()
         mode = Mode.NONE
         oneFingerBeyondTapSlop = false
         pendingBeyondTapSlop = false
         scrollActive = false
+    }
+
+    private fun endDrag() {
+        if (!dragActive) return
+        dragActive = false
+        dragPointerId = -1
+        onDragEnd()
     }
 
     private fun centroidY(): Float {

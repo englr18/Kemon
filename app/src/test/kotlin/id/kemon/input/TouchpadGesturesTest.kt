@@ -7,6 +7,7 @@ class TouchpadGesturesTest {
     private val moves = mutableListOf<Pair<Float, Float>>()
     private val scrolls = mutableListOf<Float>()
     private val clicks = mutableListOf<String>()
+    private val drags = mutableListOf<String>()
     private var now = 0L
 
     private val gestures = TouchpadGestures(
@@ -14,10 +15,13 @@ class TouchpadGesturesTest {
         oneFingerTapTimeoutMs = 250L,
         twoFingerTapTimeoutMs = 350L,
         scrollActivationSlopPx = 12f,
+        dragHoldTimeoutMs = 500L,
         onMove = { dx, dy -> moves += dx to dy },
         onTapLeft = { clicks += "left" },
         onTapRight = { clicks += "right" },
         onScroll = { dY -> scrolls += dY },
+        onDragStart = { drags += "start" },
+        onDragEnd = { drags += "end" },
         clock = { now },
     )
 
@@ -225,6 +229,102 @@ class TouchpadGesturesTest {
         assertEquals(emptyList<Float>(), scrolls)
         assertEquals(emptyList<String>(), clicks)
         assertEquals(emptyList<Pair<Float, Float>>(), moves)
+    }
+
+    @Test
+    fun `tap-hold then drag presses the left button for the drag and releases on lift`() {
+        down(1, 100f, 100f)
+        now = 100L
+        move(1, 102f, 101f) // small jitter while holding: still a tap-hold candidate
+        assertEquals(emptyList<String>(), drags)
+
+        now = 600L // past the 500ms hold threshold
+        move(1, 130f, 110f)
+        assertEquals(listOf("start"), drags)
+
+        // Further moves keep dragging (still emitting cursor deltas) and
+        // must not re-press.
+        move(1, 150f, 120f)
+        assertEquals(listOf("start"), drags)
+
+        up(1, 150f, 120f)
+        assertEquals(listOf("start", "end"), drags)
+        assertEquals(listOf(2f to 1f, 28f to 9f, 20f to 10f), moves)
+        // A drag is not a tap: no click on release.
+        assertEquals(emptyList<String>(), clicks)
+    }
+
+    @Test
+    fun `movement beyond the slop before the hold threshold never starts a drag`() {
+        down(1, 100f, 100f)
+        move(1, 130f, 100f) // beyond the slop almost immediately: plain cursor move
+        now = 600L
+        move(1, 160f, 100f)
+        up(1, 160f, 100f)
+
+        assertEquals(emptyList<String>(), drags)
+        assertEquals(emptyList<String>(), clicks)
+        assertEquals(listOf(30f to 0f, 30f to 0f), moves)
+    }
+
+    @Test
+    fun `holding still past the threshold and lifting without moving neither drags nor clicks`() {
+        down(1, 100f, 100f)
+        now = 600L
+        up(1, 100f, 100f)
+
+        assertEquals(emptyList<String>(), drags)
+        assertEquals(emptyList<String>(), clicks)
+    }
+
+    @Test
+    fun `resetting mid-drag releases the held button exactly once`() {
+        down(1, 100f, 100f)
+        now = 600L
+        move(1, 120f, 100f)
+        assertEquals(listOf("start"), drags)
+
+        gestures.reset()
+        gestures.reset()
+
+        assertEquals(listOf("start", "end"), drags)
+    }
+
+    @Test
+    fun `a second finger landing during a tap-hold drag does not scroll or end the drag`() {
+        down(1, 100f, 100f)
+        now = 600L
+        move(1, 120f, 100f)
+        assertEquals(listOf("start"), drags)
+
+        down(2, 200f, 200f)
+        move(2, 200f, 260f)
+        move(1, 140f, 100f)
+        assertEquals(emptyList<Float>(), scrolls)
+        assertEquals(listOf("start"), drags)
+
+        up(2, 200f, 260f)
+        assertEquals(listOf("start"), drags)
+        up(1, 140f, 100f)
+
+        assertEquals(listOf("start", "end"), drags)
+        assertEquals(listOf(20f to 0f, 20f to 0f), moves)
+        assertEquals(emptyList<String>(), clicks)
+    }
+
+    @Test
+    fun `a second finger landing before the hold threshold cancels the tap-hold`() {
+        down(1, 100f, 100f)
+        now = 100L
+        down(2, 140f, 110f)
+        now = 600L
+        move(1, 101f, 130f)
+        move(2, 141f, 140f) // centroid travels far past the scroll slop
+        up(1, 101f, 130f)
+        up(2, 141f, 140f)
+
+        assertEquals(emptyList<String>(), drags)
+        assertEquals(emptyList<String>(), clicks)
     }
 
     @Test

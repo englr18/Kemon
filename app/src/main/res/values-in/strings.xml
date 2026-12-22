@@ -61,6 +61,7 @@
     <string name="touchpad_open">Papan sentuh</string>
     <string name="touchpad_hint">Ketuk untuk klik · Ketuk dua jari untuk klik kanan</string>
     <string name="touchpad_scroll_hint">Geser dua jari untuk menelusuri</string>
+    <string name="touchpad_drag_hint">Tekan dan tahan, lalu seret untuk memilih atau memindahkan jendela</string>
     <string name="touchpad_left_click">Klik kiri</string>
     <string name="touchpad_right_click">Klik kanan</string>
     <string name="touchpad_hold_to_drag">Tahan: seret</string>

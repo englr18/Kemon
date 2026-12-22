@@ -54,8 +54,10 @@ import kotlin.math.roundToInt
  * in the middle, and left/right buttons below it.
  *
  * Gestures: one-finger movement, tap for left click, two-finger tap for
- * right click, two-finger drag to scroll. Movement and scroll leave on the
- * encrypted UDP channel batched per frame; clicks on the control channel.
+ * right click, two-finger drag to scroll, and tap-hold then drag for
+ * click-and-drag (FR-06; the left button below held while dragging works
+ * too). Movement and scroll leave on the encrypted UDP channel batched per
+ * frame; click and drag button events on the reliable control channel.
  */
 @Composable
 fun TouchpadScreen(
@@ -175,6 +177,7 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
             oneFingerTapTimeoutMs = ONE_FINGER_TAP_TIMEOUT_MS,
             twoFingerTapTimeoutMs = TWO_FINGER_TAP_TIMEOUT_MS,
             scrollActivationSlopPx = scrollActivationSlopPx,
+            dragHoldTimeoutMs = DRAG_HOLD_TIMEOUT_MS,
             onMove = { dx, dy -> transport?.move(dx.roundToInt(), dy.roundToInt()) },
             onTapLeft = {
                 transport?.mouseButton(MouseButton.Left, true)
@@ -185,6 +188,10 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
                 transport?.mouseButton(MouseButton.Right, false)
             },
             onScroll = { dY -> transport?.scroll(dY.roundToInt()) },
+            // FR-06: tap-hold drag presses/releases the left button on the
+            // reliable control channel, exactly like the button below.
+            onDragStart = { transport?.mouseButton(MouseButton.Left, true) },
+            onDragEnd = { transport?.mouseButton(MouseButton.Left, false) },
         )
     }
 
@@ -193,32 +200,38 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
             .clip(shape)
             .border(1.dp, colors.outlineVariant, shape)
             .pointerInput(transport) {
-                awaitEachGesture {
-                    // Whatever ended the previous gesture (cancel, disposal),
-                    // a new gesture starts from a clean slate.
-                    gestures.reset()
-                    val first = awaitFirstDown(requireUnconsumed = false)
-                    gestures.onDown(first.id.value.toInt(), first.position.x, first.position.y)
-                    var pressed = setOf(first.id.value.toInt())
-                    while (pressed.isNotEmpty()) {
-                        val event = awaitPointerEvent()
-                        for (change in event.changes) {
-                            val id = change.id.value.toInt()
-                            when {
-                                change.pressed && id !in pressed -> {
-                                    pressed += id
-                                    gestures.onDown(id, change.position.x, change.position.y)
-                                }
-                                !change.pressed && id in pressed -> {
-                                    pressed -= id
-                                    gestures.onUp(id, change.position.x, change.position.y)
-                                }
-                                change.pressed -> {
-                                    gestures.onMove(id, change.position.x, change.position.y)
+                // Disposal or cancellation mid-drag runs this finally:
+                // reset() releases a held FR-06 drag button (no-op otherwise).
+                try {
+                    awaitEachGesture {
+                        // Whatever ended the previous gesture (cancel, disposal),
+                        // a new gesture starts from a clean slate.
+                        gestures.reset()
+                        val first = awaitFirstDown(requireUnconsumed = false)
+                        gestures.onDown(first.id.value.toInt(), first.position.x, first.position.y)
+                        var pressed = setOf(first.id.value.toInt())
+                        while (pressed.isNotEmpty()) {
+                            val event = awaitPointerEvent()
+                            for (change in event.changes) {
+                                val id = change.id.value.toInt()
+                                when {
+                                    change.pressed && id !in pressed -> {
+                                        pressed += id
+                                        gestures.onDown(id, change.position.x, change.position.y)
+                                    }
+                                    !change.pressed && id in pressed -> {
+                                        pressed -= id
+                                        gestures.onUp(id, change.position.x, change.position.y)
+                                    }
+                                    change.pressed -> {
+                                        gestures.onMove(id, change.position.x, change.position.y)
+                                    }
                                 }
                             }
                         }
                     }
+                } finally {
+                    gestures.reset()
                 }
             },
         shape = shape,
@@ -257,6 +270,12 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
             )
             Text(
                 text = stringResource(R.string.touchpad_scroll_hint),
+                style = KemonTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.touchpad_drag_hint),
                 style = KemonTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -376,3 +395,10 @@ private const val ONE_FINGER_TAP_TIMEOUT_MS = 250L
  * own, larger value.
  */
 private const val TWO_FINGER_TAP_TIMEOUT_MS = 350L
+
+/**
+ * FR-06 tap-hold threshold: hold one finger still this long, then drag —
+ * the left button stays pressed for the drag (text selection, dragging
+ * windows) and releases on lift.
+ */
+private const val DRAG_HOLD_TIMEOUT_MS = 500L

@@ -62,6 +62,7 @@
     <string name="touchpad_open">Touchpad</string>
     <string name="touchpad_hint">Tap to click · Two-finger tap for right click</string>
     <string name="touchpad_scroll_hint">Two-finger drag to scroll</string>
+    <string name="touchpad_drag_hint">Press and hold, then drag to select or move windows</string>
     <string name="touchpad_left_click">Left click</string>
     <string name="touchpad_right_click">Right click</string>
     <string name="touchpad_hold_to_drag">Hold: drag</string>
