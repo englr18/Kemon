@@ -63,12 +63,14 @@ class SessionService : Service() {
     private lateinit var store: SharedPreferencesPairedDeviceStore
     private lateinit var identity: DeviceIdentity
     private lateinit var settings: SharedPreferencesSettingsStore
+    private lateinit var suppression: SharedPreferencesSessionSuppression
 
     override fun onCreate() {
         super.onCreate()
         store = SharedPreferencesPairedDeviceStore(this)
         identity = DeviceIdentity.loadOrCreate(this, phoneDisplayName())
         settings = SharedPreferencesSettingsStore(this)
+        suppression = SharedPreferencesSessionSuppression(this)
         SessionNotifications.ensureChannel(this)
     }
 
@@ -89,8 +91,19 @@ class SessionService : Service() {
             // header overflow / Paired-row tickets). A start must never run
             // while suppressed unless it is itself the explicit Connect that
             // clears the suppression — [connect] does that before starting.
-            if (SharedPreferencesSessionSuppression(this).isExplicitlyDisconnected) {
+            // The start arrived via startForegroundService, so the service
+            // must call startForeground before stopping itself (C3).
+            if (suppression.isExplicitlyDisconnected) {
+                startForegroundWith(
+                    SessionNotifications.build(
+                        this,
+                        SessionStatus.Disconnected,
+                        connectedHost = null,
+                    ),
+                )
                 setStatus(SessionStatus.Disconnected)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
                 return START_NOT_STICKY
             }
         }
@@ -120,8 +133,12 @@ class SessionService : Service() {
         while (scope?.isActive == true) {
             // FR-04 reconnects the last-used Paired Device on app open.
             val device = store.all().maxByOrNull { it.lastUsedAtMs ?: it.createdAtMs } ?: run {
-                // No Paired Device: the Disconnected entry condition (UX-SPEC section 2).
+                // No Paired Device: the Disconnected entry condition
+                // (UX-SPEC section 2). Nothing to reconnect to — stop the
+                // foreground service instead of posting a terminal state
+                // forever (C4).
                 setStatus(SessionStatus.Disconnected)
+                stopSelf()
                 return
             }
             setStatus(SessionStatus.Reconnecting)
@@ -281,7 +298,7 @@ class SessionService : Service() {
      */
     private fun stopSession(suppressed: Boolean) {
         if (suppressed) {
-            SharedPreferencesSessionSuppression(this).isExplicitlyDisconnected = true
+            suppression.isExplicitlyDisconnected = true
         }
         scope?.cancel()
         scope = null
@@ -342,7 +359,7 @@ class SessionService : Service() {
 
         /**
          * FR-05: the live Session's input transport, published while the
-         * Session lives and `null` while reconnecting or idle. The touchpad
+         * Session lives and `null` while reconnecting or disconnected. The touchpad
          * UI writes through it; a new Session starts with a fresh one.
          */
         val input: StateFlow<InputTransport?> = _input.asStateFlow()
@@ -400,11 +417,5 @@ class SessionService : Service() {
         /** Suppression state readable at launch/UI (UX-SPEC section 2, Q1). */
         fun isExplicitlyDisconnected(context: Context): Boolean =
             SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected
-
-        /**
-         * Stop the loop from the notification action or the UI. Legacy alias
-         * of the explicit Disconnect path (UX-SPEC section 2, Q4): suppressing.
-         */
-        fun stop(context: Context) = disconnect(context)
     }
 }

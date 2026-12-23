@@ -22,7 +22,7 @@ interface SessionSuppression {
 /** SharedPreferences-backed suppression; survives process death and relaunch. */
 class SharedPreferencesSessionSuppression(context: Context) : SessionSuppression {
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
 
     override var isExplicitlyDisconnected: Boolean
         get() = prefs.getBoolean(KEY_EXPLICIT_DISCONNECT, false)
@@ -31,7 +31,9 @@ class SharedPreferencesSessionSuppression(context: Context) : SessionSuppression
         }
 
     companion object {
-        private const val PREFS = "kemon_session"
         private const val KEY_EXPLICIT_DISCONNECT = "explicitly_disconnected"
     }
 }
+
+/** The one SharedPreferences file owning Session flags (suppression + prompt). */
+const val SESSION_PREFS_NAME = "kemon_session"

@@ -14,12 +14,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
@@ -36,6 +34,36 @@ import id.kemon.ui.theme.KemonTheme
 import id.kemon.ui.touchpad.TouchpadScreen
 
 class MainActivity : ComponentActivity() {
+    /**
+     * UX-SPEC review fix 11: the POST_NOTIFICATIONS permission is requested
+     * at the first Session start only — never on plain app launch — and once
+     * ever. [startSession] is the single funnel every Session start goes
+     * through (launch auto-open, pairing success, Paired-row tap, Devices-card
+     * Connect), so the first-ever start prompts here and records it in the
+     * result callback; denial does not block the Session, and in-app
+     * Disconnect stays the stop path.
+     */
+    private var requestNotifications: androidx.activity.result.ActivityResultLauncher<String>? =
+        null
+
+    private fun startSession() {
+        SessionService.start(this)
+        promptNotificationsOnce()
+    }
+
+    private fun promptNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (NotificationPermissionPrompt.hasBeenPrompted(this)) return
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        requestNotifications?.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -52,18 +80,13 @@ class MainActivity : ComponentActivity() {
                 NotificationPermissionPrompt.hasBeenPrompted(this),
         )
         if (launchPlan.startSessionService) {
-            SessionService.start(this)
+            startSession()
         }
 
-        // UX-SPEC review fix 11: the notification permission is requested at
-        // the first Session start only — never on plain app launch — and once
-        // ever. Denial does not block the Session; in-app Disconnect stays
-        // the stop path (the notification Stop exists only when granted).
-        val requestNotifications =
-            registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-        if (launchPlan.requestNotificationPermission) {
-            NotificationPermissionPrompt.markPrompted(this)
-        }
+        requestNotifications =
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+                NotificationPermissionPrompt.markPrompted(this)
+            }
 
         setContent {
             KemonTheme {
@@ -71,16 +94,12 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    if (launchPlan.requestNotificationPermission &&
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(
-                            this@MainActivity,
-                            Manifest.permission.POST_NOTIFICATIONS,
-                        ) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        LaunchedEffect(Unit) {
-                            requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
+                    // UX-SPEC review fix 11 (second half): a process death
+                    // between the launch start and the composition must not
+                    // lose the first-Session-start prompt — fire it once the
+                    // UI is up (the launcher callback records it).
+                    if (launchPlan.requestNotificationPermission) {
+                        LaunchedEffect(Unit) { promptNotificationsOnce() }
                     }
 
                     // UX-SPEC section 1 (Q1): rotation/process death restores
@@ -107,8 +126,10 @@ class MainActivity : ComponentActivity() {
                                 // UX-SPEC section 2 (Q23): a Paired-row tap is
                                 // an explicit Connect — it clears suppression.
                                 SessionService.connect(this@MainActivity)
+                                promptNotificationsOnce()
                                 screen = Screen.Touchpad
                             },
+                            onSessionConnect = { promptNotificationsOnce() },
                             viewModel = deviceListViewModel,
                         )
 
@@ -132,7 +153,10 @@ class MainActivity : ComponentActivity() {
                                 onPaired = {
                                     // Pairing success advances to the Touchpad
                                     // (UX-SPEC section 5) as an explicit Connect.
+                                    // On a fresh install this IS the first
+                                    // Session start — prompt here (review fix 11).
                                     SessionService.connect(this@MainActivity)
+                                    promptNotificationsOnce()
                                     screen = Screen.Touchpad
                                 },
                             )

@@ -1,7 +1,9 @@
 package id.kemon
 
+import androidx.compose.runtime.saveable.Saver
+
 /** The screen stack; a manual entry and a discovered row end in the same Pairing flow. */
-sealed interface Screen {
+internal sealed interface Screen {
     data object Devices : Screen
     data object Manual : Screen
     data class Pairing(val host: String, val port: Int) : Screen
@@ -15,13 +17,14 @@ sealed interface Screen {
  * Devices. The encoding is a flat list of Bundle-safe primitives so it can
  * ride `rememberSaveable` directly.
  */
-object ScreenSaver {
+internal object ScreenSaver {
     private const val TAG_DEVICES = "devices"
     private const val TAG_MANUAL = "manual"
     private const val TAG_PAIRING = "pairing"
     private const val TAG_TOUCHPAD = "touchpad"
     private const val TAG_SETTINGS = "settings"
 
+    /** Encodes [screen] to Bundle-safe saved-state primitives. */
     fun encode(screen: Screen): List<Any?> = when (screen) {
         Screen.Devices -> listOf(TAG_DEVICES)
         Screen.Manual -> listOf(TAG_MANUAL)
@@ -30,6 +33,7 @@ object ScreenSaver {
         is Screen.Settings -> listOf(TAG_SETTINGS, screen.returnToTouchpad)
     }
 
+    /** Decodes saved state from [encode]; unknown encodings fall back to Devices. */
     fun decode(saved: List<*>?): Screen = when (saved?.firstOrNull()) {
         TAG_MANUAL -> Screen.Manual
         TAG_TOUCHPAD -> Screen.Touchpad
@@ -45,9 +49,8 @@ object ScreenSaver {
     }
 
     /** Compose saver bridging [encode]/[decode] for `rememberSaveable`. */
-    val Saver: androidx.compose.runtime.saveable.Saver<Screen, List<Any?>> =
-        androidx.compose.runtime.saveable.Saver(
-            save = { encode(it) },
-            restore = { decode(it) },
-        )
+    val Saver: Saver<Screen, List<Any?>> = Saver(
+        save = { encode(it) },
+        restore = { decode(it) },
+    )
 }

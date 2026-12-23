@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.kemon.R
 import id.kemon.input.InputTransport
@@ -92,7 +94,9 @@ fun TouchpadScreen(
     val status by SessionService.status.collectAsState()
     val host by SessionService.connectedHost.collectAsState()
     val transport by SessionService.input.collectAsState()
-    var keyboardMode by remember { mutableStateOf(false) }
+    // UX-SPEC section 1 (Q1): rotation/process death restores the mode the
+    // user was in — A8 (Keyboard) is a distinct screen from A7 (Touchpad).
+    var keyboardMode by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
@@ -187,6 +191,10 @@ private fun TouchpadHeader(
                 text = host ?: stringResource(R.string.app_name),
                 style = KemonTheme.typography.titleMedium,
                 color = KemonTheme.colors.onSurface,
+                // UX-SPEC section 2 (Q3): detail text next to the badge is
+                // single-line too — it must never squeeze or wrap the badge.
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             KemonStatusBadge(status = ui, label = label)
         }

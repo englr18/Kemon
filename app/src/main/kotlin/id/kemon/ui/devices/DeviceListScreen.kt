@@ -58,6 +58,8 @@ fun DeviceListScreen(
     onPair: (DiscoveredPc) -> Unit = {},
     onAddManual: () -> Unit = {},
     onOpenTouchpad: () -> Unit = {},
+    /** UX-SPEC review fix 11: the Devices-card Connect is a Session start too. */
+    onSessionConnect: () -> Unit = {},
     viewModel: DeviceListViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -84,7 +86,7 @@ fun DeviceListScreen(
             verticalArrangement = Arrangement.spacedBy(KemonDimens.Section),
         ) {
             DeviceListHeader()
-            SessionStatusCard()
+            SessionStatusCard(onConnect = onSessionConnect)
             if (batteryNeeded) {
                 BatteryBanner()
             }
@@ -110,7 +112,7 @@ fun DeviceListScreen(
 
 /** The reconnect service's state, always visible while a Session may run. */
 @Composable
-private fun SessionStatusCard() {
+private fun SessionStatusCard(onConnect: () -> Unit = {}) {
     val status by SessionService.status.collectAsState()
     val connectedHost by SessionService.connectedHost.collectAsState()
     val context = LocalContext.current
@@ -159,7 +161,10 @@ private fun SessionStatusCard() {
                 if (status == SessionStatus.Disconnected) {
                     KemonButton(
                         text = stringResource(R.string.session_action_connect),
-                        onClick = { SessionService.connect(context) },
+                        onClick = {
+                            SessionService.connect(context)
+                            onConnect()
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

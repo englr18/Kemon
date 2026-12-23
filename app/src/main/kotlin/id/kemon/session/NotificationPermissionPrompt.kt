@@ -10,7 +10,6 @@ import android.content.SharedPreferences
  * the Session fully usable — the in-app Disconnect remains the stop path.
  */
 object NotificationPermissionPrompt {
-    private const val PREFS = "kemon_session"
     private const val KEY_PROMPTED = "notification_permission_prompted"
 
     fun hasBeenPrompted(context: Context): Boolean = prefs(context).getBoolean(KEY_PROMPTED, false)
@@ -20,5 +19,5 @@ object NotificationPermissionPrompt {
     }
 
     private fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
 }
