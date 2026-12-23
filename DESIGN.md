@@ -9,7 +9,7 @@ Kemon turns an Android phone into a low-latency, encrypted wireless keyboard and
 
 ## Colors
 
-The palette pairs **Sage Canvas** (`#E8EBE6`) and **Pure White Cards** (`#FFFFFF`) with **Botanical Lime** (`#9FE870` primary paired with `#163300` forest ink) and soft lime-pale tints (`#E2F6D5` with `#163300` text). Primary lime is reserved strictly for CTAs and active states; connection status uses its own positive green (`#2EAD4B`). In dark mode (selectable in Settings), surfaces flip to deep olive-black (`#0E0F0C` canvas, `#181A15` cards) with sage-white ink (`#E8EBE6`) and vivid lime (`#9FE870`) accents on deep forest containers (`#163300`).
+The palette pairs **Sage Canvas** (`#E8EBE6`) and **Pure White Cards** (`#FFFFFF`) with **Botanical Lime** (`#9FE870` primary paired with `#163300` forest ink) and soft lime-pale tints (`#E2F6D5` with `#163300` text). Primary lime is reserved strictly for CTAs and active states; connection status uses its own positive green (`#2EAD4B`). In dark mode (follows the system setting in 1.0; no in-app theme selector until 1.1), surfaces flip to deep olive-black (`#0E0F0C` canvas, `#181A15` cards) with sage-white ink (`#E8EBE6`) and vivid lime (`#9FE870`) accents on deep forest containers (`#163300`).
 
 ```yaml
 colors:
