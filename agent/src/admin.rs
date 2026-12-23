@@ -330,9 +330,17 @@ fn handle_connection(
     let mut buf = [0u8; 1024];
     // Read until the form body is complete (headers + Content-Length) or
     // the cap is reached. Our forms are tiny, but a browser may split the
-    // request across TCP segments.
+    // request across TCP segments. A read timeout means the request is
+    // stalled: Windows surfaces it as TimedOut, Linux as WouldBlock
+    // (EAGAIN) -- both just end this read (the `?` would otherwise drop
+    // the connection with nothing written, which is also fine, but the
+    // explicit branch keeps the behaviour identical on both platforms).
     loop {
-        let n = stream.read(&mut buf)?;
+        let n = match stream.read(&mut buf) {
+            Ok(n) => n,
+            Err(error) if crate::control::is_poll_timeout(&error) => break,
+            Err(error) => return Err(error),
+        };
         if n == 0 {
             break;
         }

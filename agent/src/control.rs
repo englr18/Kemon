@@ -46,6 +46,24 @@ fn session_timed_out(token: Option<SessionToken>, last_seen_ms: u128, now: u128)
     token.is_some() && now.saturating_sub(last_seen_ms) >= SESSION_IDLE_TIMEOUT_MS
 }
 
+/// True when a socket read error is just the poll tick expiring -- no data
+/// arrived within [READ_POLL_INTERVAL], so the serve loop re-checks
+/// Pause/revocation/expiry/idle conditions and keeps serving the same
+/// connection.
+///
+/// The same timeout surfaces differently per platform: Windows reports
+/// `ErrorKind::TimedOut`, Linux reports `ErrorKind::WouldBlock` (EAGAIN).
+/// Before this was classified, the first idle poll after the pairing
+/// dialog ended the Linux control connection (`control connection ended:
+/// Io(WouldBlock)`) and the Phone's code submission failed with
+/// `unexpected-reply` (issue #13, Fedora GNOME Wayland lab).
+pub(crate) fn is_poll_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum Inbound {
@@ -1466,7 +1484,7 @@ fn serve_connection(
             match conn.read_tls(&mut stream) {
                 Ok(0) => break,
                 Ok(_) => last_seen_ms = now_ms(),
-                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                Err(error) if is_poll_timeout(&error) => {
                     // FR-10 Pause: stop serving a paused connection at the
                     // next poll instead of idling on its socket; the drop
                     // guard below ends its Session (already ended by
@@ -2403,6 +2421,29 @@ mod tests {
         drop(stream);
         server.stop();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn poll_timeouts_are_non_fatal_on_both_platforms_but_real_io_errors_are_fatal() {
+        // Issue #13 lab regression (Fedora GNOME Wayland): a socket read
+        // timeout surfaces as TimedOut on Windows but WouldBlock (EAGAIN)
+        // on Linux. Both are the same poll tick and must be non-fatal --
+        // the serve loop re-checks Pause/revocation/expiry/idle and keeps
+        // serving the connection. A real I/O error stays fatal.
+        for kind in [std::io::ErrorKind::TimedOut, std::io::ErrorKind::WouldBlock] {
+            let error = std::io::Error::from(kind);
+            assert_eq!(error.kind(), kind, "test fixture kind");
+            assert!(is_poll_timeout(&error), "{kind:?} is a poll tick");
+        }
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::ConnectionAborted,
+            std::io::ErrorKind::BrokenPipe,
+            std::io::ErrorKind::InvalidData,
+        ] {
+            let error = std::io::Error::from(kind);
+            assert!(!is_poll_timeout(&error), "{kind:?} must stay fatal");
+        }
     }
 
     #[test]
