@@ -33,3 +33,24 @@ rand = "0.8"
 [dev-dependencies]
 # Decodes the rendered PNG in tests to prove the QR is actually scannable.
 quircs = "0.10"
+
+# FR-12 Linux injection (SPEC section 7, ADR-0003). Target-scoped so the
+# Windows build is unchanged and the pure decision logic in
+# `injector::linux` / `linux_keys` stays testable everywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+# XTest on X11: pure-Rust X11 client (no libXtst C linkage).
+x11rb = { version = "0.14", features = ["xtest"] }
+# Wayland: RemoteDesktop portal v2 + ConnectToEIS via ashpd (the same
+# versions the #16 spike proved on GNOME/KDE), pure-Rust `reis` EIS client
+# (no C libei), and xkbcommon for the compositor-provided keymap.
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "remote_desktop", "screencast"] }
+reis = { version = "0.7.1", features = ["tokio"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "time"] }
+futures-util = "0.3"
+enumflags2 = "0.7"
+xkbcommon = "0.8"
+rustix = { version = "1", features = ["fs", "time"] }
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+# uinput opt-in fallback: a virtual evdev device (requires /dev/uinput
+# access — root or a udev rule; documented in the README).
+evdev = "0.13"

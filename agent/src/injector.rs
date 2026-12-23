@@ -1,10 +1,11 @@
 //! FR-05 input injection seam: the platform-neutral last step after a control
 //! or movement event has been accepted from a Paired Device (SPEC section 7).
 //!
-//! Windows is the 1.0 slice implemented here (`SendInput` at user level,
-//! ADR-0002); Linux (XTest / portal EIS) reuses this same seam later. Held
-//! inputs are tracked in [`crate::session`] as `u32` ids so that losing a
-//! Session can release them.
+//! Windows uses `SendInput` at user level (ADR-0002). Linux (FR-12) reuses
+//! this same seam: XTest on X11, the RemoteDesktop portal + EIS on Wayland,
+//! with `uinput` as the documented opt-in fallback (ADR-0003). The backend
+//! choice lives in [`crate::injector::linux`]. Held inputs are tracked in
+//! [`crate::session`] as `u32` ids so that losing a Session can release them.
 
 /// A mouse button. The discriminant doubles as the [`crate::session`]
 /// held-input id, so it must be stable and non-zero (`0` is "no session").
@@ -239,6 +240,13 @@ impl std::fmt::Debug for InputEvent {
 /// non-blocking: movement arrives at up to 120 updates per second.
 pub trait InputInjector: Send + Sync {
     fn inject(&self, event: InputEvent);
+
+    /// FR-12: the live tray error when injection is blocked (e.g. denied or
+    /// revoked Wayland consent), or `None` while input flows. Queried from
+    /// the tray snapshot; must stay cheap.
+    fn status_error(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Test double that records every event instead of touching the OS.
@@ -271,10 +279,10 @@ impl InputInjector for RecordingInjector {
 #[cfg(windows)]
 pub mod windows;
 
-/// The same seam on platforms whose slice is still to come (XTest / portal
-/// EIS, ADR-0003). Input is accepted by the protocol but goes nowhere yet,
-/// loudly rather than silently.
-#[cfg(not(windows))]
+/// The same seam off Windows/Linux: platforms Kemon 1.0 does not ship.
+/// Input is accepted by the protocol but goes nowhere, loudly rather than
+/// silently.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub mod windows {
     use crate::injector::{InputEvent, InputInjector};
 
@@ -282,7 +290,7 @@ pub mod windows {
 
     impl SendInputInjector {
         pub fn new() -> Self {
-            eprintln!("input injection is not implemented on this platform yet (Linux slice is a later FR)");
+            eprintln!("input injection is not implemented on this platform yet");
             Self
         }
     }
@@ -295,6 +303,12 @@ pub mod windows {
         }
     }
 }
+
+/// FR-12 Linux injection (SPEC section 7, ADR-0003): XTest on X11, portal
+/// EIS on Wayland, `uinput` opt-in fallback. The pure key tables live in
+/// `linux_keys` on every platform so they are unit-tested everywhere.
+pub mod linux;
+pub mod linux_keys;
 
 #[cfg(test)]
 mod tests {

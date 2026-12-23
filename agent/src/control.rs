@@ -437,6 +437,10 @@ pub struct Shared {
     /// The platform injection seam (FR-05). Registered once at startup;
     /// tests install a [`crate::injector::RecordingInjector`].
     pub injector: Mutex<Option<Arc<dyn InputInjector>>>,
+    /// FR-12: the registered injector's live tray error (e.g. denied/revoked
+    /// Wayland consent), refreshed by `injector_error()` from the injector's
+    /// own status so the tray snapshot stays platform-neutral.
+    pub injector_error_msg: Mutex<Option<String>>,
     /// FR-10 Pause: while true the agent stops listening and accepting
     /// input (the tray also withdraws the advertisement and stops the
     /// servers). Paired Devices are kept.
@@ -457,6 +461,7 @@ impl Shared {
             on_paired: Mutex::new(Vec::new()),
             injector_calls: Mutex::new(0),
             injector: Mutex::new(None),
+            injector_error_msg: Mutex::new(None),
             paused: AtomicBool::new(false),
         }
     }
@@ -501,7 +506,24 @@ impl Shared {
             pairing_open,
             active_device_id,
             paired,
+            injector_error: self.injector_error(),
         }
+    }
+
+    /// FR-12: the registered injector's current tray error, if any. The
+    /// injector slot itself is the live source (the EIS worker updates its
+    /// own state on consent loss); this mirrors it into `injector_error_msg`
+    /// for the snapshot. Cheap and lock-order-safe: the injector lock is
+    /// taken only here and in `inject`, never nested inside another lock.
+    pub fn injector_error(&self) -> Option<String> {
+        let error = {
+            let guard = self.injector.lock().unwrap();
+            guard
+                .as_ref()
+                .and_then(|injector| injector.status_error())
+        };
+        *self.injector_error_msg.lock().unwrap() = error.clone();
+        error
     }
 
     /// Called by the tray's explicit "Show pairing code" action only.

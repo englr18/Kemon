@@ -19,6 +19,10 @@ pub struct TraySnapshot {
     pub active_device_id: Option<[u8; 32]>,
     /// Every Paired Device on this PC.
     pub paired: Vec<PairedDevice>,
+    /// FR-12: a live injection error (e.g. denied/revoked Wayland consent).
+    /// Session/connection state keeps deriving as before, but the tray
+    /// surfaces the error instead of claiming input works.
+    pub injector_error: Option<String>,
 }
 
 /// The FR-10 connection status shown by the tray icon.
@@ -32,6 +36,9 @@ pub enum AgentStatus {
     Connected { display_name: String },
     /// The agent is paused from the tray.
     Paused,
+    /// FR-12: injection is blocked (e.g. Wayland consent denied/revoked);
+    /// input goes nowhere until the user fixes it.
+    InjectorError { message: String },
 }
 
 impl AgentStatus {
@@ -44,6 +51,7 @@ impl AgentStatus {
                 format!("Status: Connected to {display_name}")
             }
             AgentStatus::Paused => "Status: Paused".into(),
+            AgentStatus::InjectorError { message } => format!("Status: Input unavailable — {message}"),
         }
     }
 
@@ -56,18 +64,21 @@ impl AgentStatus {
                 format!("connected to {display_name}")
             }
             AgentStatus::Paused => "paused".to_owned(),
+            AgentStatus::InjectorError { message } => format!("input unavailable: {message}"),
         };
         format!("{pc_name} (port {port}) — {state}")
     }
 
     /// Solid RGBA colour standing in for the real icon artwork: green when
-    /// connected, amber while pairing, grey-blue waiting, red paused.
+    /// connected, amber while pairing, grey-blue waiting, red paused,
+    /// red-orange when input is unavailable.
     pub fn icon_rgb(&self) -> [u8; 3] {
         match self {
             AgentStatus::Waiting => [0x3F, 0x51, 0xB5],
             AgentStatus::Pairing => [0xF9, 0xA8, 0x25],
             AgentStatus::Connected { .. } => [0x2E, 0x7D, 0x32],
             AgentStatus::Paused => [0xC6, 0x28, 0x28],
+            AgentStatus::InjectorError { .. } => [0xE6, 0x51, 0x00],
         }
     }
 }
@@ -76,9 +87,20 @@ impl AgentStatus {
 /// Pairing Attempt (the attempt may still be open for a second Phone while
 /// the first is connected), and Paused outranks both: while paused the
 /// servers are stopped, so nothing can be connected or pairing.
+///
+/// FR-12: a live injector error outranks everything except Paused — the
+/// tray must say input is unavailable (e.g. Wayland consent denied or
+/// revoked) instead of claiming a connection is working.
 pub fn derive_status(snapshot: &TraySnapshot) -> AgentStatus {
     if snapshot.paused {
         return AgentStatus::Paused;
+    }
+    if let Some(message) = &snapshot.injector_error {
+        if !message.trim().is_empty() {
+            return AgentStatus::InjectorError {
+                message: message.clone(),
+            };
+        }
     }
     if let Some(device_id) = &snapshot.active_device_id {
         let display_name = snapshot
@@ -190,6 +212,23 @@ mod tests {
             pairing_open,
             active_device_id: active,
             paired,
+            injector_error: None,
+        }
+    }
+
+    fn snapshot_with_error(
+        paused: bool,
+        pairing_open: bool,
+        active: Option<[u8; 32]>,
+        paired: Vec<PairedDevice>,
+        injector_error: Option<String>,
+    ) -> TraySnapshot {
+        TraySnapshot {
+            paused,
+            pairing_open,
+            active_device_id: active,
+            paired,
+            injector_error,
         }
     }
 
@@ -275,6 +314,54 @@ mod tests {
         assert!(html.contains("Galaxy"));
         assert!(html.contains("(connected)"));
         assert!(html.contains("Paired devices"));
+    }
+
+    #[test]
+    fn an_injector_error_outranks_connected_and_pairing() {
+        // FR-12 (SPEC section 7): denied/revoked Wayland consent is a clear
+        // tray error — the tray must not claim "Connected" while input goes
+        // nowhere.
+        let phone = device("Pixel 8", b"phone cert");
+        let status = derive_status(&snapshot_with_error(
+            false,
+            true,
+            Some(phone.device_id),
+            vec![phone],
+            Some("Wayland input permission was denied".into()),
+        ));
+        assert_eq!(
+            status,
+            AgentStatus::InjectorError {
+                message: "Wayland input permission was denied".into()
+            }
+        );
+        assert_eq!(
+            status.label(),
+            "Status: Input unavailable — Wayland input permission was denied"
+        );
+        assert_eq!(
+            status.tooltip("Living Room PC", 47840),
+            "Living Room PC (port 47840) — input unavailable: Wayland input permission was denied"
+        );
+        assert_eq!(status.icon_rgb(), [0xE6, 0x51, 0x00]);
+    }
+
+    #[test]
+    fn paused_still_outranks_an_injector_error() {
+        let status = derive_status(&snapshot_with_error(
+            true,
+            false,
+            None,
+            vec![],
+            Some("Wayland input permission was revoked".into()),
+        ));
+        assert_eq!(status, AgentStatus::Paused);
+    }
+
+    #[test]
+    fn an_empty_injector_error_is_no_error() {
+        let status = derive_status(&snapshot_with_error(false, false, None, vec![], Some("  ".into())));
+        assert_eq!(status, AgentStatus::Waiting);
     }
 
     #[test]

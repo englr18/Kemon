@@ -111,6 +111,34 @@ The Linux tray uses the StatusNotifierItem (D-Bus) backend, so it works on both 
 without GTK development packages at build time. KDE shows the icon natively; GNOME needs the
 "AppIndicator and KStatusNotifierItem Support" shell extension for the icon to be visible.
 
+### Linux input injection (FR-12, SPEC section 7)
+
+Per [ADR-0003](./docs/adr/0003-linux-input-injection-xtest-on-x11-portal-eis-on-wayland.md):
+
+- **X11** — XTest is the primary path. Unicode text is typed through the X
+  keyboard mapping: existing keysyms are used directly, and characters with
+  no key are temporarily bound to a spare keycode (the classic Xdotool
+  approach), restored immediately afterwards.
+- **Wayland** — the XDG RemoteDesktop portal v2 via `ConnectToEIS`, with the
+  pure-Rust `reis` client (the agent does not link C libei). You approve a
+  one-time consent dialog; the permission is persisted
+  (`persist_mode`/`restore_token`) so reconnects do not re-prompt. Denying
+  or revoking that consent shows a clear tray error ("Status: Input
+  unavailable — …") and stops injection — it never silently falls back.
+  Text goes through `ei_text.utf8` where the compositor offers it
+  (libei 1.6+), otherwise through the compositor-provided keymap.
+- **`uinput` fallback (opt-in only)** — set `KEMON_UINPUT=1` to allow a
+  virtual evdev device as the fallback: on X11 for apps that ignore
+  synthetic XTest events, and on Wayland only for compositors without
+  portal v2. `uinput` needs write access to `/dev/uinput` — run the agent
+  as root or add a udev rule (e.g.
+  `KERNEL=="uinput", GROUP="input", MODE="0660"` plus membership in the
+  `input` group). Without the opt-in, `uinput` is never used.
+
+Session detection honours `KEMON_SESSION=x11|wayland` for testing; otherwise
+Wayland wins when `WAYLAND_DISPLAY` is set (GNOME/KDE Wayland sessions also
+export `DISPLAY` for XWayland).
+
 ## Where feature work goes
 
 FR-01 is covered by pure unit tests at two seams: the Rust advertisement payload / DNS labels

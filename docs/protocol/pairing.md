@@ -342,7 +342,11 @@ Committed keyboard text travels on the **reliable control channel** as
   symbols, accented characters, emoji), never as host keycodes, so the PC
   keyboard layout does not change the result (SPEC section 5). On Windows
   the agent injects each UTF-16 code unit with `KEYEVENTF_UNICODE`; an
-  emoji's surrogate pair is two units in order.
+  emoji's surrogate pair is two units in order. On Linux X11 the same text
+  is typed through the X keyboard mapping (Unicode keysyms, with spare
+  keycodes temporarily bound for unmapped characters); on Linux Wayland it
+  goes through the portal EIS (`ei_text.utf8` where offered, otherwise the
+  compositor keymap) — see SPEC section 7 / ADR-0003.
 - `deleteBefore` — grapheme clusters deleted on the PC first (Backspace
   presses), replaying a local deletion such as a backspace or an IME
   autocorrect replacement before the insertion. Required on the wire.
@@ -388,7 +392,8 @@ result (SPEC section 5):
 On Windows the agent injects the key's virtual-key code with
 `SendInput`, flagging the navigation cluster and arrows as extended
 keys. On Linux the same logical codes reach the XTest/portal-EIS
-injector seam (FR-12 maps them to keysyms/evdev codes there).
+injector seam (FR-12 maps them to X11 keysyms on X11 and to evdev codes
+on Wayland/`uinput` there).
 
 Special keys are accepted only inside the open Session of a Paired
 Device — the same gate as clicks and text. On the Phone, the Backspace
@@ -458,7 +463,7 @@ the modifiers and the letter's virtual-key code (`VK_A` = 0x41, shared by
 every layout — the layout maps VK to character, never the reverse) for
 letters, through the same `SendInput` path as FR-08 keys. On Linux the
 same logical names reach the XTest/portal-EIS seam (FR-12 maps them to
-keysyms/evdev codes there).
+X11 keysyms on X11 and to evdev codes on Wayland/`uinput` there).
 
 Modifiers and letters are accepted only inside the open Session of a
 Paired Device — the same gate as clicks, text and special keys.

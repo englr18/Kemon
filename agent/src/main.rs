@@ -484,11 +484,41 @@ fn main() {
         }
     };
     let shared = Arc::new(Shared::new(identity.fingerprint(), identity_dir.clone()));
-    // FR-05: the platform injection seam. Windows runs SendInput at user
-    // level (ADR-0002); other platforms log loudly until their slice lands.
-    *shared.injector.lock().unwrap() = Some(Arc::new(
-        injector::windows::SendInputInjector::new(),
-    ) as Arc<dyn InputInjector>);
+    // FR-05/FR-12: the platform injection seam. Windows runs SendInput at
+    // user level (ADR-0002); Linux runs XTest on X11 or the portal EIS on
+    // Wayland (ADR-0003). The Linux choice is made off the main thread
+    // because portal consent blocks on the user.
+    #[cfg(windows)]
+    {
+        *shared.injector.lock().unwrap() = Some(Arc::new(
+            injector::windows::SendInputInjector::new(),
+        ) as Arc<dyn InputInjector>);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let shared_for_injector = shared.clone();
+        let dir_for_injector = identity_dir.clone();
+        std::thread::spawn(move || {
+            let session = injector::linux::detect_session();
+            let choice = injector::linux::startup_choice(session);
+            if let Some(error) = &choice.error {
+                eprintln!("input injection unavailable: {error}");
+            }
+            let injector = injector::linux::LinuxInjector::from_session(
+                session,
+                &choice,
+                &dir_for_injector,
+            );
+            *shared_for_injector.injector.lock().unwrap() =
+                Some(Arc::new(injector) as Arc<dyn InputInjector>);
+        });
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        *shared.injector.lock().unwrap() = Some(Arc::new(
+            injector::windows::SendInputInjector::new(),
+        ) as Arc<dyn InputInjector>);
+    }
     {
         let pc_name = pc_name.clone();
         shared.on_offer.lock().unwrap().push(Box::new(move |dialog: PairingDialog| {
