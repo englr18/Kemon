@@ -8,7 +8,9 @@ import org.junit.Test
  * UX-SPEC section 3 (Q7/Q35/Q36/Q37, review fix 6, issue #20): the modifier
  * state model — finger-held momentary, one-shot armed, latched. Arming,
  * latching and unlatching send NO modifier press by themselves; the press
- * goes out only together with the key the modifier modifies.
+ * goes out only together with the key the modifier modifies. Timings are
+ * pinned literally (thresholds under test, per §3: 300 ms double-tap
+ * window from the first tap lift).
  */
 class ModifierKeysTest {
 
@@ -35,35 +37,43 @@ class ModifierKeysTest {
         keys.onUp(modifier)
     }
 
+    /** A deliberate hold: down at [downAt], lift at [upAt] (past the 300 ms tap bound). */
+    private fun hold(modifier: Modifier, downAt: Long, upAt: Long) {
+        now = downAt
+        keys.onDown(modifier)
+        now = upAt
+        keys.onUp(modifier)
+    }
+
     // --- Finger-held (momentary) -------------------------------------------
 
     @Test
-    fun `a finger hold sends down on touch and up on lift`() {
+    fun `a deliberate hold is a real press pair on lift`() {
         now = 0
-        keys.onDown(Modifier.Ctrl)
-        assertEquals(ModifierState.Pressed, keys.stateOf(Modifier.Ctrl))
-        assertEquals(setOf(Modifier.Ctrl), keys.active)
-        assertEquals(listOf("down ctrl"), rec.events)
+        keys.onDown(Modifier.Win)
+        assertEquals(ModifierState.Pressed, keys.stateOf(Modifier.Win))
+        assertEquals(setOf(Modifier.Win), keys.active)
+        // Nothing sent while held: the press goes out with a committing key,
+        // or as the lone pair at lift (a held Win alone may open Start).
+        assertEquals(emptyList<String>(), rec.events)
 
-        // A deliberate hold alone may open Start on lift (physical-key behaviour).
         now = 1_000
-        keys.onUp(Modifier.Ctrl)
-        assertEquals(ModifierState.None, keys.stateOf(Modifier.Ctrl))
+        keys.onUp(Modifier.Win)
+        assertEquals(ModifierState.None, keys.stateOf(Modifier.Win))
         assertEquals(emptySet<Modifier>(), keys.active)
-        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
+        assertEquals(listOf("down win", "up win"), rec.events)
     }
 
     @Test
     fun `a second finger on a pressed modifier changes nothing`() {
         now = 0
         keys.onDown(Modifier.Win)
-        // A repeat press for the same modifier is ignored: the PC already
-        // holds it down.
+        // A repeat press for the same modifier is ignored.
         keys.onDown(Modifier.Win)
         assertEquals(setOf(Modifier.Win), keys.active)
-        assertEquals(listOf("down win"), rec.events)
-        // ...and one lift still releases it.
-        now = 500
+        assertEquals(emptyList<String>(), rec.events)
+        // ...and one lift still resolves it (301 ms: a deliberate hold).
+        now = 301
         keys.onUp(Modifier.Win)
         assertEquals(listOf("down win", "up win"), rec.events)
     }
@@ -71,40 +81,24 @@ class ModifierKeysTest {
     // --- One-shot (armed) ----------------------------------------------------
 
     @Test
-    fun `a single tap arms the modifier and sends nothing further`() {
+    fun `a single tap arms the modifier and sends nothing to the PC`() {
         tap(Modifier.Ctrl, 0, 100)
         assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Ctrl))
         assertEquals(setOf(Modifier.Ctrl), keys.active)
-        // The tap itself is a physical press+release (touch-down/lift);
-        // arming sends nothing more. The armed press goes out only with
-        // its modifying key (see the combination tests).
-        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
-        // No auto-cancel at the window: arming persists until consumed,
-        // cancelled by a later tap, or the Keyboard is left (Q7/Q37).
-        tap(Modifier.Ctrl, 10_000, 10_100)
-        // The second tap came long after the 300 ms window: it is an
-        // independent physical tap (AC6) whose quick lift re-arms... so
-        // assert the end state after a long cancelling hold instead:
-        assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Ctrl))
+        // Arming by itself sends no press (Q7) — AC1's Win check in miniature.
+        assertEquals(emptyList<String>(), rec.events)
     }
 
     @Test
-    fun `a held press on an armed modifier cancels the arming`() {
+    fun `arming persists past the window until its key commits`() {
         tap(Modifier.Ctrl, 0, 100)
+        // No auto-cancel at 300 ms: arming persists (Q7/Q37).
         assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Ctrl))
-        // A long hold after the window: a deliberate momentary press, and
-        // the arming is cancelled (not re-armed by the long lift).
-        now = 10_000
-        keys.onDown(Modifier.Ctrl)
-        assertEquals(ModifierState.Pressed, keys.stateOf(Modifier.Ctrl))
-        now = 11_000
-        keys.onUp(Modifier.Ctrl)
+        val plan = keys.beginCombination()
+        assertEquals(setOf(Modifier.Ctrl), plan)
+        keys.endCombination()
         assertEquals(ModifierState.None, keys.stateOf(Modifier.Ctrl))
-        assertEquals(emptySet<Modifier>(), keys.active)
-        assertEquals(
-            listOf("down ctrl", "up ctrl", "down ctrl", "up ctrl"),
-            rec.events,
-        )
+        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
     }
 
     @Test
@@ -118,53 +112,65 @@ class ModifierKeysTest {
         assertEquals(ModifierState.None, keys.stateOf(Modifier.Ctrl))
         assertEquals(ModifierState.None, keys.stateOf(Modifier.Shift))
         assertEquals(emptySet<Modifier>(), keys.active)
+        // Only the combination pressed anything.
         assertEquals(
-            listOf(
-                "down ctrl", "up ctrl", // arming taps (physical)
-                "down shift", "up shift",
-                "down ctrl", "down shift", // combination press
-                "up ctrl", "up shift", // combination release
-            ),
+            listOf("down ctrl", "down shift", "up ctrl", "up shift"),
             rec.events,
         )
     }
 
     @Test
-    fun `tapping an armed modifier after the window cancels it`() {
+    fun `two taps more than 300ms apart after the first lift cancel instead of latching`() {
+        // AC6: arm then cancel — the second tap down (401) is 301 ms after
+        // the first lift (100): past the 300 ms window.
         tap(Modifier.Win, 0, 100)
         assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Win))
-        // Second tap down after 100+300 ms: independent tap (AC6) — it
-        // cancels the arming on touch-down; its own quick lift re-arms as a
-        // fresh first tap, so the observable end state is Armed again with
-        // no double-tap latch. A following long-hold tap cancels for good.
         tap(Modifier.Win, 401, 500)
-        assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Win))
-        assertEquals(
-            listOf("down win", "up win", "down win", "up win"),
-            rec.events,
-        )
+        assertEquals(ModifierState.None, keys.stateOf(Modifier.Win))
+        assertEquals(emptySet<Modifier>(), keys.active)
+        // Neither tap opened Start: no lone press was ever sent.
+        assertEquals(emptyList<String>(), rec.events)
+        // A following letter is plain (the cancelled arming does not fire).
+        assertEquals(emptySet<Modifier>(), keys.beginCombination())
+        keys.endCombination()
+        assertEquals(emptyList<String>(), rec.events)
+    }
+
+    @Test
+    fun `tapping an armed modifier within the window latches instead of cancelling`() {
+        tap(Modifier.Ctrl, 0, 100)
+        // Down at 400 == 100+300: the inclusive window boundary latches.
+        tap(Modifier.Ctrl, 400, 500)
+        assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Ctrl))
+        assertEquals(emptyList<String>(), rec.events)
+    }
+
+    @Test
+    fun `a held second touch on an armed modifier cancels without a lone press`() {
+        tap(Modifier.Ctrl, 0, 100)
+        // Second touch inside the window but held long: not a double-tap.
+        hold(Modifier.Ctrl, 200, 1_000)
+        assertEquals(ModifierState.None, keys.stateOf(Modifier.Ctrl))
+        assertEquals(emptySet<Modifier>(), keys.active)
+        assertEquals(emptyList<String>(), rec.events)
     }
 
     // --- Latched ---------------------------------------------------------------
 
     @Test
-    fun `a double tap latches and the second tap sends no press`() {
-        // First tap arms (physical press+release).
+    fun `a double tap latches without sending a press`() {
+        // AC1: double-tap Win from unlatched → latched, Start does not open.
         tap(Modifier.Win, 0, 100)
         assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Win))
-        assertEquals(listOf("down win", "up win"), rec.events)
-
-        // Second tap within 300 ms of the first tap lift (down at 400 ==
-        // 100+300, the inclusive boundary) latches — and sends NOTHING:
-        // double-tap Win must not open Start.
-        tap(Modifier.Win, 400, 500)
+        tap(Modifier.Win, 200, 300)
         assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Win))
         assertEquals(setOf(Modifier.Win), keys.active)
-        assertEquals(listOf("down win", "up win"), rec.events)
+        assertEquals(emptyList<String>(), rec.events)
     }
 
     @Test
     fun `a tap on a latched modifier unlatches without sending a press`() {
+        // AC1: tap the latched Win once → unlatched, Start does not open.
         tap(Modifier.Win, 0, 100)
         tap(Modifier.Win, 200, 300)
         assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Win))
@@ -172,29 +178,12 @@ class ModifierKeysTest {
         tap(Modifier.Win, 1_000, 1_100)
         assertEquals(ModifierState.None, keys.stateOf(Modifier.Win))
         assertEquals(emptySet<Modifier>(), keys.active)
-        // Only the first arming tap ever pressed.
-        assertEquals(listOf("down win", "up win"), rec.events)
-    }
-
-    @Test
-    fun `two taps more than 300ms apart after the first lift do not latch`() {
-        tap(Modifier.Ctrl, 0, 100)
-        assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Ctrl))
-        // 301 ms after the first lift: two independent taps (AC6), no latch.
-        tap(Modifier.Ctrl, 401, 500)
-        assertEquals(ModifierState.Armed, keys.stateOf(Modifier.Ctrl))
-        assertEquals(
-            listOf("down ctrl", "up ctrl", "down ctrl", "up ctrl"),
-            rec.events,
-        )
-        // A third tap within 300 ms of the second lift DOES latch.
-        tap(Modifier.Ctrl, 600, 700)
-        assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Ctrl))
-        assertEquals(4, rec.events.size)
+        assertEquals(emptyList<String>(), rec.events)
     }
 
     @Test
     fun `a latched modifier persists across combinations`() {
+        // AC-ish (latch Ctrl, type c twice → two Ctrl+C).
         tap(Modifier.Ctrl, 0, 100)
         tap(Modifier.Ctrl, 200, 300)
         assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Ctrl))
@@ -204,16 +193,13 @@ class ModifierKeysTest {
         assertEquals(setOf(Modifier.Ctrl), first)
         keys.endCombination()
         assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Ctrl))
-        assertEquals(
-            listOf("down ctrl", "up ctrl", "down ctrl", "up ctrl"),
-            rec.events,
-        )
+        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
 
         // Second letter repeats the combination while latched.
         keys.beginCombination()
         keys.endCombination()
         assertEquals(
-            listOf("down ctrl", "up ctrl", "down ctrl", "up ctrl", "down ctrl", "up ctrl"),
+            listOf("down ctrl", "up ctrl", "down ctrl", "up ctrl"),
             rec.events,
         )
         assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Ctrl))
@@ -232,20 +218,52 @@ class ModifierKeysTest {
         assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Ctrl))
         assertEquals(ModifierState.None, keys.stateOf(Modifier.Alt))
         assertEquals(
-            listOf(
-                "down ctrl", "up ctrl", // arming tap
-                "down alt", "up alt", // arming tap
-                "down alt", "down ctrl", // combination press
-                "up alt", "up ctrl", // combination release
-            ),
+            listOf("down alt", "down ctrl", "up alt", "up ctrl"),
             rec.events,
         )
+    }
+
+    @Test
+    fun `a finger-held modifier carries combinations and releases on lift`() {
+        // Finger down; a letter commits mid-touch: the modifier presses
+        // with the letter only, and stays down while the finger holds.
+        now = 0
+        keys.onDown(Modifier.Ctrl)
+        now = 150
+        val plan = keys.beginCombination()
+        assertEquals(setOf(Modifier.Ctrl), plan)
+        assertEquals(listOf("down ctrl"), rec.events)
+        keys.endCombination()
+        // Finger still down: the press stays (physical hold holds it).
+        assertEquals(listOf("down ctrl"), rec.events)
+        assertEquals(ModifierState.Pressed, keys.stateOf(Modifier.Ctrl))
+        // Lift past the tap bound: releases, does not arm-and-leak.
+        now = 1_000
+        keys.onUp(Modifier.Ctrl)
+        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
+        assertEquals(ModifierState.None, keys.stateOf(Modifier.Ctrl))
+    }
+
+    @Test
+    fun `a quick lift after a combination during the touch does not arm`() {
+        now = 0
+        keys.onDown(Modifier.Ctrl)
+        now = 100
+        keys.beginCombination()
+        keys.endCombination()
+        // The combination already spent the modifier; a quick lift must not
+        // leave it armed for the next key.
+        now = 150
+        keys.onUp(Modifier.Ctrl)
+        assertEquals(ModifierState.None, keys.stateOf(Modifier.Ctrl))
+        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
     }
 
     // --- Leaving the Keyboard / Session end -----------------------------------
 
     @Test
     fun `leaving the keyboard clears arming but preserves latches`() {
+        // Q37 (mode switch or Back): arming cleared, latch preserved inert.
         tap(Modifier.Ctrl, 0, 100) // armed
         tap(Modifier.Shift, 200, 300)
         tap(Modifier.Shift, 400, 500) // latched
@@ -253,35 +271,47 @@ class ModifierKeysTest {
         assertEquals(ModifierState.None, keys.stateOf(Modifier.Ctrl))
         assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Shift))
         assertEquals(setOf(Modifier.Shift), keys.active)
-        // A preserved latch is inert: leaving sent nothing more.
-        assertEquals(
-            listOf("down ctrl", "up ctrl", "down shift", "up shift"),
-            rec.events,
-        )
+        assertEquals(emptyList<String>(), rec.events)
+        // The preserved latch works again on return.
+        val plan = keys.beginCombination()
+        assertEquals(setOf(Modifier.Shift), plan)
+        keys.endCombination()
+        assertEquals(listOf("down shift", "up shift"), rec.events)
+        assertEquals(ModifierState.Latched, keys.stateOf(Modifier.Shift))
     }
 
     @Test
-    fun `releaseAll clears everything and releases only presses actually sent`() {
-        // Latch Ctrl (never sent), arm Alt (never sent), hold Win (sent).
+    fun `releaseAll sends nothing for armed or latched modifiers`() {
+        // Latch Ctrl and arm Alt: neither ever pressed anything.
         tap(Modifier.Ctrl, 0, 50)
         tap(Modifier.Ctrl, 100, 150)
         tap(Modifier.Alt, 200, 250)
-        now = 300
-        keys.onDown(Modifier.Win)
-        assertEquals(setOf(Modifier.Ctrl, Modifier.Alt, Modifier.Win), keys.active)
+        assertEquals(setOf(Modifier.Ctrl, Modifier.Alt), keys.active)
 
         keys.releaseAll()
         assertEquals(emptySet<Modifier>(), keys.active)
-        // The arming taps pressed physically; releaseAll upreleases only
-        // the finger-held Win still down.
-        assertEquals(
-            listOf("down ctrl", "up ctrl", "down alt", "up alt", "down win", "up win"),
-            rec.events,
-        )
+        assertEquals(emptyList<String>(), rec.events)
         // Idempotent: a second releaseAll sends nothing.
         keys.releaseAll()
-        assertEquals(6, rec.events.size)
+        assertEquals(emptyList<String>(), rec.events)
         assertTrue(keys.stateOf(Modifier.Ctrl) == ModifierState.None)
+    }
+
+    @Test
+    fun `releaseAll releases a modifier pressed for a combination in flight`() {
+        now = 0
+        keys.onDown(Modifier.Ctrl)
+        now = 150
+        keys.beginCombination()
+        assertEquals(listOf("down ctrl"), rec.events)
+        // Session ends mid-combination: exactly one up, nothing held back.
+        keys.releaseAll()
+        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
+        assertEquals(emptySet<Modifier>(), keys.active)
+        // The in-flight touch's lift is a no-op now.
+        now = 900
+        keys.onUp(Modifier.Ctrl)
+        assertEquals(listOf("down ctrl", "up ctrl"), rec.events)
     }
 
     @Test

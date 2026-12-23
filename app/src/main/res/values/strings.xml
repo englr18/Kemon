@@ -87,15 +87,15 @@
     <string name="keyboard_key_arrow_right">Arrow right</string>
 
     <!-- FR-09 Held modifiers -->
-    <string name="keyboard_key_ctrl">Control, tap once to arm, double-tap to latch</string>
+    <string name="keyboard_key_ctrl">Ctrl, tap once to arm, double-tap to latch</string>
     <string name="keyboard_key_alt">Alt, tap once to arm, double-tap to latch</string>
     <string name="keyboard_key_shift">Shift, tap once to arm, double-tap to latch</string>
     <string name="keyboard_key_win">Win, tap once to arm, double-tap to latch</string>
-    <string name="keyboard_key_ctrl_armed">Control armed</string>
+    <string name="keyboard_key_ctrl_armed">Ctrl armed</string>
     <string name="keyboard_key_alt_armed">Alt armed</string>
     <string name="keyboard_key_shift_armed">Shift armed</string>
     <string name="keyboard_key_win_armed">Win armed</string>
-    <string name="keyboard_key_ctrl_latched">Control latched</string>
+    <string name="keyboard_key_ctrl_latched">Ctrl latched</string>
     <string name="keyboard_key_alt_latched">Alt latched</string>
     <string name="keyboard_key_shift_latched">Shift latched</string>
     <string name="keyboard_key_win_latched">Win latched</string>

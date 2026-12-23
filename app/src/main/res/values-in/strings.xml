@@ -86,15 +86,15 @@
     <string name="keyboard_key_arrow_right">Panah kanan</string>
 
     <!-- FR-09 Modifier tahan -->
-    <string name="keyboard_key_ctrl">Control, ketuk sekali untuk siaga, ketuk dua kali untuk mengunci</string>
+    <string name="keyboard_key_ctrl">Ctrl, ketuk sekali untuk siaga, ketuk dua kali untuk mengunci</string>
     <string name="keyboard_key_alt">Alt, ketuk sekali untuk siaga, ketuk dua kali untuk mengunci</string>
     <string name="keyboard_key_shift">Shift, ketuk sekali untuk siaga, ketuk dua kali untuk mengunci</string>
     <string name="keyboard_key_win">Win, ketuk sekali untuk siaga, ketuk dua kali untuk mengunci</string>
-    <string name="keyboard_key_ctrl_armed">Control siaga</string>
+    <string name="keyboard_key_ctrl_armed">Ctrl siaga</string>
     <string name="keyboard_key_alt_armed">Alt siaga</string>
     <string name="keyboard_key_shift_armed">Shift siaga</string>
     <string name="keyboard_key_win_armed">Win siaga</string>
-    <string name="keyboard_key_ctrl_latched">Control terkunci</string>
+    <string name="keyboard_key_ctrl_latched">Ctrl terkunci</string>
     <string name="keyboard_key_alt_latched">Alt terkunci</string>
     <string name="keyboard_key_shift_latched">Shift terkunci</string>
     <string name="keyboard_key_win_latched">Win terkunci</string>
