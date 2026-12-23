@@ -80,6 +80,42 @@ impl std::fmt::Debug for Step {
     }
 }
 
+/// What a device lifecycle event means for readiness (EI protocol,
+/// `ei_device`): `done` only completes interface setup; at version 3+ it
+/// also prompts the sender's `ready` request. The device becomes usable
+/// only on `resumed` (whose serial `start_emulating` must use), and
+/// `paused` makes it unusable again. Pure, so the rule is unit-tested
+/// without a compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// Usable for emulation from now on.
+    Ready,
+    /// Not usable (still setting up, or paused).
+    NotReady,
+}
+
+/// The readiness change for one `ei_device` lifecycle event.
+pub fn readiness_after(event: DeviceLifecycle, _version: u32, _currently_ready: bool) -> Readiness {
+    match event {
+        // Done completes setup only; it never readies a device at any
+        // version (v3+ additionally sends the ready request, which this
+        // worker keeps doing -- see `worker::State::handle_event`).
+        DeviceLifecycle::Done => Readiness::NotReady,
+        DeviceLifecycle::Resumed => Readiness::Ready,
+        DeviceLifecycle::Paused => Readiness::NotReady,
+        DeviceLifecycle::Destroyed => Readiness::NotReady,
+    }
+}
+
+/// One `ei_device` lifecycle event, in platform-neutral terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceLifecycle {
+    Done,
+    Resumed,
+    Paused,
+    Destroyed,
+}
+
 /// The EI steps for one event. Text goes through [`plan_text`] instead,
 /// which needs the live keymap.
 pub fn plan(event: &InputEvent) -> Vec<Step> {
@@ -371,7 +407,8 @@ mod worker {
 
     struct State {
         devices: HashMap<ei::Device, DeviceData>,
-        /// Devices finished setting up (v3: after `resumed`; v<3: after done).
+        /// Devices usable for emulation: ready only after `resumed` (see
+        /// `super::readiness_after`), never on `done` at any version.
         ready: Vec<ei::Device>,
         last_serial: u32,
         sequence: u32,
@@ -419,21 +456,24 @@ mod worker {
                                 .insert(object.interface().to_owned(), object);
                         }
                         ei::device::Event::Done => {
+                            // Done completes interface setup only: at v3+
+                            // it also prompts our `ready` request, which
+                            // asks the compositor to resume the device.
+                            // The device is NOT usable yet (any version):
+                            // only the following Resumed readies it.
                             if device.version() >= 3 {
                                 device.ready();
-                            } else if !self.ready.contains(&device) {
-                                self.ready.push(device);
                             }
+                            self.apply_readiness(&device, DeviceLifecycle::Done);
                         }
                         ei::device::Event::Resumed { serial } => {
+                            // The serial start_emulating must use.
                             self.last_serial = serial;
-                            if !self.ready.contains(&device) {
-                                self.ready.push(device);
-                            }
+                            self.apply_readiness(&device, DeviceLifecycle::Resumed);
                         }
                         ei::device::Event::Paused { serial } => {
                             self.last_serial = serial;
-                            self.ready.retain(|ready| ready != &device);
+                            self.apply_readiness(&device, DeviceLifecycle::Paused);
                             self.emulating.retain(|emulating| emulating != &device);
                         }
                         _ => {}
@@ -454,6 +494,23 @@ mod worker {
             Ok(())
         }
 
+        /// Apply the [`super::readiness_after`] rule to one device: only
+        /// `resumed` readies it (at any interface version); `done` never
+        /// does; `paused` removes it again.
+        fn apply_readiness(&mut self, device: &ei::Device, event: DeviceLifecycle) {
+            let currently_ready = self.ready.contains(device);
+            match readiness_after(event, device.version(), currently_ready) {
+                Readiness::Ready => {
+                    if !currently_ready {
+                        self.ready.push(device.clone());
+                    }
+                }
+                Readiness::NotReady => {
+                    self.ready.retain(|ready| ready != device);
+                }
+            }
+        }
+
         fn first_device_with<T: Interface>(&self) -> Option<(ei::Device, T)> {
             self.ready.iter().find_map(|device| {
                 let data = self.devices.get(device)?;
@@ -469,11 +526,6 @@ mod worker {
             device.start_emulating(self.last_serial, self.sequence);
             self.sequence = self.sequence.wrapping_add(1);
             self.emulating.push(device.clone());
-        }
-
-        fn end_emulating(&mut self, device: &ei::Device) {
-            device.stop_emulating(self.last_serial);
-            self.emulating.retain(|emulating| emulating != device);
         }
 
         /// Close every open emulation (connection end / shutdown) so the
@@ -960,5 +1012,54 @@ mod tests {
     #[test]
     fn text_plan_never_emits_an_empty_utf8_request() {
         assert_eq!(plan_text("", 0, true, |_| None), Vec::<Step>::new());
+    }
+
+    #[test]
+    fn done_alone_does_not_ready_a_pre_v3_device_resumed_does() {
+        // FR-12 review finding: Done completes interface setup only. At
+        // v1/v2 (GNOME/KDE announce ei_device v2) the device must NOT
+        // become usable on Done -- only the Resumed event readies it, and
+        // start_emulating then uses the Resumed serial. At v3+ Done
+        // additionally sends the ready request, but still does not ready
+        // the device itself.
+        for version in [1u32, 2, 3, 4] {
+            assert_eq!(
+                readiness_after(DeviceLifecycle::Done, version, false),
+                Readiness::NotReady,
+                "Done must not ready a v{version} device",
+            );
+            // Even a mistakenly-ready device is un-readied by Done on the
+            // next setup cycle (a fresh Done means fresh setup).
+            assert_eq!(
+                readiness_after(DeviceLifecycle::Done, version, true),
+                Readiness::NotReady,
+                "Done un-readies a v{version} device",
+            );
+            assert_eq!(
+                readiness_after(DeviceLifecycle::Resumed, version, false),
+                Readiness::Ready,
+                "Resumed readies a v{version} device",
+            );
+            assert_eq!(
+                readiness_after(DeviceLifecycle::Paused, version, true),
+                Readiness::NotReady,
+                "Paused removes a v{version} device from the ready set",
+            );
+        }
+        // The full lifecycle: setup -> Done (not ready) -> Resumed (ready)
+        // -> Paused (not ready) -> Resumed again (ready, new serial).
+        let mut ready = false;
+        ready = readiness_after(DeviceLifecycle::Done, 2, ready) == Readiness::Ready;
+        assert!(!ready, "pre-v3 device is not ready after Done alone");
+        ready = readiness_after(DeviceLifecycle::Resumed, 2, ready) == Readiness::Ready;
+        assert!(ready, "pre-v3 device is ready after Resumed");
+        ready = readiness_after(DeviceLifecycle::Paused, 2, ready) == Readiness::Ready;
+        assert!(!ready, "Paused removes it from the ready set");
+        ready = readiness_after(DeviceLifecycle::Resumed, 2, ready) == Readiness::Ready;
+        assert!(ready, "a later Resumed readies it again");
+        assert_eq!(
+            readiness_after(DeviceLifecycle::Destroyed, 2, true),
+            Readiness::NotReady,
+        );
     }
 }
