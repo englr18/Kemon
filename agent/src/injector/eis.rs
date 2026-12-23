@@ -4,7 +4,7 @@
 //! input goes exclusively through EIS; a denied or revoked consent is a
 //! clear tray error and never silently falls back to `uinput`.
 //!
-//! The eventâ†’EI-steps plan is a pure function (unit-tested without a
+//! The event-to-EI-steps plan is a pure function (unit-tested without a
 //! compositor); the worker thread owns the portal session, the EIS
 //! connection and the event pump. The injector handle only queues events
 //! and reads the live failure for the tray status.
@@ -21,7 +21,7 @@ pub const BTN_RIGHT: u32 = 0x111;
 /// One EI step for one accepted [`InputEvent`], expressed as data so the
 /// plan can be verified without a compositor. The worker translates each
 /// step into the matching `reis` call inside one emulation frame.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Step {
     /// `ei_pointer.motion_relative`
     MotionRelative { dx: f32, dy: f32 },
@@ -29,17 +29,55 @@ pub enum Step {
     Button { code: u32, press: bool },
     /// `ei_scroll.scroll_discrete` (values are fractions/multiples of 120).
     ScrollDiscrete { dx: i32, dy: i32 },
-    /// `ei_keyboard.key` with an evdev keycode â€” used when the keymap
+    /// `ei_keyboard.key` with an evdev keycode -- used when the keymap
     /// lookup has no entry (a keymap change does not alter a press that is
     /// already down).
     Key { code: u32, press: bool },
-    /// `ei_text.utf8` â€” the preferred text path where the compositor
+    /// `ei_text.utf8` -- the preferred text path where the compositor
     /// offers `ei_text` (libei 1.6+).
     TextUtf8(String),
-    /// A keymap character press/release pair. `shift` is the shift keycode
-    /// to wrap the press in (press shift + key, then release both), or
-    /// `None` for an unshifted character; the worker sends the pair.
-    KeymapChar { shift: Option<u32>, code: u32, press: bool },
+    /// A keymap character press. `shift` is the shift keycode to press
+    /// first (the matching bare releases follow as `Step::Key`), or `None`
+    /// for an unshifted character.
+    KeymapChar { shift: Option<u32>, code: u32 },
+    /// A character the keymap cannot produce: skipped, counted and logged
+    /// generically by the worker (never the character itself).
+    UntypeableChar,
+}
+
+impl std::fmt::Debug for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Step::MotionRelative { dx, dy } => f
+                .debug_struct("MotionRelative")
+                .field("dx", dx)
+                .field("dy", dy)
+                .finish(),
+            Step::Button { code, press } => f
+                .debug_struct("Button")
+                .field("code", code)
+                .field("press", press)
+                .finish(),
+            Step::ScrollDiscrete { dx, dy } => f
+                .debug_struct("ScrollDiscrete")
+                .field("dx", dx)
+                .field("dy", dy)
+                .finish(),
+            Step::Key { code, press } => f
+                .debug_struct("Key")
+                .field("code", code)
+                .field("press", press)
+                .finish(),
+            // Typed text must never reach a log line, even via `{:?}`.
+            Step::TextUtf8(_) => f.debug_tuple("TextUtf8").field(&"<redacted>").finish(),
+            Step::KeymapChar { shift, code } => f
+                .debug_struct("KeymapChar")
+                .field("shift", shift)
+                .field("code", code)
+                .finish(),
+            Step::UntypeableChar => f.debug_tuple("UntypeableChar").finish(),
+        }
+    }
 }
 
 /// The EI steps for one event. Text goes through [`plan_text`] instead,
@@ -64,16 +102,15 @@ pub fn plan(event: &InputEvent) -> Vec<Step> {
             vec![Step::Button { code, press: *down }]
         }
         InputEvent::Scroll { dy } => {
-            // EI scroll signs are opposite to ours: positive dy (scroll up)
-            // is negative in EI (Mutter/KWin: CLUTTER_SCROLL_UP is dy<0).
-            // `scroll_discrete` takes multiples of 120 out of the box.
-            if *dy == 0 || *dy % 120 != 0 {
-                // Sub-notch amounts are the Phone's business (it batches
-                // per frame); a non-multiple here is dropped rather than
-                // rounded, matching the XTest/uinput backends.
+            // One notch per accumulated 120 units, truncated toward zero --
+            // the same rule as the XTest/uinput backends. EI scroll signs
+            // are opposite to ours: positive dy (scroll up) is negative in
+            // EI (Mutter/KWin: CLUTTER_SCROLL_UP is dy<0).
+            let notches = dy / 120;
+            if notches == 0 {
                 Vec::new()
             } else {
-                vec![Step::ScrollDiscrete { dx: 0, dy: -*dy }]
+                vec![Step::ScrollDiscrete { dx: 0, dy: -notches * 120 }]
             }
         }
         InputEvent::Key { key, down } => vec![Step::Key {
@@ -98,8 +135,11 @@ pub fn plan(event: &InputEvent) -> Vec<Step> {
 /// presses for `delete_before`, then per character either an `ei_text.utf8`
 /// request (when the device offers `ei_text`) or a keymap press/release
 /// pair (with a shift prefix where the character needs one). Characters the
-/// keymap cannot produce are skipped (the worker logs generically, never
-/// the text â€” SPEC section 12).
+/// keymap cannot produce are skipped; the worker counts and logs the skip
+/// generically, never the text (SPEC section 12).
+///
+/// Text through `ei_text` is chunked at 254 characters (the protocol limit)
+/// into one step per frame, because a frame may carry only one utf8 request.
 pub fn plan_text(
     text: &str,
     delete_before: u32,
@@ -113,19 +153,18 @@ pub fn plan_text(
         out.push(Step::Key { code: backspace, press: false });
     }
     if has_text_interface {
-        // One utf8 request per frame; the worker frames each character run
-        // separately when it exceeds the 254-character request limit.
-        if !text.is_empty() {
-            out.push(Step::TextUtf8(text.to_owned()));
+        for chunk in text.chars().collect::<Vec<_>>().chunks(254) {
+            out.push(Step::TextUtf8(chunk.iter().collect::<String>()));
         }
         return out;
     }
     for ch in text.chars() {
         let Some((code, needs_shift)) = keymap_code(ch) else {
+            out.push(Step::UntypeableChar);
             continue;
         };
         let shift = needs_shift.then_some(linux_keys::modifier_evdev(crate::injector::Modifier::Shift));
-        out.push(Step::KeymapChar { shift, code, press: true });
+        out.push(Step::KeymapChar { shift, code });
         // The release is a bare key release: the worker releases the key
         // (and the shift prefix, if any) after the press, in the same frame.
         out.push(Step::Key { code, press: false });
@@ -140,33 +179,61 @@ pub fn plan_text(
 }
 
 /// The pending failure the tray reads: set by the worker when the portal
-/// session ends (denied/revoked/other), cleared never â€” the agent is
-/// restarted to re-consent, which is the honest behaviour.
+/// session ends (denied/revoked/other); the agent is restarted to
+/// re-consent, which is the honest behaviour.
 pub type FailureSlot = std::sync::Arc<std::sync::Mutex<Option<EisFailure>>>;
 
-/// The EIS injector handle behind the seam. `inject` queues; the worker
-/// thread owns everything else.
+/// The EIS injector handle behind the seam. `inject` queues only while the
+/// EIS connection is live; events arriving before consent completes are
+/// discarded (stale cursor deltas or key presses must never be replayed
+/// after the dialog closes -- SPEC section 8). The worker thread owns
+/// everything else. The handle/queue exist on every platform (the pure
+/// plan is tested everywhere); the worker thread only spawns on Linux,
+/// where the portal crates live.
+#[cfg(target_os = "linux")]
 pub struct EisInjector {
     sender: std::sync::mpsc::Sender<InputEvent>,
     failure: FailureSlot,
-    _worker: std::thread::JoinHandle<()>,
+    /// Set by the worker once the EIS handshake is done and devices are
+    /// announced; until then `inject` drops events rather than queueing
+    /// them into a stale replay.
+    connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct EisInjector {
+    failure: FailureSlot,
+    connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EisInjector {
     /// Spawn the worker. Portal consent happens there (it can block on the
     /// user's dialog), so this constructor never blocks the caller.
+    #[cfg(target_os = "linux")]
     pub fn new(data_dir: &std::path::Path) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel::<InputEvent>();
         let failure: FailureSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let connected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_failure = failure.clone();
+        let worker_connected = connected.clone();
         let dir = data_dir.to_path_buf();
-        let worker = std::thread::spawn(move || {
-            worker::run(receiver, worker_failure, dir);
+        std::thread::spawn(move || {
+            worker::run(receiver, worker_failure, worker_connected, dir);
         });
         Self {
             sender,
             failure,
-            _worker: worker,
+            connected,
+        }
+    }
+
+    /// Off Linux there is no portal to consent to; the handle exists so the
+    /// pure plan compiles and is tested everywhere.
+    #[cfg(not(target_os = "linux"))]
+    pub fn new(_data_dir: &std::path::Path) -> Self {
+        Self {
+            failure: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            connected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -178,10 +245,18 @@ impl EisInjector {
 
 impl InputInjector for EisInjector {
     fn inject(&self, event: InputEvent) {
+        // Pre-consent events are discarded, never replayed (SPEC section
+        // 8): they were aimed at whatever had focus during the dialog.
+        if !self.connected.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         // Non-blocking queue: movement arrives at up to 120 updates/s and
         // the worker batches frames. A dead worker means the failure slot
         // already explains why.
+        #[cfg(target_os = "linux")]
         let _ = self.sender.send(event);
+        #[cfg(not(target_os = "linux"))]
+        let _ = event;
     }
 
     fn status_error(&self) -> Option<String> {
@@ -189,11 +264,14 @@ impl InputInjector for EisInjector {
     }
 }
 
-/// The EIS worker: portal session → EIS connection → event pump. Lives on
+/// The EIS worker: portal session -> EIS connection -> event pump. Lives on
 /// its own thread because the portal consent dialog and the EIS event
 /// stream are both blocking/async boundaries the agent must not stall on.
 /// The portal session handle stays alive in this scope for the whole
-/// connection (dropping it ends the EIS session — the cua-driver gotcha).
+/// connection (dropping it ends the EIS session -- the cua-driver gotcha).
+/// Linux-only: the portal/reis crates are target-scoped, so the pure plan
+/// above compiles (and is tested) everywhere but the worker only on Linux.
+#[cfg(target_os = "linux")]
 mod worker {
     use super::*;
     use std::collections::HashMap;
@@ -219,6 +297,13 @@ mod worker {
             AshpdError::Response(ResponseError::Cancelled) => EisFailure::Denied,
             AshpdError::Portal(PortalError::Cancelled(_)) => EisFailure::Denied,
             AshpdError::RequiresVersion(..) => EisFailure::PortalTooOld,
+            // The RemoteDesktop portal is unreachable/absent on this
+            // compositor (no frontend installed, name not owned, no bus):
+            // the SPEC §13.7 "without portal v2" case, where the opt-in
+            // uinput fallback is the sanctioned path.
+            AshpdError::PortalNotFound(_) | AshpdError::IO(_) | AshpdError::Zbus(_) => {
+                EisFailure::PortalTooOld
+            }
             _ => classify_eis_error(&error.to_string()),
         }
     }
@@ -290,7 +375,11 @@ mod worker {
         ready: Vec<ei::Device>,
         last_serial: u32,
         sequence: u32,
-        emulating: Option<ei::Device>,
+        /// Devices currently inside a start/stop emulation pair. Emulation
+        /// stays open across events (held keys/buttons/modifiers therefore
+        /// never cross a boundary); it closes only when the device pauses
+        /// or is destroyed, or the connection ends.
+        emulating: Vec<ei::Device>,
     }
 
     impl State {
@@ -300,7 +389,7 @@ mod worker {
                 ready: Vec::new(),
                 last_serial,
                 sequence: 0,
-                emulating: None,
+                emulating: Vec::new(),
             }
         }
 
@@ -345,9 +434,7 @@ mod worker {
                         ei::device::Event::Paused { serial } => {
                             self.last_serial = serial;
                             self.ready.retain(|ready| ready != &device);
-                            if self.emulating.as_ref() == Some(&device) {
-                                self.emulating = None;
-                            }
+                            self.emulating.retain(|emulating| emulating != &device);
                         }
                         _ => {}
                     }
@@ -376,18 +463,25 @@ mod worker {
         }
 
         fn begin_emulating(&mut self, device: &ei::Device) {
-            if self.emulating.as_ref() == Some(device) {
+            if self.emulating.contains(device) {
                 return;
             }
             device.start_emulating(self.last_serial, self.sequence);
             self.sequence = self.sequence.wrapping_add(1);
-            self.emulating = Some(device.clone());
+            self.emulating.push(device.clone());
         }
 
         fn end_emulating(&mut self, device: &ei::Device) {
             device.stop_emulating(self.last_serial);
-            if self.emulating.as_ref() == Some(device) {
-                self.emulating = None;
+            self.emulating.retain(|emulating| emulating != device);
+        }
+
+        /// Close every open emulation (connection end / shutdown) so the
+        /// compositor resets the device to neutral, releasing held input.
+        fn end_all_emulating(&mut self) {
+            let devices = std::mem::take(&mut self.emulating);
+            for device in &devices {
+                device.stop_emulating(self.last_serial);
             }
         }
 
@@ -415,7 +509,6 @@ mod worker {
                         }
                     }
                     self.frame(&device, context)?;
-                    self.end_emulating(&device);
                     Ok(())
                 }
                 _ => {
@@ -451,7 +544,6 @@ mod worker {
                         }
                     }
                     self.frame(&device, context)?;
-                    self.end_emulating(&device);
                     Ok(())
                 }
             }
@@ -474,36 +566,42 @@ mod worker {
             let shift_code = linux_keys::modifier_evdev(crate::injector::Modifier::Shift);
 
             self.begin_emulating(&device);
+            let mut skipped = 0usize;
             for step in &steps {
                 match step {
                     Step::TextUtf8(text) => {
                         if let Some(text_iface) = &text_interface {
-                            // ei_text.utf8 takes at most 254 characters per
-                            // request and one request per frame.
-                            for chunk in text.chars().collect::<Vec<_>>().chunks(254) {
-                                let chunk: String = chunk.iter().collect();
-                                text_iface.utf8(&chunk);
-                            }
+                            // One utf8 request per frame (plan_text already
+                            // chunked at the 254-char limit, one step each).
+                            text_iface.utf8(text);
                         }
                     }
                     Step::Key { code, press } => {
                         keyboard.key(*code, if *press { KeyState::Press } else { KeyState::Released });
                     }
-                    Step::KeymapChar { shift, code, press } => {
-                        if *press {
-                            // Press shift (when needed) + key; the matching
-                            // bare releases follow as Step::Key in the plan.
-                            if shift.is_some() {
-                                keyboard.key(shift_code, KeyState::Press);
-                            }
-                            keyboard.key(*code, KeyState::Press);
+                    Step::KeymapChar { shift, code } => {
+                        // Press shift (when needed) + key; the matching
+                        // bare releases follow as Step::Key in the plan.
+                        if shift.is_some() {
+                            keyboard.key(shift_code, KeyState::Press);
                         }
+                        keyboard.key(*code, KeyState::Press);
                     }
+                    Step::UntypeableChar => skipped += 1,
                     _ => {}
                 }
+                // Close the frame after each utf8 step so a long text
+                // event spreads one request per frame, as the protocol
+                // requires; the plain key steps share the following frame.
+                if matches!(step, Step::TextUtf8(_)) {
+                    self.frame(&device, context)?;
+                }
+            }
+            if skipped > 0 {
+                // Generic: never the characters themselves (SPEC section 12).
+                eprintln!("skipped {skipped} character(s) the EIS keymap cannot type");
             }
             self.frame(&device, context)?;
-            self.end_emulating(&device);
             Ok(())
         }
     }
@@ -520,9 +618,11 @@ mod worker {
         context: ei::Context,
         events: EiEventStream,
         state: State,
-        // Kept alive for the connection's lifetime (see module docs).
+        // Kept alive for the connection's lifetime (see module docs). The
+        // `Session.Closed` watcher is created in `run` from `session` (it
+        // borrows it) and selected alongside the EIS events there.
         _portal: RemoteDesktop,
-        _session: Session<RemoteDesktop>,
+        session: Session<RemoteDesktop>,
     }
 
     async fn connect(data_dir: &std::path::Path, failure: &FailureSlot) -> Result<Connected, EisFailure> {
@@ -593,15 +693,9 @@ mod worker {
             crate::injector::linux::save_token(data_dir, token);
         }
 
-        // The closed-watcher stream borrows the session; subscribing and
-        // dropping the stream is enough for the portal to keep the session
-        // registered — EOF/revocation is observed on the EIS stream below.
-        let _closed_watcher = session.receive_closed().await.map_err(|error| {
-            let kind = ashpd_kind(&error);
-            set_failure(failure, kind, &format!("Session.ReceiveClosed: {error}"));
-            kind
-        })?;
-        drop(_closed_watcher);
+        // The `Session.Closed` watcher is subscribed in `run` (it borrows
+        // the session) so revocation is reported even if the EIS stream
+        // lingers after the portal session closes.
 
         let fd = portal
             .connect_to_eis(&session, ConnectToEISOptions::default())
@@ -640,7 +734,7 @@ mod worker {
             events,
             state: State::new(serial),
             _portal: portal,
-            _session: session,
+            session,
         })
     }
 
@@ -670,7 +764,12 @@ mod worker {
         Ok(true)
     }
 
-    pub fn run(receiver: Receiver<InputEvent>, failure: FailureSlot, data_dir: std::path::PathBuf) {
+    pub fn run(
+        receiver: Receiver<InputEvent>,
+        failure: FailureSlot,
+        connected_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        data_dir: std::path::PathBuf,
+    ) {
         let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -680,8 +779,24 @@ mod worker {
         };
         let result = runtime.block_on(async {
             let mut connected = connect(&data_dir, &failure).await?;
+            // Revocation via the portal Session.Closed signal (selecting on
+            // it alongside the EIS stream, so a lingering EIS socket cannot
+            // hide a revoked consent).
+            let mut closed = connected.session.receive_closed().await.map_err(|error| {
+                let kind = ashpd_kind(&error);
+                set_failure(&failure, kind, &format!("Session.ReceiveClosed: {error}"));
+                kind
+            })?;
+            // From here `inject()` queues: the handshake is done, and
+            // events sent during the consent wait were already discarded.
+            connected_flag.store(true, std::sync::atomic::Ordering::Relaxed);
             loop {
                 tokio::select! {
+                    _closed = closed.next() => {
+                        // Portal session closed: consent revoked (or the
+                        // session ended for another reason).
+                        return Err(EisFailure::Revoked);
+                    }
                     message = connected.events.next() => match message {
                         Some(Ok(PendingRequestResult::Request(event))) => {
                             connected.state.handle_event(event)?;
@@ -709,6 +824,7 @@ mod worker {
                     _ = tokio::time::sleep(Duration::from_millis(5)) => {}
                 }
                 if !drain(&receiver, &mut connected.state, &connected.context)? {
+                    connected.state.end_all_emulating();
                     return Ok(());
                 }
             }
@@ -716,10 +832,16 @@ mod worker {
         match result {
             Ok(()) => {}
             Err(kind) => {
+                // A revoked/denied consent invalidates the persisted token:
+                // clear it so the next start re-prompts instead of silently
+                // reusing a dead single-use token.
+                if matches!(kind, EisFailure::Denied | EisFailure::Revoked) {
+                    crate::injector::linux::clear_token(&data_dir);
+                }
                 // Consent loss (denied/revoked/other) is a clear tray error
                 // and never falls back (ADR-0003). The one sanctioned
-                // fallback — a too-old portal with the user's uinput
-                // opt-in — is applied by `LinuxInjector`, which owns the
+                // fallback -- a too-old portal with the user's uinput
+                // opt-in -- is applied by `LinuxInjector`, which owns the
                 // injector slot and can swap backends there.
                 set_failure(&failure, kind, "EIS session ended");
             }
@@ -753,7 +875,8 @@ mod tests {
     fn scroll_negates_and_stays_in_discrete_units() {
         // EI scroll sign is opposite ours (positive EI = down); our
         // positive dy scrolls up, so the EI value is negated. Discrete
-        // values are multiples of 120.
+        // values are multiples of 120, truncated toward zero like the
+        // XTest/uinput backends (one rule, three implementations).
         assert_eq!(
             plan(&InputEvent::Scroll { dy: 120 }),
             vec![Step::ScrollDiscrete { dx: 0, dy: -120 }]
@@ -761,6 +884,11 @@ mod tests {
         assert_eq!(
             plan(&InputEvent::Scroll { dy: -240 }),
             vec![Step::ScrollDiscrete { dx: 0, dy: 240 }]
+        );
+        assert_eq!(
+            plan(&InputEvent::Scroll { dy: 250 }),
+            vec![Step::ScrollDiscrete { dx: 0, dy: -240 }],
+            "250 truncates to two notches, like the other backends"
         );
         assert_eq!(
             plan(&InputEvent::Scroll { dy: 60 }),
@@ -808,8 +936,8 @@ mod tests {
     #[test]
     fn text_plan_without_ei_text_uses_keymap_presses_with_shift_prefixes() {
         // A fake keymap: 'a' is keycode 30 unshifted, 'A' is 30 shifted,
-        // 'Ã©' has no key (skipped, logged generically by the worker).
-        let steps = plan_text("aAÃ©", 0, false, |ch| match ch {
+        // U+00E9 has no key (an UntypeableChar step the worker counts/logs).
+        let steps = plan_text("aA\u{e9}", 0, false, |ch| match ch {
             'a' => Some((30, false)),
             'A' => Some((30, true)),
             _ => None,
@@ -817,11 +945,12 @@ mod tests {
         assert_eq!(
             steps,
             vec![
-                Step::KeymapChar { shift: None, code: 30, press: true },
+                Step::KeymapChar { shift: None, code: 30 },
                 Step::Key { code: 30, press: false },
-                Step::KeymapChar { shift: Some(42), code: 30, press: true },
+                Step::KeymapChar { shift: Some(42), code: 30 },
                 Step::Key { code: 30, press: false },
                 Step::Key { code: 42, press: false },
+                Step::UntypeableChar,
             ]
         );
         // 42 is KEY_LEFTSHIFT (linux_keys::modifier_evdev(Shift)).

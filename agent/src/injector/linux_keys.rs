@@ -124,17 +124,6 @@ pub fn letter_evdev(letter: Letter) -> u32 {
     }
 }
 
-/// XKB key names for the FR-09 modifiers (without the angle brackets),
-/// used to find the shift keycode in the EIS-provided keymap.
-pub fn modifier_xkb_name(modifier: Modifier) -> &'static str {
-    match modifier {
-        Modifier::Ctrl => "LCTL",  // <LCTL>
-        Modifier::Alt => "LALT",   // <LALT>
-        Modifier::Shift => "LFSH", // <LFSH>
-        Modifier::Win => "LWIN",   // <LWIN>
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,14 +228,5 @@ mod tests {
         assert_eq!(unicode_keysym('a'), 0x0100_0061);
         assert_eq!(unicode_keysym('é'), 0x0100_00E9);
         assert_eq!(unicode_keysym('😀'), 0x0101_F600);
-    }
-
-    #[test]
-    fn modifier_xkb_names_are_the_standard_left_hand_names() {
-        // Canonical XKB key names for the left-hand modifiers.
-        assert_eq!(modifier_xkb_name(Modifier::Ctrl), "LCTL");
-        assert_eq!(modifier_xkb_name(Modifier::Alt), "LALT");
-        assert_eq!(modifier_xkb_name(Modifier::Shift), "LFSH");
-        assert_eq!(modifier_xkb_name(Modifier::Win), "LWIN");
     }
 }

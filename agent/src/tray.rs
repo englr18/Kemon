@@ -207,13 +207,7 @@ mod tests {
         active: Option<[u8; 32]>,
         paired: Vec<PairedDevice>,
     ) -> TraySnapshot {
-        TraySnapshot {
-            paused,
-            pairing_open,
-            active_device_id: active,
-            paired,
-            injector_error: None,
-        }
+        snapshot_with_error(paused, pairing_open, active, paired, None)
     }
 
     fn snapshot_with_error(

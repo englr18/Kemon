@@ -995,7 +995,6 @@ dependencies = [
  "winit",
  "x11rb 0.14.0",
  "xkbcommon",
- "zbus",
 ]
 
 [[package]]

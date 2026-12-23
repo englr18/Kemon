@@ -88,10 +88,6 @@ impl KeyMap {
         shifted
     }
 
-    /// The lowest free keycode for a transient Unicode keysym.
-    pub fn spare_keycode(&self) -> Option<u8> {
-        self.free_keycodes.first().copied()
-    }
 }
 
 /// The XTEST requests for one accepted event, or `None` when the event needs
@@ -122,10 +118,9 @@ pub fn plan(event: &InputEvent, keys: &KeyMap, pointer: (i16, i16)) -> Option<Ve
             if *dy == 0 {
                 return None;
             }
-            // One notch per accumulated 120 units; leftover sub-notch motion
-            // belongs to the Phone (it batches per frame), and a move that
-            // arrives together with scroll on the movement channel is a
-            // separate event before this one.
+            // One notch per accumulated 120 units, truncated toward zero --
+            // the same rule as the EIS/uinput backends. Leftover sub-notch
+            // motion belongs to the Phone (it batches per frame).
             let notches = dy / 120;
             if notches == 0 {
                 return None;
@@ -163,53 +158,73 @@ pub fn plan(event: &InputEvent, keys: &KeyMap, pointer: (i16, i16)) -> Option<Ve
 }
 
 /// The text path: `delete_before` Backspace presses, then one press/release
-/// per character on the keycode carrying its Unicode keysym — an existing
-/// mapping when there is one, a spare keycode otherwise (the adapter remaps
-/// it at press time and restores the spare at release). Returns the plan and
-/// the `(keycode, keysym)` bindings for characters that need a spare.
-/// `text` is never logged.
+/// per character on the keycode carrying its Unicode keysym -- an existing
+/// mapping when there is one, a spare keycode otherwise. A spare is recycled
+/// after each character (remap, press, restore), so any number of unmapped
+/// characters type correctly; only a server with no spare keycode at all
+/// skips characters (counted in the returned number, logged generically by
+/// the adapter -- never the text itself, SPEC section 12).
 pub fn plan_text(
     text: &str,
     delete_before: u32,
     keys: &KeyMap,
     backspace_keycode: u8,
-) -> (Vec<FakeInput>, Vec<(u8, u32)>) {
+) -> (Vec<FakeInput>, Vec<(u8, u32)>, usize) {
     let mut out = Vec::new();
     let mut bindings: Vec<(u8, u32)> = Vec::new();
+    let mut skipped = 0usize;
     for _ in 0..delete_before {
         out.push(FakeInput::key(backspace_keycode, true));
         out.push(FakeInput::key(backspace_keycode, false));
     }
-    let mut spares = keys.free_keycodes.iter().copied();
+    let spare = keys.free_keycodes.first().copied();
     for ch in text.chars() {
         let keysym = linux_keys::unicode_keysym(ch);
         let keycode = match keys.keycode_for(keysym) {
             Some(keycode) => keycode,
-            None => match spares.next() {
+            None => match spare {
                 Some(keycode) => {
                     bindings.push((keycode, keysym));
                     keycode
                 }
-                // No spare keycode left: this character cannot be typed on
-                // this X server; the adapter logs generically (never the
-                // text itself) and continues with the rest.
-                None => continue,
+                None => {
+                    skipped += 1;
+                    continue;
+                }
             },
         };
         out.push(FakeInput::key(keycode, true));
         out.push(FakeInput::key(keycode, false));
     }
-    (out, bindings)
+    (out, bindings, skipped)
 }
 
 /// The XTest injector behind the platform-neutral seam. Owns one X
 /// connection; `inject` is called from the control/movement threads, so the
 /// connection lives behind a mutex and each event flushes (XTest requests
 /// are fire-and-forget VoidCookies; syncing per event would add latency).
+/// Linux-only: the pure plan above compiles and is tested everywhere.
+#[cfg(target_os = "linux")]
 pub struct XTestInjector {
     inner: std::sync::Mutex<XTestInner>,
 }
 
+#[cfg(not(target_os = "linux"))]
+pub struct XTestInjector;
+
+#[cfg(not(target_os = "linux"))]
+impl XTestInjector {
+    pub fn new() -> Result<Self, String> {
+        Err("XTest injection is only available on Linux".into())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl InputInjector for XTestInjector {
+    fn inject(&self, _event: InputEvent) {}
+}
+
+#[cfg(target_os = "linux")]
 struct XTestInner {
     conn: x11rb::rust_connection::RustConnection,
     root: u32,
@@ -219,6 +234,7 @@ struct XTestInner {
     remapped: Vec<(u8, Vec<u32>)>,
 }
 
+#[cfg(target_os = "linux")]
 impl XTestInjector {
     pub fn new() -> Result<Self, String> {
         use x11rb::connection::Connection as _;
@@ -272,6 +288,7 @@ impl XTestInjector {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl InputInjector for XTestInjector {
     fn inject(&self, event: InputEvent) {
         let mut inner = match self.inner.lock() {
@@ -292,6 +309,7 @@ impl InputInjector for XTestInjector {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl XTestInner {
     fn pointer_position(&self) -> (i16, i16) {
         use x11rb::connection::Connection as _;
@@ -337,31 +355,52 @@ impl XTestInner {
         use x11rb::protocol::xproto::ConnectionExt as _;
 
         self.restore_remapped();
-        let (requests, bindings) = plan_text(text, delete_before, &self.keys, self.backspace_keycode);
-        // Remap spares to the Unicode keysyms before pressing them.
-        for &(keycode, keysym) in &bindings {
-            let per = self.keys.keysyms_per_keycode;
-            if per == 0 {
-                continue;
-            }
-            let index = (keycode - self.keys.first_keycode) as usize;
-            let start = index * per;
-            if start + per > self.keys.keysyms.len() {
-                continue;
-            }
-            let original = self.keys.keysyms[start..start + per].to_vec();
-            let mut replacement = vec![0u32; per];
-            replacement[0] = keysym;
-            self.remapped.push((keycode, original));
-            if let Err(error) = self
-                .conn
-                .change_keyboard_mapping(1, keycode, per as u8, &replacement)
-            {
-                eprintln!("remapping a spare keycode for text failed: {error}");
-            }
+        let (requests, bindings, skipped) =
+            plan_text(text, delete_before, &self.keys, self.backspace_keycode);
+        if skipped > 0 {
+            eprintln!("skipped {skipped} character(s) with no spare keycode on this X server");
         }
-        self.send_all(&requests);
+        // Remap the spare to each Unicode keysym in turn, pressing between
+        // remaps: the requests interleave with the bindings, so send in
+        // plan order, remapping just before each spare press. The plan's
+        // Backspace and already-mapped presses need no remap.
+        let mut binding_index = 0usize;
+        for request in &requests {
+            if binding_index < bindings.len()
+                && request.type_ == KEY_PRESS
+                && request.detail == bindings[binding_index].0
+            {
+                self.restore_remapped();
+                let (keycode, keysym) = bindings[binding_index];
+                binding_index += 1;
+                self.remap_spare(keycode, keysym);
+            }
+            self.send_all(std::slice::from_ref(request));
+        }
         self.restore_remapped();
+    }
+
+    /// Remap one spare keycode to a Unicode keysym for the next press.
+    fn remap_spare(&mut self, keycode: u8, keysym: u32) {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let per = self.keys.keysyms_per_keycode;
+        if per == 0 {
+            return;
+        }
+        let index = (keycode - self.keys.first_keycode) as usize;
+        let start = index * per;
+        if start + per > self.keys.keysyms.len() {
+            return;
+        }
+        let original = self.keys.keysyms[start..start + per].to_vec();
+        let mut replacement = vec![0u32; per];
+        replacement[0] = keysym;
+        self.remapped.push((keycode, original));
+        if let Err(error) = self.conn.change_keyboard_mapping(1, keycode, per as u8, &replacement) {
+            eprintln!("remapping a spare keycode for text failed: {error}");
+        }
     }
 
     /// Restore every spare keycode remapped for text to its original
@@ -379,6 +418,7 @@ impl XTestInner {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for XTestInner {
     fn drop(&mut self) {
         self.restore_remapped();
@@ -521,9 +561,10 @@ mod tests {
     #[test]
     fn text_plan_replays_deletions_and_uses_existing_or_spare_keycodes() {
         let keys = keymap();
-        // "éea": é already mapped at 16; 'e' and 'a' get spares 8 and 17,
-        // after two Backspace press/release pairs.
-        let (requests, bindings) = plan_text("éea", 2, &keys, 11);
+        // "éea": é already mapped at 16; 'e' and 'a' share spare 8 (remapped
+        // per character), after two Backspace press/release pairs.
+        let (requests, bindings, skipped) = plan_text("éea", 2, &keys, 11);
+        assert_eq!(skipped, 0);
         assert_eq!(
             requests,
             vec![
@@ -535,27 +576,48 @@ mod tests {
                 FakeInput::key(16, false),
                 FakeInput::key(8, true),
                 FakeInput::key(8, false),
-                FakeInput::key(17, true),
-                FakeInput::key(17, false),
+                FakeInput::key(8, true),
+                FakeInput::key(8, false),
             ]
         );
         assert_eq!(
             bindings,
             vec![
                 (8, linux_keys::unicode_keysym('e')),
-                (17, linux_keys::unicode_keysym('a')),
+                (8, linux_keys::unicode_keysym('a')),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_plan_recycles_one_spare_for_any_number_of_unmapped_characters() {
+        // Regression: the spare pool used to hand out a distinct keycode
+        // per character, capping unmapped text at the pool size with
+        // silent truncation. One spare, remapped per character, types all.
+        let mut keys = keymap();
+        keys.free_keycodes = vec![8];
+        let (requests, bindings, skipped) = plan_text("eé😀a", 0, &keys, 11);
+        assert_eq!(skipped, 0);
+        assert_eq!(requests.len(), 8, "two presses per character");
+        assert_eq!(
+            bindings,
+            vec![
+                (8, linux_keys::unicode_keysym('e')),
+                (8, linux_keys::unicode_keysym('😀')),
+                (8, linux_keys::unicode_keysym('a')),
             ]
         );
     }
 
     #[test]
     fn text_plan_skips_characters_when_no_spare_keycode_remains() {
-        // Only one spare: the second unmapped character is skipped (the
-        // adapter logs generically), never pressed on a wrong key.
+        // No spare at all: unmapped characters are counted (the adapter
+        // logs generically), never pressed on a wrong key.
         let mut keys = keymap();
-        keys.free_keycodes = vec![8];
-        let (requests, bindings) = plan_text("ea", 0, &keys, 11);
-        assert_eq!(bindings, vec![(8, linux_keys::unicode_keysym('e'))]);
-        assert_eq!(requests.len(), 2, "only the allocatable character is pressed");
+        keys.free_keycodes = vec![];
+        let (requests, bindings, skipped) = plan_text("ea", 0, &keys, 11);
+        assert_eq!(bindings, Vec::<(u8, u32)>::new());
+        assert_eq!(skipped, 2, "both unmapped characters are counted as skipped");
+        assert_eq!(requests.len(), 0, "nothing is pressed on a wrong key");
     }
 }

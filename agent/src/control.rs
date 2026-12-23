@@ -438,8 +438,8 @@ pub struct Shared {
     /// tests install a [`crate::injector::RecordingInjector`].
     pub injector: Mutex<Option<Arc<dyn InputInjector>>>,
     /// FR-12: the registered injector's live tray error (e.g. denied/revoked
-    /// Wayland consent), refreshed by `injector_error()` from the injector's
-    /// own status so the tray snapshot stays platform-neutral.
+    /// Wayland consent), mirrored at registration so the tray snapshot can
+    /// read it without depending on the Linux injector type.
     pub injector_error_msg: Mutex<Option<String>>,
     /// FR-10 Pause: while true the agent stops listening and accepting
     /// input (the tray also withdraws the advertisement and stops the
@@ -512,18 +512,14 @@ impl Shared {
 
     /// FR-12: the registered injector's current tray error, if any. The
     /// injector slot itself is the live source (the EIS worker updates its
-    /// own state on consent loss); this mirrors it into `injector_error_msg`
-    /// for the snapshot. Cheap and lock-order-safe: the injector lock is
-    /// taken only here and in `inject`, never nested inside another lock.
+    /// own state on consent loss). Cheap and lock-order-safe: the injector
+    /// lock is taken only here and in `inject`, never nested inside
+    /// another lock.
     pub fn injector_error(&self) -> Option<String> {
-        let error = {
-            let guard = self.injector.lock().unwrap();
-            guard
-                .as_ref()
-                .and_then(|injector| injector.status_error())
-        };
-        *self.injector_error_msg.lock().unwrap() = error.clone();
-        error
+        let guard = self.injector.lock().unwrap();
+        guard
+            .as_ref()
+            .and_then(|injector| injector.status_error())
     }
 
     /// Called by the tray's explicit "Show pairing code" action only.
@@ -1533,10 +1529,48 @@ fn serve_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::injector::RecordingInjector;
     use rustls::ClientConnection;
 
     use std::sync::atomic::AtomicU64;
     static TEST_DIR_N: AtomicU64 = AtomicU64::new(0);
+
+    /// FR-12: the injector's tray error flows through `Shared` into the
+    /// tray snapshot (so the tray can show "Input unavailable" instead of
+    /// claiming a connection is working).
+    #[test]
+    fn injector_error_flows_into_the_tray_snapshot() {
+        struct FailingInjector;
+        impl InputInjector for FailingInjector {
+            fn inject(&self, _event: InputEvent) {}
+            fn status_error(&self) -> Option<String> {
+                Some("Wayland input permission was revoked".into())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "kemon-injector-error-{}-{}",
+            std::process::id(),
+            TEST_DIR_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let shared = Shared::new([7; 32], dir);
+        assert_eq!(shared.injector_error(), None, "no injector, no error");
+        assert_eq!(shared.tray_snapshot(0).injector_error, None);
+
+        *shared.injector.lock().unwrap() =
+            Some(Arc::new(RecordingInjector::new()) as Arc<dyn InputInjector>);
+        assert_eq!(shared.injector_error(), None, "a healthy injector reports no error");
+
+        *shared.injector.lock().unwrap() =
+            Some(Arc::new(FailingInjector) as Arc<dyn InputInjector>);
+        assert_eq!(
+            shared.injector_error().as_deref(),
+            Some("Wayland input permission was revoked")
+        );
+        assert_eq!(
+            shared.tray_snapshot(0).injector_error.as_deref(),
+            Some("Wayland input permission was revoked")
+        );
+    }
 
     fn send(conn: &mut ClientConnection, stream: &mut TcpStream, message: &Inbound) {
         let mut bytes = serde_json::to_vec(message).unwrap();

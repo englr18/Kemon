@@ -89,11 +89,29 @@ pub fn plan(event: &InputEvent) -> Option<Vec<EvdevEvent>> {
 
 /// The `uinput` virtual device behind the seam. `emit(&mut self)` needs
 /// `&mut`, so the device lives behind a mutex; each event is one batch
-/// (`emit` appends `SYN_REPORT`).
+/// (`emit` appends `SYN_REPORT`). Linux-only: the pure plan above compiles
+/// and is tested everywhere.
+#[cfg(target_os = "linux")]
 pub struct UinputInjector {
     device: std::sync::Mutex<evdev::uinput::VirtualDevice>,
 }
 
+#[cfg(not(target_os = "linux"))]
+pub struct UinputInjector;
+
+#[cfg(not(target_os = "linux"))]
+impl UinputInjector {
+    pub fn new() -> Result<Self, String> {
+        Err("uinput injection is only available on Linux".into())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl InputInjector for UinputInjector {
+    fn inject(&self, _event: InputEvent) {}
+}
+
+#[cfg(target_os = "linux")]
 impl UinputInjector {
     pub fn new() -> Result<Self, String> {
         use evdev::uinput::VirtualDevice;
@@ -154,8 +172,20 @@ impl UinputInjector {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl InputInjector for UinputInjector {
     fn inject(&self, event: InputEvent) {
+        if matches!(event, InputEvent::Text { .. }) {
+            // Typed text cannot travel as keycodes on evdev; when uinput is
+            // the chosen backend there is no other path, so say so loudly
+            // (never the text itself -- SPEC section 12) instead of
+            // silently dropping FR-07 text.
+            eprintln!(
+                "uinput fallback cannot type text (keycodes only); \
+                 text input needs the XTest or portal-EIS path"
+            );
+            return;
+        }
         let Some(events) = plan(&event) else {
             return;
         };

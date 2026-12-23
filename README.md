@@ -2,7 +2,8 @@
 
 This repository contains the Kemon 1.0 Phone app and desktop agent. FR-01 (mDNS device
 discovery), FR-02 (manual connection by IP address and port) and FR-03 (Pairing) are
-implemented; input injection, settings, account, cloud and
+implemented, along with input injection on Windows (`SendInput`) and Linux (XTest on X11,
+portal EIS on Wayland; FR-12). Settings beyond paired-device management, account, cloud and
 telemetry are not.
 
 - `app/` — Android Phone app: Kotlin + Jetpack Compose, package/application id `id.kemon`,

@@ -10,15 +10,12 @@
 
 use crate::injector::InputEvent;
 
-#[cfg(target_os = "linux")]
 #[path = "eis.rs"]
-mod eis;
-#[cfg(target_os = "linux")]
+pub mod eis;
 #[path = "uinput.rs"]
-mod uinput;
-#[cfg(target_os = "linux")]
+pub mod uinput;
 #[path = "xtest.rs"]
-mod xtest;
+pub mod xtest;
 
 /// The graphical session type this PC runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,10 +63,22 @@ pub fn choose_backend(
     uinput_opted_in: bool,
 ) -> Choice {
     match session {
-        SessionType::X11 => Choice {
-            backend: Backend::XTest,
-            error: None,
-        },
+        SessionType::X11 => {
+            // XTest is the X11 primary path. The documented opt-in
+            // (`KEMON_UINPUT=1`, ADR-0003) selects uinput instead, for
+            // applications that ignore synthetic XTest events.
+            if uinput_opted_in {
+                Choice {
+                    backend: Backend::Uinput,
+                    error: None,
+                }
+            } else {
+                Choice {
+                    backend: Backend::XTest,
+                    error: None,
+                }
+            }
+        }
         SessionType::Wayland => match portal_version {
             Some(version) if version >= 2 => Choice {
                 backend: Backend::PortalEis,
@@ -111,23 +120,36 @@ pub fn uinput_opted_in() -> bool {
     std::env::var("KEMON_UINPUT").is_ok_and(|value| value == "1")
 }
 
+/// Which fallback engages, if any. One decision used by both the startup
+/// choice and the live EIS-failure swap, so the consent rule lives in one
+/// place (ADR-0003): consent loss never falls back; a too-old/absent
+/// portal falls back only with the user's opt-in.
+#[cfg(target_os = "linux")]
+pub fn fallback_backend(failure: EisFailure) -> Backend {
+    if failure.fallback_allowed(uinput_opted_in()) {
+        Backend::Uinput
+    } else {
+        Backend::Unavailable
+    }
+}
+
 /// The startup backend choice: known from the session type alone until the
 /// portal version is queried (the Wayland worker queries it during connect
-/// and, on `PortalTooOld` with the opt-in set, swaps in `uinput` — the one
-/// sanctioned fallback; consent loss never does).
+/// and, on `PortalTooOld` -- portal absent or below v2 -- with the opt-in
+/// set, swaps in `uinput` via [`fallback_backend`]).
 #[cfg(target_os = "linux")]
 pub fn startup_choice(session: SessionType) -> Choice {
     match session {
-        SessionType::X11 => choose_backend(session, None, uinput_opted_in()),
         SessionType::Wayland => {
-            // Optimistically EIS; the worker confirms the portal version
-            // during connect and reports PortalTooOld when it is absent.
+            // Optimistically EIS; the worker confirms the portal during
+            // connect and reports PortalTooOld when it is absent or below
+            // v2, which the opt-in fallback then engages on (SPEC section 13.7).
             Choice {
                 backend: Backend::PortalEis,
                 error: None,
             }
         }
-        SessionType::Unknown => choose_backend(session, None, uinput_opted_in()),
+        other => choose_backend(other, None, uinput_opted_in()),
     }
 }
 
@@ -136,28 +158,7 @@ pub fn startup_choice(session: SessionType) -> Choice {
 /// XTest there would silently go nowhere — the cua-driver failure mode).
 /// `KEMON_SESSION=x11|wayland` overrides detection for testing.
 pub fn detect_session() -> SessionType {
-    if let Ok(forced) = std::env::var("KEMON_SESSION") {
-        match forced.as_str() {
-            "x11" => return SessionType::X11,
-            "wayland" => return SessionType::Wayland,
-            _ => {}
-        }
-    }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        return SessionType::Wayland;
-    }
-    if let Ok(session_type) = std::env::var("XDG_SESSION_TYPE") {
-        if session_type == "wayland" {
-            return SessionType::Wayland;
-        }
-        if session_type == "x11" {
-            return SessionType::X11;
-        }
-    }
-    if std::env::var_os("DISPLAY").is_some() {
-        return SessionType::X11;
-    }
-    SessionType::Unknown
+    detect_from_env(|key| std::env::var(key).ok())
 }
 
 /// Pure core of [`detect_session`], over an explicit environment map so the
@@ -267,7 +268,28 @@ pub fn load_token(dir: &std::path::Path) -> Option<String> {
 
 pub fn save_token(dir: &std::path::Path, token: &str) {
     let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(token_file(dir), token);
+    // The restore token is a standing consent grant (it lets the agent
+    // inject without re-promoting), so keep it owner-only: 0600 on Unix.
+    // Best-effort: the file is later only a hint for skipping the dialog.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(token_file(dir))
+        {
+            use std::io::Write as _;
+            let _ = file.write_all(token.as_bytes());
+            return;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::write(token_file(dir), token);
+    }
 }
 
 pub fn clear_token(dir: &std::path::Path) {
@@ -305,6 +327,14 @@ impl LinuxInjector {
                 Ok(injector) => Self::XTest(injector),
                 Err(error) => {
                     eprintln!("XTest injection unavailable: {error}");
+                    // The documented opt-in remedy (ADR-0003): apps/sessions
+                    // where XTest is unusable may fall back to uinput.
+                    if uinput_opted_in() {
+                        if let Ok(device) = uinput::UinputInjector::new() {
+                            eprintln!("using the opt-in uinput fallback instead of XTest");
+                            return Self::Uinput(device);
+                        }
+                    }
                     Self::Unavailable {
                         startup_error: Some(format!("XTest injection unavailable: {error}")),
                     }
@@ -331,12 +361,14 @@ impl LinuxInjector {
 
     /// The tray-visible error currently blocking injection, if any: the
     /// live EIS failure after consent loss, or the startup choice error for
-    /// `Unavailable`. `None` while a backend is accepting input.
+    /// `Unavailable`. `None` while a backend is accepting input (including
+    /// when the opt-in `uinput` fallback has engaged for a too-old portal).
     pub fn current_error(&self) -> Option<String> {
         match self {
-            Self::Eis { injector, .. } => {
-                injector.failure().map(|failure| failure.tray_message())
-            }
+            Self::Eis { injector, .. } => match injector.failure() {
+                Some(failure) if fallback_backend(failure) == Backend::Uinput => None,
+                failure => failure.map(|failure| failure.tray_message()),
+            },
             Self::Unavailable { startup_error } => startup_error.clone(),
             _ => None,
         }
@@ -353,11 +385,12 @@ impl crate::injector::InputInjector for LinuxInjector {
                 fallback,
             } => {
                 // The one sanctioned backend swap (ADR-0003): a too-old
-                // portal with the user's explicit uinput opt-in. Consent
-                // loss never reaches here — denied/revoked stay errors.
+                // portal with the user's explicit uinput opt-in, via the
+                // single `fallback_backend` decision. Consent loss never
+                // reaches here -- denied/revoked stay errors.
                 if injector
                     .failure()
-                    .is_some_and(|failure| failure.fallback_allowed(uinput_opted_in()))
+                    .is_some_and(|failure| fallback_backend(failure) == Backend::Uinput)
                 {
                     let mut slot = fallback.lock().unwrap();
                     if slot.is_none() {
@@ -392,15 +425,7 @@ impl crate::injector::InputInjector for LinuxInjector {
     }
 
     fn status_error(&self) -> Option<String> {
-        match self {
-            Self::Eis { injector, .. } if injector
-                .failure()
-                .is_some_and(|failure| failure.fallback_allowed(uinput_opted_in())) =>
-            {
-                None
-            }
-            _ => self.current_error(),
-        }
+        self.current_error()
     }
 }
 
@@ -438,12 +463,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x11_always_uses_xtest() {
-        // SPEC section 7: XTest is the X11 primary path, whatever the portal says.
+    fn x11_uses_xtest_unless_the_uinput_opt_in_is_set() {
+        // SPEC section 7: XTest is the X11 primary path, whatever the
+        // portal says. The documented opt-in (ADR-0003) selects uinput
+        // instead, for apps that ignore synthetic XTest events.
         for portal_version in [None, Some(1), Some(2)] {
             let choice = choose_backend(SessionType::X11, portal_version, false);
             assert_eq!(choice.backend, Backend::XTest, "portal {portal_version:?}");
             assert_eq!(choice.error, None);
+
+            let opted = choose_backend(SessionType::X11, portal_version, true);
+            assert_eq!(opted.backend, Backend::Uinput, "portal {portal_version:?}");
+            assert_eq!(opted.error, None);
         }
     }
 

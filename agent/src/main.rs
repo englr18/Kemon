@@ -496,22 +496,19 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     {
-        let shared_for_injector = shared.clone();
-        let dir_for_injector = identity_dir.clone();
-        std::thread::spawn(move || {
-            let session = injector::linux::detect_session();
-            let choice = injector::linux::startup_choice(session);
-            if let Some(error) = &choice.error {
-                eprintln!("input injection unavailable: {error}");
-            }
-            let injector = injector::linux::LinuxInjector::from_session(
-                session,
-                &choice,
-                &dir_for_injector,
-            );
-            *shared_for_injector.injector.lock().unwrap() =
-                Some(Arc::new(injector) as Arc<dyn InputInjector>);
-        });
+        // Synchronous: registration must win the race against the servers
+        // started below (events before registration would be dropped
+        // silently). The only blocking part -- EIS portal consent -- runs
+        // in the EIS worker thread inside the injector itself.
+        let session = injector::linux::detect_session();
+        let choice = injector::linux::startup_choice(session);
+        if let Some(error) = &choice.error {
+            eprintln!("input injection unavailable: {error}");
+        }
+        let injector =
+            injector::linux::LinuxInjector::from_session(session, &choice, &identity_dir);
+        *shared.injector.lock().unwrap() =
+            Some(Arc::new(injector) as Arc<dyn InputInjector>);
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
