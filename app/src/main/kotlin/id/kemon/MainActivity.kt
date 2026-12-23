@@ -16,12 +16,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
+import id.kemon.session.NotificationPermissionPrompt
+import id.kemon.session.SessionLaunchPlanner
 import id.kemon.session.SessionService
+import id.kemon.session.SharedPreferencesSessionSuppression
 import id.kemon.ui.devices.DeviceListScreen
 import id.kemon.ui.devices.DeviceListViewModel
 import id.kemon.ui.devices.ManualConnectionScreen
@@ -30,30 +35,35 @@ import id.kemon.ui.settings.SettingsScreen
 import id.kemon.ui.theme.KemonTheme
 import id.kemon.ui.touchpad.TouchpadScreen
 
-/** The screen stack; a manual entry and a discovered row end in the same Pairing flow. */
-private sealed interface Screen {
-    data object Devices : Screen
-    data object Manual : Screen
-    data class Pairing(val host: String, val port: Int) : Screen
-    data object Touchpad : Screen
-    data class Settings(val returnToTouchpad: Boolean = false) : Screen
-}
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // FR-04: reconnect to the last-used Paired PC within the app-open
-        // budget. The foreground service owns the loop and its notification;
-        // with no Paired Device there is nothing to reconnect to.
+        // UX-SPEC section 1 (Q1) + section 2 (Q3/Q4): launch auto-opens the
+        // Touchpad for the last-used Paired Device unless the Session was
+        // explicitly disconnected (or preempted/revoked — same flag), showing
+        // Reconnecting until Connected; otherwise it lands on Devices.
         val pairedStore = SharedPreferencesPairedDeviceStore(this)
-        if (pairedStore.all().isNotEmpty()) {
+        val suppression = SharedPreferencesSessionSuppression(this)
+        val launchPlan = SessionLaunchPlanner.plan(
+            hasPairedDevice = pairedStore.all().isNotEmpty(),
+            isExplicitlyDisconnected = suppression.isExplicitlyDisconnected,
+            notificationPermissionPromptedBefore =
+                NotificationPermissionPrompt.hasBeenPrompted(this),
+        )
+        if (launchPlan.startSessionService) {
             SessionService.start(this)
         }
 
-        // FR-04: the Session's notification needs POST_NOTIFICATIONS on 33+.
+        // UX-SPEC review fix 11: the notification permission is requested at
+        // the first Session start only — never on plain app launch — and once
+        // ever. Denial does not block the Session; in-app Disconnect stays
+        // the stop path (the notification Stop exists only when granted).
         val requestNotifications =
             registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        if (launchPlan.requestNotificationPermission) {
+            NotificationPermissionPrompt.markPrompted(this)
+        }
 
         setContent {
             KemonTheme {
@@ -61,7 +71,8 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    if (launchPlan.requestNotificationPermission &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(
                             this@MainActivity,
                             Manifest.permission.POST_NOTIFICATIONS,
@@ -72,7 +83,18 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    var screen by remember { mutableStateOf<Screen>(Screen.Devices) }
+                    // UX-SPEC section 1 (Q1): rotation/process death restores
+                    // the current screen instead of resetting to Devices. A
+                    // fresh launch starts on the planner's screen.
+                    val initialScreen = if (launchPlan.screen == SessionLaunchPlanner.LaunchScreen.Touchpad) {
+                        Screen.Touchpad
+                    } else {
+                        Screen.Devices
+                    }
+                    var screen by rememberSaveable(
+                        stateSaver = ScreenSaver.Saver,
+                        init = { mutableStateOf(initialScreen) },
+                    )
                     val deviceListViewModel: DeviceListViewModel = viewModel()
 
                     when (val current = screen) {
@@ -81,7 +103,12 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Pairing(pc.host, pc.port)
                             },
                             onAddManual = { screen = Screen.Manual },
-                            onOpenTouchpad = { screen = Screen.Touchpad },
+                            onOpenTouchpad = {
+                                // UX-SPEC section 2 (Q23): a Paired-row tap is
+                                // an explicit Connect — it clears suppression.
+                                SessionService.connect(this@MainActivity)
+                                screen = Screen.Touchpad
+                            },
                             viewModel = deviceListViewModel,
                         )
 
@@ -102,6 +129,12 @@ class MainActivity : ComponentActivity() {
                                 host = current.host,
                                 port = current.port,
                                 onBack = { screen = Screen.Devices },
+                                onPaired = {
+                                    // Pairing success advances to the Touchpad
+                                    // (UX-SPEC section 5) as an explicit Connect.
+                                    SessionService.connect(this@MainActivity)
+                                    screen = Screen.Touchpad
+                                },
                             )
                         }
 

@@ -47,12 +47,12 @@
     <string name="session_channel_name">Sesi</string>
     <string name="session_notification_reconnecting">Menyambung ulang ke PC…</string>
     <string name="session_notification_connected">Terhubung: %1$s</string>
-    <string name="session_notification_waiting">PC tidak terjangkau. Mencoba lagi…</string>
     <string name="session_action_stop">Hentikan</string>
     <string name="session_status_connected">Terhubung</string>
-    <string name="session_status_reconnecting">Menyambung ulang…</string>
-    <string name="session_status_waiting">PC tidak terjangkau. Mencoba lagi…</string>
+    <string name="session_status_reconnecting">Menyambung ulang</string>
     <string name="session_status_disconnected">Terputus</string>
+    <string name="session_action_connect">Hubungkan</string>
+    <string name="session_action_disconnect">Putuskan</string>
     <string name="battery_banner_title">Pertahankan sesi yang menyambung ulang di latar belakang</string>
     <string name="battery_banner_text">Jaringan terputus dan layar mati ditangani penyambungan ulang otomatis. Keluarkan Kemon dari pengoptimalan baterai agar sesi bisa kembali sendiri.</string>
     <string name="battery_banner_button">Buka pengaturan</string>

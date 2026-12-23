@@ -36,8 +36,14 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** The Session state shown in the notification and the device list. */
-enum class SessionStatus { Idle, Reconnecting, Connected, Waiting }
+/**
+ * UX-SPEC section 2 (Q3): exactly three visible states on the Phone.
+ * Reconnecting is a single yellow state with indefinite background
+ * auto-retry and no terminal timeout; Disconnected appears only after an
+ * explicit Disconnect/Stop (see [SessionSuppression]), preemption, or when
+ * no Paired Device exists.
+ */
+enum class SessionStatus { Connected, Reconnecting, Disconnected }
 
 /**
  * FR-04: a foreground service that owns the reconnect loop for the
@@ -67,9 +73,26 @@ class SessionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSession()
+        if (intent?.action == ACTION_STOP_INTERNAL) {
+            stopSession(suppressed = false)
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_STOP) {
+            // UX-SPEC section 2 (Q4): the notification Stop has identical
+            // semantics to the in-app Disconnect — it sticks (suppression)
+            // until an explicit Connect.
+            stopSession(suppressed = true)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_START) {
+            // Every start path funnels here (launch, explicit Connect, the
+            // header overflow / Paired-row tickets). A start must never run
+            // while suppressed unless it is itself the explicit Connect that
+            // clears the suppression — [connect] does that before starting.
+            if (SharedPreferencesSessionSuppression(this).isExplicitlyDisconnected) {
+                setStatus(SessionStatus.Disconnected)
+                return START_NOT_STICKY
+            }
         }
 
         startForegroundWith(
@@ -97,7 +120,8 @@ class SessionService : Service() {
         while (scope?.isActive == true) {
             // FR-04 reconnects the last-used Paired Device on app open.
             val device = store.all().maxByOrNull { it.lastUsedAtMs ?: it.createdAtMs } ?: run {
-                setStatus(SessionStatus.Idle)
+                // No Paired Device: the Disconnected entry condition (UX-SPEC section 2).
+                setStatus(SessionStatus.Disconnected)
                 return
             }
             setStatus(SessionStatus.Reconnecting)
@@ -200,14 +224,16 @@ class SessionService : Service() {
                         // Loop back to Reconnecting on the next iteration.
                     }
                     is ReconnectResult.Failed -> {
-                        setStatus(SessionStatus.Waiting)
+                        // Stay Reconnecting and retry indefinitely (UX-SPEC
+                        // section 2): a failed round is backoff, not a state.
+                        setStatus(SessionStatus.Reconnecting)
                         delay(RETRY_BACKOFF_MS)
                     }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                setStatus(SessionStatus.Waiting)
+                setStatus(SessionStatus.Reconnecting)
                 delay(RETRY_BACKOFF_MS)
             }
         }
@@ -247,11 +273,22 @@ class SessionService : Service() {
         }
     }
 
-    private fun stopSession() {
+    /**
+     * Stops the Session. [suppressed] persists the explicit-Disconnect flag
+     * so no auto-reconnect and no launch auto-open happens until an explicit
+     * Connect; revocation of the last device stops without suppression (there
+     * is nothing left to open).
+     */
+    private fun stopSession(suppressed: Boolean) {
+        if (suppressed) {
+            SharedPreferencesSessionSuppression(this).isExplicitlyDisconnected = true
+        }
         scope?.cancel()
         scope = null
         loopLaunched = false
-        setStatus(SessionStatus.Idle)
+        _input.value = null
+        _connectedDevice.value = null
+        setStatus(SessionStatus.Disconnected)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -276,6 +313,9 @@ class SessionService : Service() {
     companion object {
         const val NOTIFICATION_ID = 42
         const val ACTION_STOP = "id.kemon.session.STOP"
+        const val ACTION_START = "id.kemon.session.START"
+        /** Internal stop without suppression (last Paired Device revoked). */
+        const val ACTION_STOP_INTERNAL = "id.kemon.session.STOP_INTERNAL"
         private const val LOG_TAG = "KemonSession"
 
         const val HEARTBEAT_PERIOD_MS = 2_000L
@@ -287,7 +327,7 @@ class SessionService : Service() {
         /** FR-05: 100 flushes per second keeps the 60–120 updates/s band. */
         const val MOVEMENT_TICK_MS = 10L
 
-        private val _status = MutableStateFlow(SessionStatus.Idle)
+        private val _status = MutableStateFlow(SessionStatus.Disconnected)
         private val _connectedHost = MutableStateFlow<String?>(null)
         private val _input = MutableStateFlow<InputTransport?>(null)
 
@@ -316,24 +356,55 @@ class SessionService : Service() {
          * nothing to reconnect to, so the loop stops instead of spinning.
          * The just-revoked device's Session is already over (its heartbeat
          * fails or the PC dropped it); this just keeps the service honest.
+         * Not a suppression: there is no Paired Device left to open.
          */
         fun stopIfNoDevices(context: Context, hasDevices: Boolean) {
-            if (!hasDevices) stop(context)
+            if (!hasDevices) {
+                context.startService(
+                    Intent(context, SessionService::class.java).setAction(ACTION_STOP_INTERNAL),
+                )
+            }
         }
 
-        /** Start the reconnect loop for the last-used Paired Device. */
+        /** Start the reconnect loop for the last-used Paired Device (launch auto-open path). */
         fun start(context: Context) {
             ContextCompat.startForegroundService(
                 context,
-                Intent(context, SessionService::class.java),
+                Intent(context, SessionService::class.java).setAction(ACTION_START),
             )
         }
 
-        /** Stop the loop from the notification action or the UI. */
-        fun stop(context: Context) {
+        /**
+         * Explicit Disconnect (UX-SPEC section 2, Q4/Q23 as corrected): stops
+         * the Session, releases held state, and suppresses auto-reconnect and
+         * launch auto-open until an explicit [connect]. Identical semantics
+         * to the notification Stop.
+         */
+        fun disconnect(context: Context) {
             context.startService(
                 Intent(context, SessionService::class.java).setAction(ACTION_STOP),
             )
         }
+
+        /**
+         * Explicit Connect (UX-SPEC section 2): clears the suppression flag
+         * and starts the Session. Used by the header-overflow Connect
+         * (Touchpad ticket) and the Paired-row tap (Devices ticket), and by
+         * the preempted Phone to take the Session back.
+         */
+        fun connect(context: Context) {
+            SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected = false
+            start(context)
+        }
+
+        /** Suppression state readable at launch/UI (UX-SPEC section 2, Q1). */
+        fun isExplicitlyDisconnected(context: Context): Boolean =
+            SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected
+
+        /**
+         * Stop the loop from the notification action or the UI. Legacy alias
+         * of the explicit Disconnect path (UX-SPEC section 2, Q4): suppressing.
+         */
+        fun stop(context: Context) = disconnect(context)
     }
 }

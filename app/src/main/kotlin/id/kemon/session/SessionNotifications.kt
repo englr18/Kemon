@@ -31,8 +31,8 @@ internal object SessionNotifications {
 
     fun build(context: Context, status: SessionStatus, connectedHost: String?): Notification {
         val text = when (status) {
-            SessionStatus.Idle, SessionStatus.Waiting ->
-                context.getString(R.string.session_notification_waiting)
+            SessionStatus.Disconnected ->
+                context.getString(R.string.session_status_disconnected)
             SessionStatus.Reconnecting ->
                 context.getString(R.string.session_notification_reconnecting)
             SessionStatus.Connected ->

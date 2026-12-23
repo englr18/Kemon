@@ -58,21 +58,32 @@ import id.kemon.ui.theme.KemonTheme
 /**
  * FR-03 pairing screen. The QR flow is primary (CameraX + ML Kit), the numeric
  * six-digit code is the fallback. Both flows call the same ViewModel/controller.
+ * Success auto-advances to the Touchpad via [onPaired] (UX-SPEC section 5).
  */
 @Composable
 fun PairingScreen(
     host: String,
     port: Int,
     onBack: () -> Unit,
+    onPaired: () -> Unit = {},
     viewModel: PairingViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var useQr by remember { mutableStateOf(true) }
     var code by remember { mutableStateOf("") }
+    var pairedNotified by remember { mutableStateOf(false) }
 
     // Open the TLS connection and say `hello` immediately, so the PC can show
     // its dialog before the user has a code or QR to enter.
     LaunchedEffect(host, port) { viewModel.start(host, port) }
+
+    // UX-SPEC section 5: success auto-advances to the Touchpad.
+    LaunchedEffect(state.phase) {
+        if (state.phase == PairingPhase.Success && !pairedNotified) {
+            pairedNotified = true
+            onPaired()
+        }
+    }
 
     val canEnter = state.phase == PairingPhase.WaitingForValue || state.phase == PairingPhase.Verifying
 

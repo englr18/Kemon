@@ -95,7 +95,16 @@ fun KemonBadge(
         )
         if (label != null) {
             Spacer(Modifier.width(KemonDimens.GutterSm))
-            Text(text = label, style = type.labelMedium, color = content)
+            // UX-SPEC section 2 (Q3): the badge carries a short single-line
+            // label only; detail text lives elsewhere and must never squeeze
+            // or wrap the badge.
+            Text(
+                text = label,
+                style = type.labelMedium,
+                color = content,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
         }
     }
 }

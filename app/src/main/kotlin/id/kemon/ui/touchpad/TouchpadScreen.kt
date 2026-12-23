@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -112,24 +113,34 @@ fun TouchpadScreen(
                 onBack = onBack,
                 onOpenSettings = onOpenSettings,
             )
+            // UX-SPEC section 2 (Q5): while not Connected the input surface
+            // is visibly dimmed and inert (input is already not buffered and
+            // held state is cleared — transport is null). Navigation (Back,
+            // mode switch, header) stays fully available above this block.
+            val inputModifier = Modifier.alpha(
+                if (status == SessionStatus.Connected) 1f else 0.45f,
+            )
             if (keyboardMode) {
                 KeyboardArea(
                     transport = transport,
                     connected = status == SessionStatus.Connected,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .then(inputModifier),
                 )
             } else {
                 MovementArea(
                     transport = transport,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .then(inputModifier),
                 )
                 ButtonRow(
                     transport = transport,
                     connected = status == SessionStatus.Connected,
+                    modifier = inputModifier,
                 )
             }
         }
@@ -150,9 +161,7 @@ private fun TouchpadHeader(
             KemonConnectionStatus.Connected to stringResource(R.string.session_status_connected)
         SessionStatus.Reconnecting ->
             KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_reconnecting)
-        SessionStatus.Waiting ->
-            KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_waiting)
-        SessionStatus.Idle ->
+        SessionStatus.Disconnected ->
             KemonConnectionStatus.Disconnected to stringResource(R.string.session_status_disconnected)
     }
 
@@ -763,9 +772,13 @@ private fun ModifierButton(
 
 /** Left and right buttons below the movement area; press and hold works. */
 @Composable
-private fun ButtonRow(transport: InputTransport?, connected: Boolean) {
+private fun ButtonRow(
+    transport: InputTransport?,
+    connected: Boolean,
+    modifier: Modifier = Modifier,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
     ) {
         TouchpadButton(

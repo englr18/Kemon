@@ -1,0 +1,53 @@
+package id.kemon
+
+/** The screen stack; a manual entry and a discovered row end in the same Pairing flow. */
+sealed interface Screen {
+    data object Devices : Screen
+    data object Manual : Screen
+    data class Pairing(val host: String, val port: Int) : Screen
+    data object Touchpad : Screen
+    data class Settings(val returnToTouchpad: Boolean = false) : Screen
+}
+
+/**
+ * Saved-state encoding for [Screen] (UX-SPEC section 1, Q1): rotation and
+ * process death restore the screen the user was on instead of resetting to
+ * Devices. The encoding is a flat list of Bundle-safe primitives so it can
+ * ride `rememberSaveable` directly.
+ */
+object ScreenSaver {
+    private const val TAG_DEVICES = "devices"
+    private const val TAG_MANUAL = "manual"
+    private const val TAG_PAIRING = "pairing"
+    private const val TAG_TOUCHPAD = "touchpad"
+    private const val TAG_SETTINGS = "settings"
+
+    fun encode(screen: Screen): List<Any?> = when (screen) {
+        Screen.Devices -> listOf(TAG_DEVICES)
+        Screen.Manual -> listOf(TAG_MANUAL)
+        is Screen.Pairing -> listOf(TAG_PAIRING, screen.host, screen.port)
+        Screen.Touchpad -> listOf(TAG_TOUCHPAD)
+        is Screen.Settings -> listOf(TAG_SETTINGS, screen.returnToTouchpad)
+    }
+
+    fun decode(saved: List<*>?): Screen = when (saved?.firstOrNull()) {
+        TAG_MANUAL -> Screen.Manual
+        TAG_TOUCHPAD -> Screen.Touchpad
+        TAG_PAIRING -> {
+            val host = saved.getOrNull(1) as? String
+            val port = saved.getOrNull(2) as? Int
+            if (host != null && port != null) Screen.Pairing(host, port) else Screen.Devices
+        }
+        TAG_SETTINGS -> Screen.Settings(
+            returnToTouchpad = saved.getOrNull(1) as? Boolean ?: false,
+        )
+        else -> Screen.Devices
+    }
+
+    /** Compose saver bridging [encode]/[decode] for `rememberSaveable`. */
+    val Saver: androidx.compose.runtime.saveable.Saver<Screen, List<Any?>> =
+        androidx.compose.runtime.saveable.Saver(
+            save = { encode(it) },
+            restore = { decode(it) },
+        )
+}

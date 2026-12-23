@@ -34,6 +34,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.R
 import id.kemon.discovery.DeviceListEntry
 import id.kemon.discovery.DiscoveredPc
+import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.session.BatteryOptimizations
 import id.kemon.session.SessionService
 import id.kemon.session.SessionStatus
@@ -112,8 +113,12 @@ fun DeviceListScreen(
 private fun SessionStatusCard() {
     val status by SessionService.status.collectAsState()
     val connectedHost by SessionService.connectedHost.collectAsState()
-    if (status == SessionStatus.Idle) return
-
+    val context = LocalContext.current
+    val hasPaired = remember { SharedPreferencesPairedDeviceStore(context).all().isNotEmpty() }
+    // No Paired Device: the Disconnected entry condition with nothing to
+    // connect (UX-SPEC section 2) — the card hides. While suppressed (explicit
+    // Disconnect) the red Disconnected badge + Connect stays, per section 2.
+    if (!hasPaired) return
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
     val (ui, label) = when (status) {
@@ -121,9 +126,8 @@ private fun SessionStatusCard() {
             KemonConnectionStatus.Connected to stringResource(R.string.session_status_connected)
         SessionStatus.Reconnecting ->
             KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_reconnecting)
-        SessionStatus.Waiting ->
-            KemonConnectionStatus.Reconnecting to stringResource(R.string.session_status_waiting)
-        SessionStatus.Idle -> return
+        SessionStatus.Disconnected ->
+            KemonConnectionStatus.Disconnected to stringResource(R.string.session_status_disconnected)
     }
 
     KemonCard(variant = KemonCardVariant.Elevated) {
@@ -150,6 +154,13 @@ private fun SessionStatusCard() {
                         text = host,
                         style = type.monoSmall,
                         color = colors.onSurfaceVariant,
+                    )
+                }
+                if (status == SessionStatus.Disconnected) {
+                    KemonButton(
+                        text = stringResource(R.string.session_action_connect),
+                        onClick = { SessionService.connect(context) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
