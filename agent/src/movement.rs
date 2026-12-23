@@ -360,6 +360,56 @@ mod tests {
             .expect("seq 0 of the fresh epoch");
     }
 
+    /// Issue #13 GNOME lab regression (pointer path): movement datagrams
+    /// arrive at the agent (tcpdump-confirmed) but the cursor never moved
+    /// on Wayland. This drives real encrypted datagrams through the UDP
+    /// receiver into a fake injector -- the exact acceptance chain
+    /// (key lookup, epoch, sequence) the lab datagrams travel -- and
+    /// asserts the pointer events arrive intact. (The EIS-side drop that
+    /// actually caused the lab failure -- per-capability seat binds
+    /// un-binding the pointer device -- is pinned in eis.rs tests.)
+    #[test]
+    fn touchpad_datagrams_flow_from_the_wire_to_pointer_events() {
+        let injector = Arc::new(RecordingInjector::new());
+        let (shared, key, phone_fp) = shared_with_paired_phone(injector.clone());
+        shared.session_open(phone_fp);
+        let epoch = shared.session.lock().unwrap().active().unwrap().movement_epoch();
+
+        let server = MovementServer::start(0, shared.clone()).expect("movement server");
+        let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("test socket");
+        socket.connect(("127.0.0.1", server.local_addr().port())).expect("connect");
+
+        let nonce = random_nonce();
+        // Three touchpad frames: move, move+scroll, move. Seq 0,1,2.
+        for (seq, dx, dy, scroll) in [(0u64, 10i32, -4i32, 0i32), (1, -3, 7, 120), (2, 5, 5, 0)] {
+            socket
+                .send(&encrypt(
+                    &key,
+                    Packet { epoch, seq, dx, dy, scroll },
+                    &nonce,
+                ))
+                .expect("send");
+        }
+
+        let expected = vec![
+            InputEvent::MoveRelative { dx: 10, dy: -4 },
+            InputEvent::MoveRelative { dx: -3, dy: 7 },
+            InputEvent::Scroll { dy: 120 },
+            InputEvent::MoveRelative { dx: 5, dy: 5 },
+        ];
+        let mut received = false;
+        for _ in 0..200 {
+            if injector.events() == expected {
+                received = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(received, "touchpad datagrams never reached the injector: {:?}", injector.events());
+
+        server.stop();
+    }
+
     #[test]
     fn movement_from_an_unpaired_key_is_rejected_without_touching_the_injector() {
         let injector = Arc::new(RecordingInjector::new());

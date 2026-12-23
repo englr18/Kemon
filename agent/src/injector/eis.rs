@@ -116,6 +116,21 @@ pub enum DeviceLifecycle {
     Destroyed,
 }
 
+/// The bind mask for an `ei_seat`: the binary OR of every capability mask
+/// the seat advertised (EI protocol: "The client may apply the binary OR
+/// operation onto these bitmasks in ei_seat.bind"). Pure, so the rule is
+/// unit-tested without a compositor.
+///
+/// Binding each capability separately -- one `bind` per `capability`
+/// event -- is a bug: each bind *replaces* the previously bound set, and
+/// the EIS implementation may remove devices for dropped capabilities.
+/// On GNOME the keyboard capability arrives last, so the pointer device
+/// was bound and immediately un-bound and never became usable (issue #13
+/// lab: keyboard injection works, touchpad movement does not).
+pub fn seat_bind_mask(capability_masks: impl IntoIterator<Item = u64>) -> u64 {
+    capability_masks.into_iter().fold(0u64, |mask, next| mask | next)
+}
+
 /// The EI steps for one event. Text goes through [`plan_text`] instead,
 /// which needs the live keymap.
 pub fn plan(event: &InputEvent) -> Vec<Step> {
@@ -406,6 +421,9 @@ mod worker {
     }
 
     struct State {
+        /// Per-seat advertised capability masks, OR-ed into one bind on
+        /// `ei_seat.done` (see `super::seat_bind_mask`).
+        seat_masks: HashMap<ei::Seat, u64>,
         devices: HashMap<ei::Device, DeviceData>,
         /// Devices usable for emulation: ready only after `resumed` (see
         /// `super::readiness_after`), never on `done` at any version.
@@ -417,16 +435,20 @@ mod worker {
         /// never cross a boundary); it closes only when the device pauses
         /// or is destroyed, or the connection ends.
         emulating: Vec<ei::Device>,
+        /// One-shot diagnostic for pointer input with no ready device.
+        pointer_warned: bool,
     }
 
     impl State {
         fn new(last_serial: u32) -> Self {
             Self {
+                seat_masks: HashMap::new(),
                 devices: HashMap::new(),
                 ready: Vec::new(),
                 last_serial,
                 sequence: 0,
                 emulating: Vec::new(),
+                pointer_warned: false,
             }
         }
 
@@ -441,7 +463,19 @@ mod worker {
                 },
                 ei::Event::Seat(seat, request) => match request {
                     ei::seat::Event::Capability { mask, .. } => {
-                        seat.bind(mask);
+                        // Accumulate only: a bind replaces the bound set,
+                        // so binding per-capability un-binds the previous
+                        // ones (the pointer device vanished on GNOME when
+                        // the keyboard capability bound after it).
+                        *self.seat_masks.entry(seat).or_insert(0) |= mask;
+                    }
+                    ei::seat::Event::Done => {
+                        // The capability burst is complete: bind the union
+                        // of everything the seat advertised, once.
+                        let mask = self.seat_masks.get(&seat).copied().unwrap_or(0);
+                        if mask != 0 {
+                            seat.bind(mask);
+                        }
                     }
                     ei::seat::Event::Device { device } => {
                         self.devices.insert(device, DeviceData::default());
@@ -503,6 +537,7 @@ mod worker {
                 Readiness::Ready => {
                     if !currently_ready {
                         self.ready.push(device.clone());
+                        self.pointer_warned = false;
                     }
                 }
                 Readiness::NotReady => {
@@ -565,6 +600,21 @@ mod worker {
                 }
                 _ => {
                     let Some((device, pointer)) = self.first_device_with::<ei::Pointer>() else {
+                        // No ready pointer device: movement/scroll/clicks
+                        // have nowhere to go. Log once (rate-limited by the
+                        // ready-set check itself -- this only fires while no
+                        // pointer device is ready, and the first such event
+                        // is the one that matters) instead of dropping
+                        // silently, which is how the issue #13 lab failure
+                        // hid. `InputEvent`'s Debug redacts text (SPEC §12).
+                        if !self.pointer_warned {
+                            self.pointer_warned = true;
+                            eprintln!(
+                                "no ready EIS pointer device; dropping pointer input \
+                                 (seat capabilities bound: {:#x})",
+                                self.seat_masks.values().fold(0u64, |a, b| a | b)
+                            );
+                        }
                         return Ok(());
                     };
                     let button = self
@@ -1012,6 +1062,28 @@ mod tests {
     #[test]
     fn text_plan_never_emits_an_empty_utf8_request() {
         assert_eq!(plan_text("", 0, true, |_| None), Vec::<Step>::new());
+    }
+
+    #[test]
+    fn seat_bind_mask_ors_every_capability_into_one_bind() {
+        // Issue #13 GNOME lab: keyboard injection worked but touchpad
+        // movement did not. Root cause: the worker bound each capability
+        // separately as the events arrived; each bind replaces the bound
+        // set, so when the keyboard capability bound last, the pointer
+        // device was un-bound and never announced ready. The EI rule is
+        // one bind with the OR of all advertised masks (done after
+        // ei_seat.done).
+        assert_eq!(seat_bind_mask([]), 0, "no capabilities, no bind");
+        assert_eq!(seat_bind_mask([0x1]), 0x1);
+        assert_eq!(seat_bind_mask([0x1, 0x4]), 0x5, "pointer + keyboard");
+        assert_eq!(seat_bind_mask([0x1, 0x4, 0x8]), 0xd, "pointer + keyboard + touchscreen");
+        assert_eq!(
+            seat_bind_mask([0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40]),
+            0x7f,
+            "every advertised capability survives into the single bind"
+        );
+        // Order does not matter -- the union is the union.
+        assert_eq!(seat_bind_mask([0x4, 0x1]), seat_bind_mask([0x1, 0x4]));
     }
 
     #[test]
