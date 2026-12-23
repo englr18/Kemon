@@ -11,7 +11,10 @@
 //! presses (no release semantics — the core protocol has none).
 
 use crate::injector::linux_keys;
-use crate::injector::{InputEvent, InputInjector, Letter, Modifier, MouseButton, SpecialKey};
+use crate::injector::{
+    InputEvent, InputInjector, Letter, Modifier, MouseButton, ScrollAccumulator, SpecialKey,
+    WHEEL_DELTA,
+};
 
 // Core protocol event types, which double as the XTEST FAKE_EVENT_TYPEs.
 pub const KEY_PRESS: u8 = 2;
@@ -30,7 +33,44 @@ pub struct FakeInput {
     /// Relative motion deltas, absolute coordinates, or (0, 0).
     pub x: i16,
     pub y: i16,
+    /// Delay in milliseconds before the server processes this request
+    /// (XTest `time` field; 0 = `CurrentTime`, no delay). Button events
+    /// carry a small hold/gap so rapid tap pairs get distinct server
+    /// timestamps -- X11 toolkits ignore double-clicks whose presses
+    /// share a timestamp (KDEConnect's X11 backend, and the issue #13
+    /// X11 lab: double-tap never registered). Scroll steps carry the
+    /// same spacing so back-to-back wheel presses are distinguishable.
+    pub delay_ms: u32,
 }
+
+/// Hold time (ms) a button press is kept before its release, so a tap
+/// is a timed press/release pair on the server clock rather than two
+/// transitions at one timestamp. X11 double-click detection needs the
+/// two presses of a double-click at distinct timestamps; KDEConnect's
+/// X11 backend ships the same constant ("Some toolkits (e.g. Qt) ignore
+/// double clicks whose presses have the same timestamp") and xdotool
+/// uses 12 ms between press and release. 20 ms matches KDEConnect and
+/// stays far inside every toolkit's double-click window. Tap-hold drag
+/// is unaffected: its press stays down as long as the gesture holds it.
+pub const BUTTON_HOLD_MS: u32 = 20;
+
+/// Gap (ms) between successive button transitions of one burst (wheel
+/// steps, or the press of the next click after a release), so each
+/// transition lands at a distinct server timestamp. `release` carries
+/// the hold; the following `press` carries this gap. 20 ms (KDEConnect)
+/// keeps a scroll burst at a usable rate (~25 steps/s per burst) while
+/// remaining far inside the double-click window.
+pub const BUTTON_GAP_MS: u32 = 20;
+
+/// Minimum interval (ms) between a button release and the next press of
+/// the same button, enforced adapter-side: two rapid Phone taps arrive
+/// back-to-back over the control channel, and without spacing their
+/// presses can still share a server timestamp tick. The adapter delays
+/// the second press so the pair reads as press/release/press/release
+/// across distinct timestamps (the issue #13 X11 lab double-click
+/// failure). 20 ms matches `BUTTON_HOLD_MS` (KDEConnect's double-click
+/// spacing).
+pub const MIN_PRESS_GAP_MS: u64 = 20;
 
 impl FakeInput {
     fn key(keycode: u8, down: bool) -> Self {
@@ -39,6 +79,7 @@ impl FakeInput {
             detail: keycode,
             x: 0,
             y: 0,
+            delay_ms: 0,
         }
     }
 
@@ -48,8 +89,40 @@ impl FakeInput {
             detail: button,
             x: 0,
             y: 0,
+            delay_ms: 0,
         }
     }
+
+    /// A button press/release with an explicit server-side delay before
+    /// it is processed (see `delay_ms`).
+    fn button_timed(button: u8, down: bool, delay_ms: u32) -> Self {
+        Self {
+            delay_ms,
+            ..Self::button(button, down)
+        }
+    }
+}
+
+/// The requests for one button *transition burst* of `count` wheel
+/// steps (scroll) or one click pair, timed so each transition gets a
+/// distinct server timestamp: the i-th press of a burst is preceded by
+/// `BUTTON_GAP_MS` (the first press has no delay), and every release
+/// follows its press by `BUTTON_HOLD_MS`. This is the XTest analogue of
+/// Windows' distinct `SendInput` timestamps: without it, a Phone tap
+/// (press+release back-to-back on the control channel) and the second
+/// tap's press can all land within one server tick, and X11 toolkits
+/// then see one click (or none) instead of a double-click.
+fn timed_button_burst(button: u8, count: usize) -> Vec<FakeInput> {
+    let mut out = Vec::with_capacity(count * 2);
+    for i in 0..count {
+        out.push(FakeInput::button_timed(
+            button,
+            true,
+            if i == 0 { 0 } else { BUTTON_GAP_MS },
+        ));
+        out.push(FakeInput::button_timed(button, false, BUTTON_HOLD_MS));
+    }
+    out
 }
 
 /// The keyboard mapping the plan needs: the keycode for each keysym, and a
@@ -90,6 +163,33 @@ impl KeyMap {
 
 }
 
+/// The XTEST requests for one scroll event through the cross-event
+/// [`ScrollAccumulator`]: sub-notch travel is retained between events
+/// instead of being truncated away (the accumulator is what the
+/// adapter owns; this wrapper keeps the seam testable as one pure
+/// function). Returns `None` when no whole notch is due yet.
+pub fn plan_scroll(
+    acc: &mut ScrollAccumulator,
+    dy: i32,
+    pointer: (i16, i16),
+) -> Option<Vec<FakeInput>> {
+    let notches = acc.push(i64::from(dy));
+    if notches == 0 {
+        return None;
+    }
+    let detail: u8 = if notches > 0 { 4 } else { 5 }; // 4 = up, 5 = down
+    let count = notches.unsigned_abs() as usize;
+    let mut out = vec![FakeInput {
+        type_: MOTION_NOTIFY,
+        detail: 0, // absolute, at the current position
+        x: pointer.0,
+        y: pointer.1,
+        delay_ms: 0,
+    }];
+    out.extend(timed_button_burst(detail, count));
+    Some(out)
+}
+
 /// The XTEST requests for one accepted event, or `None` when the event needs
 /// no OS input (zero move/scroll, or a key with no keycode). `pointer` is
 /// the current absolute position, needed for scroll (an absolute motion
@@ -105,6 +205,7 @@ pub fn plan(event: &InputEvent, keys: &KeyMap, pointer: (i16, i16)) -> Option<Ve
                 detail: 1, // relative
                 x: (*dx).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
                 y: (*dy).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                delay_ms: 0,
             }])
         }
         InputEvent::Button { button, down } => {
@@ -118,10 +219,12 @@ pub fn plan(event: &InputEvent, keys: &KeyMap, pointer: (i16, i16)) -> Option<Ve
             if *dy == 0 {
                 return None;
             }
-            // One notch per accumulated 120 units, truncated toward zero --
-            // the same rule as the EIS/uinput backends. Leftover sub-notch
-            // motion belongs to the Phone (it batches per frame).
-            let notches = dy / 120;
+            // Whole notches only; the sub-notch remainder is carried by
+            // the adapter's `ScrollAccumulator` (see `plan_scroll`). A
+            // positive `dy` scrolls up (button 4); negative scrolls
+            // down (button 5) -- the Phone's Reverse setting is already
+            // applied to the sign before it reaches here.
+            let notches = i64::from(*dy) / WHEEL_DELTA;
             if notches == 0 {
                 return None;
             }
@@ -132,11 +235,9 @@ pub fn plan(event: &InputEvent, keys: &KeyMap, pointer: (i16, i16)) -> Option<Ve
                 detail: 0, // absolute, at the current position
                 x: pointer.0,
                 y: pointer.1,
+                delay_ms: 0,
             }];
-            for _ in 0..count {
-                out.push(FakeInput::button(detail, true));
-                out.push(FakeInput::button(detail, false));
-            }
+            out.extend(timed_button_burst(detail, count));
             Some(out)
         }
         InputEvent::Key { key, down } => {
@@ -232,6 +333,14 @@ struct XTestInner {
     backspace_keycode: u8,
     /// (keycode, original keysyms) for spares currently remapped for text.
     remapped: Vec<(u8, Vec<u32>)>,
+    /// Cross-event sub-notch scroll remainder (`plan_scroll`): the
+    /// Phone's continuous wheel units must accumulate to whole button
+    /// 4/5 steps, never truncate per-event (the issue #13 X11 lab
+    /// scroll failure -- the EIS bug fixed in 814c4dd, same code shape).
+    scroll_acc: ScrollAccumulator,
+    /// Last button-release instant per button (1 = left, 3 = right),
+    /// for the minimum press-gap rule (`MIN_PRESS_GAP_MS`).
+    last_release_ms: [Option<u64>; 4],
 }
 
 #[cfg(target_os = "linux")]
@@ -283,6 +392,8 @@ impl XTestInjector {
                 keys,
                 backspace_keycode,
                 remapped: Vec::new(),
+                scroll_acc: ScrollAccumulator::default(),
+                last_release_ms: [None; 4],
             }),
         })
     }
@@ -299,6 +410,37 @@ impl InputInjector for XTestInjector {
             InputEvent::Text { text, delete_before } => {
                 inner.inject_text(text, *delete_before);
             }
+            // Scroll goes through the cross-event accumulator: sub-notch
+            // travel must survive between events (the stateless plan
+            // would truncate it away -- the issue #13 X11 lab scroll
+            // failure).
+            InputEvent::Scroll { dy } => {
+                let pointer = inner.pointer_position();
+                if let Some(requests) = plan_scroll(&mut inner.scroll_acc, *dy, pointer) {
+                    inner.send_all(&requests);
+                }
+            }
+            // Buttons go through the press-gap rule: a release must be
+            // followed by `MIN_PRESS_GAP_MS` before the next press of
+            // the same button, so two rapid Phone taps land on distinct
+            // server timestamps (X11 double-click; issue #13 lab). A
+            // held press (tap-hold drag) is never disturbed -- only an
+            // immediate re-press within the gap waits, and only until
+            // the gap elapses.
+            InputEvent::Button { button, down } => {
+                let number = match button {
+                    MouseButton::Left => 1,
+                    MouseButton::Right => 3,
+                };
+                if *down {
+                    inner.wait_press_gap(number);
+                }
+                let requests = vec![FakeInput::button(number, *down)];
+                inner.send_all(&requests);
+                if !*down {
+                    inner.last_release_ms[number as usize] = Some(monotonic_millis());
+                }
+            }
             _ => {
                 let pointer = inner.pointer_position();
                 if let Some(requests) = plan(&event, &inner.keys, pointer) {
@@ -310,7 +452,40 @@ impl InputInjector for XTestInjector {
 }
 
 #[cfg(target_os = "linux")]
+fn monotonic_millis() -> u64 {
+    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    let secs = u64::try_from(ts.tv_sec).unwrap_or(0);
+    secs.saturating_mul(1000)
+        .saturating_add(u64::try_from(ts.tv_nsec / 1_000_000).unwrap_or(0))
+}
+
+/// Pure half of the press-gap rule: the extra delay (ms) a press must
+/// wait so that at least `MIN_PRESS_GAP_MS` has passed since the last
+/// release of the same button. Kept pure (and on every platform) so
+/// the timing rule is unit-tested without an X server.
+pub fn press_gap_delay_ms(last_release_ms: Option<u64>, now_ms: u64) -> u64 {
+    match last_release_ms {
+        None => 0,
+        Some(released) => MIN_PRESS_GAP_MS
+            .saturating_sub(now_ms.saturating_sub(released)),
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl XTestInner {
+    /// Wait (holding the inner lock -- this adapter is called from the
+    /// control thread, and a 20 ms wait is far below any input latency
+    /// budget) until the press-gap rule allows this press. Sleeping
+    /// here rather than encoding a server-side XTest delay keeps the
+    /// gap measured from the actual release instant on this clock.
+    fn wait_press_gap(&mut self, button: u8) {
+        let last = self.last_release_ms[button as usize];
+        let delay = press_gap_delay_ms(last, monotonic_millis());
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+    }
+
     fn pointer_position(&self) -> (i16, i16) {
         use x11rb::connection::Connection as _;
         use x11rb::protocol::xproto::ConnectionExt as _;
@@ -335,7 +510,7 @@ impl XTestInner {
             if let Err(error) = self.conn.xtest_fake_input(
                 request.type_,
                 request.detail,
-                0,
+                request.delay_ms,
                 root,
                 request.x,
                 request.y,
@@ -477,7 +652,8 @@ mod tests {
                 type_: MOTION_NOTIFY,
                 detail: 1,
                 x: 12,
-                y: -3
+                y: -3,
+                delay_ms: 0
             }]
         );
         assert_eq!(
@@ -503,27 +679,118 @@ mod tests {
     #[test]
     fn scroll_warps_to_the_pointer_then_presses_button_4_or_5() {
         // Positive dy scrolls up (button 4); each 120 units is one notch.
+        // The stateless plan is now only the per-event shape; the
+        // adapter routes scrolls through `plan_scroll` with its
+        // accumulator (see below).
         let keys = keymap();
         let requests = plan(&InputEvent::Scroll { dy: 240 }, &keys, (50, 60)).expect("scroll");
         assert_eq!(
             requests,
             vec![
-                FakeInput { type_: MOTION_NOTIFY, detail: 0, x: 50, y: 60 },
-                FakeInput::button(4, true),
-                FakeInput::button(4, false),
-                FakeInput::button(4, true),
-                FakeInput::button(4, false),
+                FakeInput { type_: MOTION_NOTIFY, detail: 0, x: 50, y: 60, delay_ms: 0 },
+                FakeInput::button_timed(4, true, 0),
+                FakeInput::button_timed(4, false, BUTTON_HOLD_MS),
+                FakeInput::button_timed(4, true, BUTTON_GAP_MS),
+                FakeInput::button_timed(4, false, BUTTON_HOLD_MS),
             ]
         );
         let down = plan(&InputEvent::Scroll { dy: -120 }, &keys, (50, 60)).expect("scroll");
-        assert_eq!(down[1], FakeInput::button(5, true));
-        assert_eq!(down[2], FakeInput::button(5, false));
-        assert_eq!(
-            plan(&InputEvent::Scroll { dy: 119 }, &keys, (50, 60)),
-            None,
-            "sub-notch scroll is the Phone's business (it batches per frame)"
-        );
+        assert_eq!(down[1], FakeInput::button_timed(5, true, 0));
+        assert_eq!(down[2], FakeInput::button_timed(5, false, BUTTON_HOLD_MS));
         assert_eq!(plan(&InputEvent::Scroll { dy: 0 }, &keys, (50, 60)), None);
+    }
+
+    #[test]
+    fn scroll_accumulates_sub_notch_travel_across_events() {
+        // Issue #13 X11 lab: two-finger scroll never moved content.
+        // The Phone sends wheel units continuously (120 per 48 px =
+        // 2.5 units/px; real batches carry a few units per event), so
+        // nearly every event is sub-notch. The old per-event `dy / 120`
+        // truncated them all to zero (the EIS bug fixed in 814c4dd,
+        // same code shape here). The remainder must carry across
+        // events, and the emitted button 4/5 steps must be timed so
+        // each transition lands at a distinct server timestamp.
+        let keys = keymap();
+        let mut acc = ScrollAccumulator::default();
+
+        // A normal drag: 1 px of travel per flush (2-3 units/event)
+        // must produce a wheel step once ~48 events accumulate.
+        let mut emitted: Vec<FakeInput> = Vec::new();
+        for _ in 0..48 {
+            if let Some(requests) = plan_scroll(&mut acc, 3, (50, 60)) {
+                emitted.extend(requests);
+            }
+        }
+        assert_eq!(
+            emitted,
+            vec![
+                FakeInput { type_: MOTION_NOTIFY, detail: 0, x: 50, y: 60, delay_ms: 0 },
+                FakeInput::button_timed(4, true, 0),
+                FakeInput::button_timed(4, false, BUTTON_HOLD_MS),
+            ],
+            "144 units of travel yields exactly one timed button-4 step"
+        );
+        assert_eq!(acc.remainder(), 24, "the sub-notch remainder survives");
+        let _ = keys; // the scroll seam needs no keyboard mapping
+
+        // Direction reversal cancels the remainder (toward-zero
+        // truncation): -24 consumes the retained +24 before any step
+        // fires in the new direction (button 5).
+        assert_eq!(plan_scroll(&mut acc, -24, (50, 60)), None);
+        assert_eq!(acc.remainder(), 0);
+        assert_eq!(plan_scroll(&mut acc, -96, (50, 60)), None, "still sub-notch");
+        let down = plan_scroll(&mut acc, -24, (50, 60)).expect("one notch down");
+        assert_eq!(down[1], FakeInput::button_timed(5, true, 0));
+
+        // Reverse scroll direction (Phone-side setting, applied to the
+        // sign before the datagram): a positive dy still warps+presses
+        // button 4, and a whole-notch event passes through immediately.
+        let up = plan_scroll(&mut acc, 120, (50, 60)).expect("one notch up");
+        assert_eq!(up[1], FakeInput::button_timed(4, true, 0));
+        assert_eq!(plan_scroll(&mut acc, 0, (50, 60)), None);
+    }
+
+    #[test]
+    fn scroll_accumulator_keeps_long_gestures_lossless() {
+        // A long steady drag must emit exactly total/120 notches with
+        // only the final remainder retained (no drift, no per-event loss).
+        let mut acc = ScrollAccumulator::default();
+        let mut notches = 0i64;
+        for _ in 0..2000 {
+            notches += acc.push(7);
+        }
+        assert_eq!(notches, 14_000 / WHEEL_DELTA);
+        assert_eq!(acc.remainder(), 14_000 % WHEEL_DELTA);
+        assert_eq!(acc.remainder(), 80);
+    }
+
+    #[test]
+    fn rapid_tap_pairs_get_distinct_server_timestamps() {
+        // Issue #13 X11 lab: double-tap never registered as a
+        // double-click (single clicks worked). Two Phone taps arrive
+        // as press/release/press/release with no spacing, and the
+        // adapter sent each with XTest delay 0 -- all four transitions
+        // could share one server timestamp tick, and X11 toolkits
+        // ignore double-clicks whose presses share a timestamp
+        // (KDEConnect's X11 backend comment). The rules at this seam:
+        // (1) a burst's transitions are timed (hold + gap), and
+        // (2) the adapter enforces a minimum release-to-press gap.
+        let burst = timed_button_burst(1, 2);
+        let delays: Vec<u32> = burst.iter().map(|r| r.delay_ms).collect();
+        assert_eq!(
+            delays,
+            vec![0, BUTTON_HOLD_MS, BUTTON_GAP_MS, BUTTON_HOLD_MS],
+            "press/release/press/release each land at a distinct timestamp"
+        );
+        assert!(BUTTON_HOLD_MS > 0 && BUTTON_GAP_MS > 0);
+
+        // Press-gap rule: an immediate re-press waits the remainder of
+        // MIN_PRESS_GAP_MS; a press after a human-scale pause does not.
+        assert_eq!(press_gap_delay_ms(None, 1_000), 0, "no prior release: no wait");
+        assert_eq!(press_gap_delay_ms(Some(1_000), 1_000), MIN_PRESS_GAP_MS, "instant re-press waits");
+        assert_eq!(press_gap_delay_ms(Some(1_000), 1_000 + MIN_PRESS_GAP_MS / 2), MIN_PRESS_GAP_MS / 2);
+        assert_eq!(press_gap_delay_ms(Some(1_000), 1_000 + MIN_PRESS_GAP_MS), 0, "gap elapsed: no wait");
+        assert_eq!(press_gap_delay_ms(Some(1_000), 1_000 + 10 * MIN_PRESS_GAP_MS), 0);
     }
 
     #[test]

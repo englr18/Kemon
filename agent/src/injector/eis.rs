@@ -80,48 +80,12 @@ impl std::fmt::Debug for Step {
     }
 }
 
-/// Wheel-unit scale: one notch (one classic wheel click) is 120 units --
-/// the Phone (`docs/protocol/pairing.md`, "Scroll units and inversion"),
-/// SendInput, XTest and EI all speak this unit.
-pub const WHEEL_DELTA: i64 = 120;
-
-/// Accumulates sub-notch scroll remainders across events so a stream of
-/// fractional wheel units becomes whole notches without losing the
-/// fraction (toward-zero truncation keeps the remainder's sign, so a
-/// direction change cancels rather than latching stale scroll).
-///
-/// The Phone emits wheel units continuously: two-finger travel becomes
-/// 120 units per 48 px, so a normal scroll gesture sends many events of
-/// a few units each (2.5 units/px). Windows preserves those fractions --
-/// `SendInput` carries them in `mouseData` and the OS accumulates perapp.
-/// Truncating each event to whole notches (`dy / 120`) silently dropped
-/// nearly all scroll travel (issue #13 GNOME lab). EI's
-/// `scroll_discrete` accepts fractions of 120 and the compositor is
-/// responsible for the smooth emulation, so the remainder is carried
-/// here and emitted as whole steps: the agent accumulates, the
-/// compositor smooths. Pure, so the rule is unit-tested without a
-/// compositor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ScrollAccumulator {
-    remainder: i64,
-}
-
-impl ScrollAccumulator {
-    /// Fold one event's wheel units in; returns the whole-notch steps to
-    /// emit now (in our sign convention: positive = scroll up), with any
-    /// sub-notch remainder retained for the next event.
-    pub fn push(&mut self, dy: i64) -> i64 {
-        self.remainder = self.remainder.saturating_add(dy);
-        let notches = self.remainder / WHEEL_DELTA;
-        self.remainder -= notches * WHEEL_DELTA;
-        notches
-    }
-
-    /// The still-unemitted sub-notch remainder (tests/diagnostics).
-    pub fn remainder(&self) -> i64 {
-        self.remainder
-    }
-}
+/// Scroll accumulation lives in [`crate::injector::ScrollAccumulator`]
+/// (shared with the XTest backend, which has the same whole-notch-only
+/// constraint): the Phone's sub-notch wheel-unit stream must accumulate
+/// across events instead of truncating per event (the issue #13 GNOME
+/// Wayland lab failure, and the same code shape on X11).
+pub use crate::injector::{ScrollAccumulator, WHEEL_DELTA};
 
 /// What a device lifecycle event means for readiness (EI protocol,
 /// `ei_device`): `done` only completes interface setup; at version 3+ it

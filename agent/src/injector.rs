@@ -168,6 +168,48 @@ impl Letter {
 /// First held-input id of the FR-09 letter keys (`a` = 33, ..., `z` = 58).
 const LETTER_ID_BASE: u32 = 33;
 
+/// Wheel-unit scale: one notch (one classic wheel click) is 120 units --
+/// the Phone (`docs/protocol/pairing.md`, "Scroll units and inversion"),
+/// SendInput, XTest and EI all speak this unit.
+pub const WHEEL_DELTA: i64 = 120;
+
+/// Accumulates sub-notch scroll remainders across events so a stream of
+/// fractional wheel units becomes whole notches without losing the
+/// fraction (toward-zero truncation keeps the remainder's sign, so a
+/// direction change cancels rather than latching stale scroll).
+///
+/// The Phone emits wheel units continuously: two-finger travel becomes
+/// 120 units per 48 px, so a normal scroll gesture sends many events of
+/// a few units each (2.5 units/px). Backends that only accept whole
+/// notches (XTest button 4/5, uinput `REL_WHEEL`, EI `scroll_discrete`
+/// on compositors that divide by 120) must therefore carry the
+/// remainder across events -- truncating each event to `dy / 120`
+/// silently drops nearly all scroll travel (the issue #13 GNOME
+/// Wayland and X11 lab failures). Windows never hits this: `SendInput`
+/// carries the fractions in `mouseData` and the OS accumulates per app.
+/// Pure, so the rule is unit-tested without a compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScrollAccumulator {
+    remainder: i64,
+}
+
+impl ScrollAccumulator {
+    /// Fold one event's wheel units in; returns the whole-notch steps to
+    /// emit now (in our sign convention: positive = scroll up), with any
+    /// sub-notch remainder retained for the next event.
+    pub fn push(&mut self, dy: i64) -> i64 {
+        self.remainder = self.remainder.saturating_add(dy);
+        let notches = self.remainder / WHEEL_DELTA;
+        self.remainder -= notches * WHEEL_DELTA;
+        notches
+    }
+
+    /// The still-unemitted sub-notch remainder (tests/diagnostics).
+    pub fn remainder(&self) -> i64 {
+        self.remainder
+    }
+}
+
 /// One accepted input event, ready for injection.
 #[derive(Clone, PartialEq, Eq)]
 pub enum InputEvent {
