@@ -80,6 +80,49 @@ impl std::fmt::Debug for Step {
     }
 }
 
+/// Wheel-unit scale: one notch (one classic wheel click) is 120 units --
+/// the Phone (`docs/protocol/pairing.md`, "Scroll units and inversion"),
+/// SendInput, XTest and EI all speak this unit.
+pub const WHEEL_DELTA: i64 = 120;
+
+/// Accumulates sub-notch scroll remainders across events so a stream of
+/// fractional wheel units becomes whole notches without losing the
+/// fraction (toward-zero truncation keeps the remainder's sign, so a
+/// direction change cancels rather than latching stale scroll).
+///
+/// The Phone emits wheel units continuously: two-finger travel becomes
+/// 120 units per 48 px, so a normal scroll gesture sends many events of
+/// a few units each (2.5 units/px). Windows preserves those fractions --
+/// `SendInput` carries them in `mouseData` and the OS accumulates perapp.
+/// Truncating each event to whole notches (`dy / 120`) silently dropped
+/// nearly all scroll travel (issue #13 GNOME lab). EI's
+/// `scroll_discrete` accepts fractions of 120 and the compositor is
+/// responsible for the smooth emulation, so the remainder is carried
+/// here and emitted as whole steps: the agent accumulates, the
+/// compositor smooths. Pure, so the rule is unit-tested without a
+/// compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScrollAccumulator {
+    remainder: i64,
+}
+
+impl ScrollAccumulator {
+    /// Fold one event's wheel units in; returns the whole-notch steps to
+    /// emit now (in our sign convention: positive = scroll up), with any
+    /// sub-notch remainder retained for the next event.
+    pub fn push(&mut self, dy: i64) -> i64 {
+        self.remainder = self.remainder.saturating_add(dy);
+        let notches = self.remainder / WHEEL_DELTA;
+        self.remainder -= notches * WHEEL_DELTA;
+        notches
+    }
+
+    /// The still-unemitted sub-notch remainder (tests/diagnostics).
+    pub fn remainder(&self) -> i64 {
+        self.remainder
+    }
+}
+
 /// What a device lifecycle event means for readiness (EI protocol,
 /// `ei_device`): `done` only completes interface setup; at version 3+ it
 /// also prompts the sender's `ready` request. The device becomes usable
@@ -131,8 +174,23 @@ pub fn seat_bind_mask(capability_masks: impl IntoIterator<Item = u64>) -> u64 {
     capability_masks.into_iter().fold(0u64, |mask, next| mask | next)
 }
 
+/// The EI steps for one scroll event through the cross-event
+/// [`ScrollAccumulator`]: sub-notch travel is retained between events
+/// instead of being truncated away (the accumulator is what the worker
+/// owns; this wrapper keeps the seam testable as one pure function).
+pub fn plan_scroll(acc: &mut ScrollAccumulator, dy: i32) -> Vec<Step> {
+    let notches = acc.push(i64::from(dy));
+    if notches == 0 {
+        Vec::new()
+    } else {
+        vec![Step::ScrollDiscrete { dx: 0, dy: (-notches * WHEEL_DELTA) as i32 }]
+    }
+}
+
 /// The EI steps for one event. Text goes through [`plan_text`] instead,
-/// which needs the live keymap.
+/// which needs the live keymap. Scroll events planned here are stateless
+/// (whole notches only); the worker routes scrolls through
+/// [`plan_scroll`] with its accumulator.
 pub fn plan(event: &InputEvent) -> Vec<Step> {
     match event {
         InputEvent::MoveRelative { dx, dy } => {
@@ -153,15 +211,15 @@ pub fn plan(event: &InputEvent) -> Vec<Step> {
             vec![Step::Button { code, press: *down }]
         }
         InputEvent::Scroll { dy } => {
-            // One notch per accumulated 120 units, truncated toward zero --
-            // the same rule as the XTest/uinput backends. EI scroll signs
-            // are opposite to ours: positive dy (scroll up) is negative in
-            // EI (Mutter/KWin: CLUTTER_SCROLL_UP is dy<0).
-            let notches = dy / 120;
+            // Whole notches only; the sub-notch remainder is carried by
+            // the worker's `ScrollAccumulator` (see `plan_scroll`). EI
+            // scroll signs are opposite to ours: positive dy (scroll up)
+            // is negative in EI (Mutter/KWin: CLUTTER_SCROLL_UP is dy<0).
+            let notches = i64::from(*dy) / WHEEL_DELTA;
             if notches == 0 {
                 Vec::new()
             } else {
-                vec![Step::ScrollDiscrete { dx: 0, dy: -notches * 120 }]
+                vec![Step::ScrollDiscrete { dx: 0, dy: (-notches * WHEEL_DELTA) as i32 }]
             }
         }
         InputEvent::Key { key, down } => vec![Step::Key {
@@ -437,6 +495,13 @@ mod worker {
         emulating: Vec<ei::Device>,
         /// One-shot diagnostic for pointer input with no ready device.
         pointer_warned: bool,
+        /// Cross-event sub-notch scroll remainder (see
+        /// `super::ScrollAccumulator`): the Phone's continuous wheel
+        /// units must accumulate to whole EI steps, never truncate
+        /// per-event.
+        scroll_acc: ScrollAccumulator,
+        /// One-shot diagnostic for a pointer device without `ei_scroll`.
+        scroll_warned: bool,
     }
 
     impl State {
@@ -449,6 +514,8 @@ mod worker {
                 sequence: 0,
                 emulating: Vec::new(),
                 pointer_warned: false,
+                scroll_acc: ScrollAccumulator::default(),
+                scroll_warned: false,
             }
         }
 
@@ -542,6 +609,11 @@ mod worker {
                 }
                 Readiness::NotReady => {
                     self.ready.retain(|ready| ready != device);
+                    // A device pause/drop ends any scroll gesture in
+                    // flight: drop the retained sub-notch remainder rather
+                    // than letting it fire against a later device.
+                    self.scroll_acc = ScrollAccumulator::default();
+                    self.scroll_warned = false;
                 }
             }
         }
@@ -626,7 +698,15 @@ mod worker {
                         .get(&device)
                         .and_then(|data| data.interface::<ei::Scroll>());
                     self.begin_emulating(&device);
-                    for step in plan(event) {
+                    let steps = match event {
+                        // Scroll goes through the cross-event accumulator:
+                        // sub-notch travel must survive between events
+                        // (the stateless plan would truncate it away --
+                        // the issue #13 GNOME lab scroll failure).
+                        InputEvent::Scroll { dy } => plan_scroll(&mut self.scroll_acc, *dy),
+                        _ => plan(event),
+                    };
+                    for step in steps {
                         match step {
                             Step::MotionRelative { dx, dy } => pointer.motion_relative(dx, dy),
                             Step::Button { code, press } => {
@@ -640,6 +720,16 @@ mod worker {
                             Step::ScrollDiscrete { dx, dy } => {
                                 if let Some(scroll) = &scroll {
                                     scroll.scroll_discrete(dx, dy);
+                                } else if !self.scroll_warned {
+                                    // The ready pointer device has no
+                                    // ei_scroll interface: scroll input has
+                                    // nowhere to go on this compositor.
+                                    // Visible once (generic; no payload
+                                    // data) instead of a silent drop.
+                                    self.scroll_warned = true;
+                                    eprintln!(
+                                        "no ei_scroll interface on the ready EIS pointer device; dropping scroll input"
+                                    );
                                 }
                             }
                             _ => {}
@@ -977,8 +1067,10 @@ mod tests {
     fn scroll_negates_and_stays_in_discrete_units() {
         // EI scroll sign is opposite ours (positive EI = down); our
         // positive dy scrolls up, so the EI value is negated. Discrete
-        // values are multiples of 120, truncated toward zero like the
-        // XTest/uinput backends (one rule, three implementations).
+        // values are multiples of 120. This stateless plan is now only
+        // the per-event shape; the worker routes scrolls through the
+        // cross-event accumulator (`plan_scroll`), because per-event
+        // truncation dropped the Phone's sub-notch stream (see below).
         assert_eq!(
             plan(&InputEvent::Scroll { dy: 120 }),
             vec![Step::ScrollDiscrete { dx: 0, dy: -120 }]
@@ -990,14 +1082,75 @@ mod tests {
         assert_eq!(
             plan(&InputEvent::Scroll { dy: 250 }),
             vec![Step::ScrollDiscrete { dx: 0, dy: -240 }],
-            "250 truncates to two notches, like the other backends"
-        );
-        assert_eq!(
-            plan(&InputEvent::Scroll { dy: 60 }),
-            Vec::<Step>::new(),
-            "sub-notch amounts are dropped, not rounded"
+            "250 truncates to two notches in the stateless plan"
         );
         assert_eq!(plan(&InputEvent::Scroll { dy: 0 }), Vec::<Step>::new());
+    }
+
+    #[test]
+    fn scroll_accumulates_sub_notch_travel_across_events() {
+        // Issue #13 GNOME lab: two-finger scroll never moved content.
+        // The Phone sends wheel units continuously (120 per 48 px of
+        // travel = 2.5 units/px; real batches carry a few units per
+        // event), so nearly every event is sub-notch. The old per-event
+        // `dy / 120` truncated them all to zero -- Windows SendInput
+        // carries the fractions and the OS accumulates, which is why
+        // scroll worked there. The remainder must carry across events.
+        let mut acc = ScrollAccumulator::default();
+
+        // A normal drag: 1 px of travel per flush (2-3 units/event,
+        // sign included) must produce an EI step once ~48 events
+        // accumulate, at the same average rate as Windows.
+        let mut steps = Vec::new();
+        for _ in 0..48 {
+            steps.extend(plan_scroll(&mut acc, 3)); // 48 * 3 = 144 units
+        }
+        assert_eq!(
+            steps,
+            vec![Step::ScrollDiscrete { dx: 0, dy: -120 }],
+            "144 units of travel yields exactly one notch, remainder retained"
+        );
+        assert_eq!(acc.remainder(), 24, "the sub-notch remainder survives");
+
+        // Direction reversal cancels the remainder (toward-zero
+        // truncation): the retained +24 is consumed by -24 of travel
+        // before any step fires in the new direction.
+        assert_eq!(plan_scroll(&mut acc, -24), Vec::<Step>::new());
+        assert_eq!(acc.remainder(), 0);
+        assert_eq!(plan_scroll(&mut acc, -96), Vec::<Step>::new(), "still sub-notch");
+        assert_eq!(
+            plan_scroll(&mut acc, -24),
+            vec![Step::ScrollDiscrete { dx: 0, dy: 120 }],
+            "-120 accumulated makes one EI step in the opposite sign"
+        );
+
+        // Whole notches pass through immediately, as before.
+        assert_eq!(
+            plan_scroll(&mut acc, 120),
+            vec![Step::ScrollDiscrete { dx: 0, dy: -120 }]
+        );
+        assert_eq!(plan_scroll(&mut acc, 0), Vec::<Step>::new());
+    }
+
+    #[test]
+    fn scroll_accumulator_keeps_long_gestures_lossless() {
+        // A long steady drag must emit exactly total/120 notches with
+        // only the final remainder retained (no drift, no per-event loss).
+        let mut acc = ScrollAccumulator::default();
+        let mut total = 0i64;
+        let mut emitted = 0i64;
+        for _ in 0..2000 {
+            for step in plan_scroll(&mut acc, 7) {
+                if let Step::ScrollDiscrete { dy, .. } = step {
+                    emitted += i64::from(dy);
+                }
+            }
+            total += 7;
+        }
+        assert_eq!(total, 14_000);
+        assert_eq!(-emitted, (total / WHEEL_DELTA) * WHEEL_DELTA, "every whole notch emitted");
+        assert_eq!(acc.remainder(), total % WHEEL_DELTA);
+        assert_eq!(acc.remainder(), 80);
     }
 
     #[test]
