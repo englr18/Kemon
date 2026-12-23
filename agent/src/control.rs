@@ -32,6 +32,14 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// On a timeout we keep the connection while the attempt is still valid.
 pub const READ_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Read timeout while the TLS handshake is driven to completion, before
+/// the steady-state poll takes over. Generous on purpose: the poll
+/// interval is a wakeup cadence, and a flight gap longer than it (VM
+/// scheduling jitter) must never kill a connection mid-handshake -- the
+/// issue #13 GNOME lab Session failure. Bounded so a peer that never
+/// speaks cannot hold the serve thread forever.
+pub const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// FR-06/§8: a live Session whose Phone stops heartbeating (every 2 s) for
 /// this long is treated as lost even if its TCP socket stays open-but-dead,
 /// so held keys/buttons are released instead of sticking. Spans several
@@ -1433,9 +1441,6 @@ fn serve_connection(
     // The listener is non-blocking for its accept loop; accepted sockets on
     // Windows inherit that flag, so restore blocking mode for rustls I/O.
     stream.set_nonblocking(false)?;
-    // A short poll is only a chance to re-check the Pairing Attempt, never a
-    // deadline for human input. The attempt's two-minute expiry ends the session.
-    stream.set_read_timeout(Some(poll))?;
     stream.set_write_timeout(Some(Duration::from_millis(ATTEMPT_TTL_MS as u64)))?;
 
     // One peer-certificate slot per connection: connections are served on
@@ -1444,7 +1449,18 @@ fn serve_connection(
     let peer = Arc::new(Mutex::new(None));
     let config = server_config(identity, peer.clone(), shared.clone())?;
     let mut conn = rustls::ServerConnection::new(config)?;
+    // Handshake first, with a generous bounded timeout -- NOT the poll
+    // interval. The poll is a steady-state wakeup cadence; running
+    // complete_io under it makes any >poll gap between handshake flights
+    // (VM scheduling jitter on the issue #13 lab machine) fatal, which
+    // killed resume connections before the Session exchange could
+    // complete. A bounded timeout still reaps a peer that never speaks.
+    stream.set_read_timeout(Some(HANDSHAKE_READ_TIMEOUT))?;
     conn.complete_io(&mut stream)?;
+    // Steady state: a short poll is only a chance to re-check the Pairing
+    // Attempt / Pause / idle rules, never a deadline for human input. The
+    // attempt's two-minute expiry ends the session.
+    stream.set_read_timeout(Some(poll))?;
 
     // The verifier has captured the peer certificate by now; prefer it over
     // transport metadata so the SAS is bound to the exact certificate DER.
@@ -2416,6 +2432,242 @@ mod tests {
             },
         );
         assert_eq!(shared.paired.lock().unwrap().len(), 1);
+
+        drop(conn);
+        drop(stream);
+        server.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Issue #13 GNOME lab regression (second finding): after pairing
+    /// succeeds the agent showed "Connected" in the tray while the Phone
+    /// stayed on "reconnecting" and kept opening/closing control
+    /// connections (`control connection ended: Io(UnexpectedEof)`). The
+    /// Session resume/heartbeat exchange must complete over a real socket
+    /// even when idle poll ticks (Windows TimedOut / Linux WouldBlock)
+    /// happen before and between messages -- an idle tick must never eat
+    /// a reply that was already written to the TLS writer.
+    #[test]
+    fn resume_and_heartbeat_survive_idle_poll_ticks_over_a_real_socket() {
+        let dir = std::env::temp_dir().join(format!("kemon-resume-poll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let identity = Identity::load_or_create(&dir).expect("identity");
+        let shared = Arc::new(Shared::new(identity.fingerprint(), dir.clone()));
+        // 20 ms poll: idle ticks fire constantly. The client socket gets a
+        // bounded timeout so a lost reply fails the test instead of hanging.
+        let server = ControlServer::start_with_poll_interval(
+            0,
+            identity.clone(),
+            shared.clone(),
+            Duration::from_millis(1),
+        )
+        .expect("server");
+
+        // The Paired Device must exist before the client connects (the TLS
+        // verifier gates unpaired channels), so derive the client's
+        // identity first, seed it, then connect.
+        let key = rcgen::KeyPair::generate().expect("client key");
+        let cert = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .expect("client cert");
+        let client_cert_der = cert.der().as_ref().to_vec();
+        let client_fp = fingerprint(&client_cert_der);
+        shared.remember(PairedDevice {
+            device_id: client_fp,
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        let config = test_client_config(client_cert_der.clone(), key.serialize_der());
+        let addr = std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            server.local_addr().port(),
+        );
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("client read timeout");
+        let mut conn = rustls::ClientConnection::new(
+            config,
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+        )
+        .expect("client connection");
+        conn.complete_io(&mut stream).expect("handshake");
+
+        // Idle poll ticks BEFORE resume (the lab: the Phone reconnects and
+        // waits while the agent polls its idle socket). At a 1 ms poll
+        // this forces thousands of ticks around every message -- the
+        // production 250 ms poll on Linux surfaces the same ticks as
+        // WouldBlock instead of TimedOut.
+        std::thread::sleep(Duration::from_millis(150));
+
+        send(&mut conn, &mut stream, &Inbound::Resume { v: PROTOCOL_VERSION });
+        let reply = receive(&mut conn, &mut stream);
+        let epoch = match reply {
+            Outbound::ResumeResult { accepted: true, epoch: Some(epoch), .. } => epoch,
+            other => panic!("expected accepted resume_result, got {other:?}"),
+        };
+        assert!(epoch > 0, "accepted resume carries the movement epoch");
+        assert!(
+            shared.session.lock().unwrap().active().is_some(),
+            "agent believes a Session is live"
+        );
+
+        // Heartbeats across several idle ticks (first one immediate, like
+        // the Phone loop): each must be answered on the same connection.
+        for round in 0..30 {
+            if round > 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            send(&mut conn, &mut stream, &Inbound::Heartbeat { v: PROTOCOL_VERSION });
+            assert_eq!(
+                receive(&mut conn, &mut stream),
+                Outbound::HeartbeatResult { v: PROTOCOL_VERSION },
+                "heartbeat {round} answered on the same connection",
+            );
+        }
+        assert!(
+            shared.session.lock().unwrap().active().is_some(),
+            "Session still live after heartbeats"
+        );
+
+        drop(conn);
+        drop(stream);
+        server.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The handshake must survive a flight gap longer than the poll
+    /// interval: the poll timeout is a loop wakeup cadence, never a
+    /// handshake deadline. Regression for the issue #13 GNOME lab
+    /// Session failure (resume connections dying while the agent's
+    /// complete_io ran under the 250 ms poll read timeout).
+    #[test]
+    fn handshake_survives_a_flight_gap_longer_than_the_poll_interval() {
+        let dir = std::env::temp_dir().join(format!("kemon-hs-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let identity = Identity::load_or_create(&dir).expect("identity");
+        let shared = Arc::new(Shared::new(identity.fingerprint(), dir.clone()));
+        // Production poll (250 ms): a 400 ms gap between handshake flights
+        // must not kill the connection.
+        let server = ControlServer::start_with_poll_interval(
+            0,
+            identity.clone(),
+            shared.clone(),
+            Duration::from_millis(250),
+        )
+        .expect("server");
+
+        let key = rcgen::KeyPair::generate().expect("client key");
+        let cert = rcgen::CertificateParams::default().self_signed(&key).expect("client cert");
+        let client_cert_der = cert.der().as_ref().to_vec();
+        shared.remember(PairedDevice {
+            device_id: fingerprint(&client_cert_der),
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        let config = test_client_config(client_cert_der.clone(), key.serialize_der());
+        let addr = std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            server.local_addr().port(),
+        );
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        let mut conn = rustls::ClientConnection::new(
+            config,
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+        )
+        .expect("client connection");
+        // Drive the handshake by hand with a 400 ms pause between the
+        // ClientHello flight and the Finished flight (VM scheduling jitter
+        // on the lab machine is exactly this gap).
+        conn.write_tls(&mut stream).expect("client hello");
+        std::thread::sleep(Duration::from_millis(400));
+        conn.complete_io(&mut stream).expect("handshake after gap");
+
+        send(&mut conn, &mut stream, &Inbound::Resume { v: PROTOCOL_VERSION });
+        match receive(&mut conn, &mut stream) {
+            Outbound::ResumeResult { accepted: true, .. } => {}
+            other => panic!("expected accepted resume_result, got {other:?}"),
+        }
+
+        drop(conn);
+        drop(stream);
+        server.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Same exchange at production timings with a Phone-faithful client:
+    /// 2.5 s receive timeout (the Phone's attempt-budget soTimeout),
+    /// heartbeats every 2 s (first one immediate, like the Phone loop),
+    /// 20 s of Session life. The GNOME lab failure had the tray showing
+    /// Connected while the Phone reconnect-looped; this pins that a
+    /// healthy Session stays answered for its whole life.
+    #[test]
+    fn session_stays_answered_at_production_timings() {
+        let dir = std::env::temp_dir().join(format!("kemon-session-life-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let identity = Identity::load_or_create(&dir).expect("identity");
+        let shared = Arc::new(Shared::new(identity.fingerprint(), dir.clone()));
+        let server = ControlServer::start_with_poll_interval(
+            0,
+            identity.clone(),
+            shared.clone(),
+            Duration::from_millis(250),
+        )
+        .expect("server");
+
+        let key = rcgen::KeyPair::generate().expect("client key");
+        let cert = rcgen::CertificateParams::default().self_signed(&key).expect("client cert");
+        let client_cert_der = cert.der().as_ref().to_vec();
+        shared.remember(PairedDevice {
+            device_id: fingerprint(&client_cert_der),
+            display_name: "Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+        let config = test_client_config(client_cert_der.clone(), key.serialize_der());
+        let addr = std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            server.local_addr().port(),
+        );
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        // The Phone's socket timeout for resume + heartbeat reads.
+        stream.set_read_timeout(Some(Duration::from_millis(2_500))).expect("timeout");
+        let mut conn = rustls::ClientConnection::new(
+            config,
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+        )
+        .expect("client connection");
+        conn.complete_io(&mut stream).expect("handshake");
+
+        send(&mut conn, &mut stream, &Inbound::Resume { v: PROTOCOL_VERSION });
+        match receive(&mut conn, &mut stream) {
+            Outbound::ResumeResult { accepted: true, epoch: Some(_), .. } => {}
+            other => panic!("expected accepted resume_result, got {other:?}"),
+        }
+        // The Phone's heartbeat loop sends the FIRST heartbeat immediately
+        // (delay only after a success), then every 2 s -- ~20 s of Session
+        // life, spanning the agent's 10 s idle timeout twice over.
+        for round in 0..9 {
+            if round > 0 {
+                std::thread::sleep(Duration::from_millis(2_000));
+            }
+            send(&mut conn, &mut stream, &Inbound::Heartbeat { v: PROTOCOL_VERSION });
+            assert_eq!(
+                receive(&mut conn, &mut stream),
+                Outbound::HeartbeatResult { v: PROTOCOL_VERSION },
+                "heartbeat {round} answered",
+            );
+            assert!(
+                shared.session.lock().unwrap().active().is_some(),
+                "Session still live after heartbeat {round}"
+            );
+        }
 
         drop(conn);
         drop(stream);
