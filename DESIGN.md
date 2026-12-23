@@ -16,6 +16,8 @@ colors:
   status-connected: "#2EAD4B"
   status-reconnecting: "#FFD11A"
   status-disconnected: "#D03238"
+  # Agent tray-icon states (UX-SPEC D2): Connected #2EAD4B, Pairing open #FFD11A,
+  # Input unavailable #D03238, Paused #6E706D, Waiting #454745.
   light:
     primary: "#9FE870"
     on-primary: "#163300"
