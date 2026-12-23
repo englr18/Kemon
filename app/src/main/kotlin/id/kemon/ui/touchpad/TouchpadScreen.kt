@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -42,11 +43,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -58,6 +65,7 @@ import id.kemon.input.InputTransport
 import id.kemon.input.Modifier as KeyboardModifier
 import id.kemon.input.ModifierCombos
 import id.kemon.input.ModifierKeys
+import id.kemon.input.ModifierState
 import id.kemon.input.MouseButton
 import id.kemon.input.SpecialKey
 import id.kemon.input.TextEdits
@@ -98,6 +106,46 @@ fun TouchpadScreen(
     // user was in — A8 (Keyboard) is a distinct screen from A7 (Touchpad).
     var keyboardMode by rememberSaveable { mutableStateOf(false) }
 
+    // FR-09 / UX-SPEC section 3 (issue #20): the modifier state lives at the
+    // screen level, NOT inside KeyboardArea — leaving the Keyboard clears
+    // one-shot arming but preserves latches (Q37), which a screen-local
+    // remember inside KeyboardArea would lose on unmount. Fresh state per
+    // transport: a new Session starts with nothing held or armed, and
+    // Session end/reconnect clears everything (SPEC section 8, Q5).
+    val modifierKeys = remember(transport) {
+        ModifierKeys(
+            sendDown = { modifier -> transport?.modifier(modifier, down = true) },
+            sendUp = { modifier -> transport?.modifier(modifier, down = false) },
+        )
+    }
+    // Mirror of ModifierKeys state for recomposition: the buttons render
+    // their Pressed/Armed/Latched state from this snapshot after every
+    // pointer event and every combination.
+    var modifierStates by remember(transport) {
+        mutableStateOf(KeyboardModifier.entries.associateWith { ModifierState.None })
+    }
+    fun refreshModifiers() {
+        modifierStates = KeyboardModifier.entries.associateWith { modifierKeys.stateOf(it) }
+    }
+    DisposableEffect(modifierKeys) {
+        onDispose {
+            // Back to Devices (or a transport swap): everything off. The
+            // agent releases held modifiers on Session end too (SPEC
+            // section 8) — this side must not disagree.
+            modifierKeys.releaseAll()
+        }
+    }
+    // Q37: leaving Keyboard (mode switch or Back) clears one-shot arming
+    // and preserves latches. Back unmounts this composable (releaseAll
+    // above covers it); a mode switch to Touchpad unmounts KeyboardArea
+    // but not this screen, so clear arming here and refresh the snapshot.
+    LaunchedEffect(keyboardMode) {
+        if (!keyboardMode) {
+            modifierKeys.onLeaveKeyboard()
+            refreshModifiers()
+        }
+    }
+
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
             modifier = Modifier
@@ -128,6 +176,9 @@ fun TouchpadScreen(
                 KeyboardArea(
                     transport = transport,
                     connected = status == SessionStatus.Connected,
+                    modifierKeys = modifierKeys,
+                    modifierStates = modifierStates,
+                    onModifiersChanged = ::refreshModifiers,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -381,6 +432,9 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
 private fun KeyboardArea(
     transport: InputTransport?,
     connected: Boolean,
+    modifierKeys: ModifierKeys,
+    modifierStates: Map<KeyboardModifier, ModifierState>,
+    onModifiersChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = KemonTheme.colors
@@ -397,29 +451,19 @@ private fun KeyboardArea(
         if (connected) focusRequester.requestFocus()
     }
 
-    // FR-09: the modifier buttons' state — press/release on touch, a quick
-    // double-tap latches, a tap on a latched button unlatches. Fresh state
-    // per transport: a new Session starts with no held modifiers and
-    // none is restored across a reconnect (SPEC section 8).
-    val modifierKeys = remember(transport) {
-        ModifierKeys(
-            sendDown = { modifier -> transport?.modifier(modifier, down = true) },
-            sendUp = { modifier -> transport?.modifier(modifier, down = false) },
-        )
-    }
-    // Mirror of ModifierKeys.active for recomposition: the buttons render
-    // from this snapshot after every pointer event.
-    var activeModifiers by remember(transport) { mutableStateOf(setOf<KeyboardModifier>()) }
-    fun refreshModifiers() {
-        activeModifiers = modifierKeys.active
-    }
-    DisposableEffect(modifierKeys) {
-        onDispose {
-            // Leaving the keyboard (or a reconnect swapping the transport):
-            // everything off. The agent releases held modifiers on Session
-            // end too (SPEC section 8) — this side must not disagree.
-            modifierKeys.releaseAll()
-        }
+    // Q36: the Android keyboard's own Enter — hardware key or editor
+    // action — sends the FR-08 Enter key code with active modifiers
+    // applied and one-shots consumed, exactly like the panel Enter key, and
+    // never inserts a literal newline into the field. Mirrors the panel
+    // Enter's scratchpad reset: the PC cursor moved with the Enter.
+    fun onImeEnter() {
+        modifierKeys.beginCombination()
+        transport?.specialKey(SpecialKey.Enter, down = true)
+        transport?.specialKey(SpecialKey.Enter, down = false)
+        modifierKeys.endCombination()
+        onModifiersChanged()
+        value = TextFieldValue("")
+        textOnPc = ""
     }
 
     // FR-08: a special-key press goes to the PC as a key code. The Phone
@@ -439,9 +483,21 @@ private fun KeyboardArea(
     //   replay (docs/protocol/pairing.md, Special keys).
     // - PageUp/PageDown scroll without moving the cursor or the focus, so
     //   the field and mirror stay valid as they are.
+    // FR-09 (UX-SPEC section 3, Q7/Q35): a panel special key consumes
+    // one-shots like a letter; latches and finger-holds persist. The press
+    // of every active modifier goes out together with the key (Ctrl+Shift+
+    // Esc opens the Task Manager), released right after — the key's own
+    // release on lift is unchanged (the combination is down+up of the
+    // *modifier*, not of the special key).
     fun onSpecialKeyDown(key: SpecialKey) {
         if (!connected) return
+        modifierKeys.beginCombination()
         transport?.specialKey(key, down = true)
+        // Modifier press/release pair around the key press: release here,
+        // before the key's own lift, or Ctrl would stay down until Esc
+        // lifts (and a held Esc chord would leak the modifier).
+        modifierKeys.endCombination()
+        onModifiersChanged()
         val current = value
         when (key) {
             SpecialKey.Backspace -> {
@@ -505,8 +561,15 @@ private fun KeyboardArea(
                         // mirror and nothing travels as text.
                         val combo = ModifierCombos.letterKeyFor(edit, modifierKeys.active)
                         if (combo != null) {
+                            // Press the active modifiers with the letter,
+                            // release the one-shots after (latches and
+                            // finger-holds persist) — each committed letter
+                            // repeats the combination while they do.
+                            modifierKeys.beginCombination()
                             transport?.letter(combo, down = true)
                             transport?.letter(combo, down = false)
+                            modifierKeys.endCombination()
+                            onModifiersChanged()
                             value = TextFieldValue(textOnPc)
                         } else {
                             if (!edit.isEmpty) {
@@ -531,17 +594,41 @@ private fun KeyboardArea(
                         }
                     }
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .focusRequester(focusRequester),
                 enabled = connected,
                 // Single line: Enter is a special key (FR-08 key codes),
                 // never a "\n" character typed into the PC text (SPEC §5).
                 singleLine = true,
                 textStyle = KemonTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    // Q36: the IME's own Enter (including its editor-action
+                    // form) is the FR-08 Enter key code — see onImeEnter.
+                    imeAction = ImeAction.Done,
+                ),
+                // Q36: both Enter paths — the hardware/editor-action key
+                // (.onKeyEvent) and the IME's own action button
+                // (keyboardActions) — send the FR-08 Enter code.
+                keyboardActions = KeyboardActions(
+                    onDone = { if (connected) onImeEnter() },
+                ),
+                modifier = Modifier
+                    .onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.key == Key.Enter && connected
+                        ) {
+                            onImeEnter()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .then(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .focusRequester(focusRequester),
+                    ),
                 decorationBox = { inner ->
                     if (value.text.isEmpty()) {
                         Text(
@@ -561,18 +648,19 @@ private fun KeyboardArea(
                 },
             )
             // FR-09: the modifier row (SPEC section 11) — bottom row, like
-            // a physical keyboard. Double-tap latches; tap unlatches;
-            // active modifiers turn letters into key combinations.
+            // a physical keyboard. Finger-hold is momentary, one tap arms,
+            // double-tap latches (UX-SPEC section 3, issue #20); active
+            // modifiers turn letters into key combinations.
             ModifierKeysPanel(
                 enabled = connected,
-                activeModifiers = activeModifiers,
+                modifierStates = modifierStates,
                 onDown = { modifier ->
                     modifierKeys.onDown(modifier)
-                    refreshModifiers()
+                    onModifiersChanged()
                 },
                 onUp = { modifier ->
                     modifierKeys.onUp(modifier)
-                    refreshModifiers()
+                    onModifiersChanged()
                 },
             )
         }
@@ -684,16 +772,17 @@ private fun SpecialKeyButton(
 
 /**
  * FR-09: the modifier row under the special keys (SPEC section 11) — Ctrl,
- * Alt, Shift, Win, one 48dp+ target each. Press and hold keeps the modifier
- * down on the PC; a quick double-tap latches it (it stays down, the button
- * shows the active tint); a tap on a latched button unlatches it. Held or
- * latched modifiers are [activeModifiers], and while any is active a
- * committed letter becomes a key combination instead of text.
+ * Alt, Shift, Win, one 48dp+ target each. UX-SPEC section 3 (issue #20):
+ * press and hold is momentary; a single tap arms a one-shot; a double-tap
+ * latches; a tap on a latched button unlatches. Pressed, armed and latched
+ * are visibly distinct (see [ModifierButton]) with per-state TalkBack
+ * labels, and while any modifier is active a committed letter — or a panel
+ * special key — becomes a key combination instead of text.
  */
 @Composable
 private fun ModifierKeysPanel(
     enabled: Boolean,
-    activeModifiers: Set<KeyboardModifier>,
+    modifierStates: Map<KeyboardModifier, ModifierState>,
     onDown: (KeyboardModifier) -> Unit,
     onUp: (KeyboardModifier) -> Unit,
 ) {
@@ -701,47 +790,64 @@ private fun ModifierKeysPanel(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
     ) {
-        ModifierButton("Ctrl", stringResource(R.string.keyboard_key_ctrl), enabled, Modifier.weight(1f), KeyboardModifier.Ctrl, activeModifiers, onDown, onUp)
-        ModifierButton("Alt", stringResource(R.string.keyboard_key_alt), enabled, Modifier.weight(1f), KeyboardModifier.Alt, activeModifiers, onDown, onUp)
-        ModifierButton("Shift", stringResource(R.string.keyboard_key_shift), enabled, Modifier.weight(1f), KeyboardModifier.Shift, activeModifiers, onDown, onUp)
-        ModifierButton("Win", stringResource(R.string.keyboard_key_win), enabled, Modifier.weight(1f), KeyboardModifier.Win, activeModifiers, onDown, onUp)
+        ModifierButton("Ctrl", stringResource(R.string.keyboard_key_ctrl), stringResource(R.string.keyboard_key_ctrl_armed), stringResource(R.string.keyboard_key_ctrl_latched), enabled, Modifier.weight(1f), KeyboardModifier.Ctrl, modifierStates, onDown, onUp)
+        ModifierButton("Alt", stringResource(R.string.keyboard_key_alt), stringResource(R.string.keyboard_key_alt_armed), stringResource(R.string.keyboard_key_alt_latched), enabled, Modifier.weight(1f), KeyboardModifier.Alt, modifierStates, onDown, onUp)
+        ModifierButton("Shift", stringResource(R.string.keyboard_key_shift), stringResource(R.string.keyboard_key_shift_armed), stringResource(R.string.keyboard_key_shift_latched), enabled, Modifier.weight(1f), KeyboardModifier.Shift, modifierStates, onDown, onUp)
+        ModifierButton("Win", stringResource(R.string.keyboard_key_win), stringResource(R.string.keyboard_key_win_armed), stringResource(R.string.keyboard_key_win_latched), enabled, Modifier.weight(1f), KeyboardModifier.Win, modifierStates, onDown, onUp)
     }
 }
 
 /**
  * One FR-09 modifier button: press on touch-down, release on lift or
- * disposal. The latch/unlatch decisions live in [ModifierKeys]; this only
- * renders its [active] state (primary tint, DESIGN.md reserves primary
- * containers for active controls).
+ * disposal. The state decisions live in [ModifierKeys]; this only renders
+ * the state — visibly distinct per UX-SPEC section 3: Pressed uses the
+ * primary container fill (DESIGN.md reserves primary containers for active
+ * controls), Armed adds a thick primary outline to the resting surface,
+ * Latched uses the tertiary container with a hairline outline, and None is
+ * the plain resting keycap. TalkBack reads the per-state label (issue #20:
+ * name + "tap once to arm, double-tap to latch" / "armed" / "latched");
+ * Pressed keeps the plain name label.
  */
 @Composable
 private fun ModifierButton(
     label: String,
     description: String,
+    armedDescription: String,
+    latchedDescription: String,
     enabled: Boolean,
     modifier: Modifier,
     key: KeyboardModifier,
-    activeModifiers: Set<KeyboardModifier>,
+    modifierStates: Map<KeyboardModifier, ModifierState>,
     onDown: (KeyboardModifier) -> Unit,
     onUp: (KeyboardModifier) -> Unit,
 ) {
     val colors = KemonTheme.colors
     val shape = RoundedCornerShape(KemonDimens.CardCorner)
-    val active = key in activeModifiers
+    val state = modifierStates[key] ?: ModifierState.None
+    val talkBack = when (state) {
+        ModifierState.Armed -> armedDescription
+        ModifierState.Latched -> latchedDescription
+        ModifierState.None, ModifierState.Pressed -> description
+    }
+    val (container, content) = when (state) {
+        ModifierState.Pressed -> colors.primaryContainer to colors.onPrimaryContainer
+        ModifierState.Latched ->
+            colors.tertiaryContainer.copy(alpha = if (enabled) 1f else 0.6f) to colors.onTertiaryContainer
+        ModifierState.Armed, ModifierState.None ->
+            colors.surfaceContainerHigh.copy(alpha = if (enabled) 1f else 0.6f) to colors.onSurface
+    }
+    val borderColor = if (state == ModifierState.Armed) colors.primary else colors.outlineVariant
+    val borderWidth = if (state == ModifierState.Armed) 2.dp else 1.dp
 
     Surface(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .semantics { contentDescription = description }
+            .semantics { contentDescription = talkBack }
             .clip(shape)
-            .border(1.dp, colors.outlineVariant, shape),
+            .border(borderWidth, borderColor, shape),
         shape = shape,
-        color = if (active) {
-            colors.primaryContainer
-        } else {
-            colors.surfaceContainerHigh.copy(alpha = if (enabled) 1f else 0.6f)
-        },
-        contentColor = if (active) colors.onPrimaryContainer else colors.onSurface,
+        color = container,
+        contentColor = content,
     ) {
         Box(
             modifier = Modifier
@@ -760,19 +866,26 @@ private fun ModifierButton(
                                 if (lifted != null) break
                             }
                         } finally {
-                            // Also runs on disposal: releases a finger-held
-                            // modifier (a latched one stays, by design — the
-                            // panel's disposal releases everything).
+                            // Also runs on disposal: releasing a finger-held
+                            // or shadow press lands the ModifierKeys state
+                            // decision (arm/latch/release). A latched
+                            // modifier stays latched (it was never pressed);
+                            // the screen's disposal releases everything.
                             onUp(key)
                         }
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
+            val labelColor = when (state) {
+                ModifierState.Pressed -> colors.onPrimaryContainer
+                ModifierState.Latched -> colors.onTertiaryContainer
+                ModifierState.Armed, ModifierState.None -> colors.onSurface
+            }
             Text(
                 text = label,
                 style = KemonTheme.typography.labelLarge,
-                color = if (active) colors.onPrimaryContainer else colors.onSurface,
+                color = labelColor,
             )
         }
     }
