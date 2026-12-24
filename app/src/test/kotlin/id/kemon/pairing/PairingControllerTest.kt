@@ -132,6 +132,99 @@ class PairingControllerTest {
     }
 
     @Test
+    fun `cancel completes even when closing the channel throws`() {
+        // Manual-testing crash (#23 follow-up): TlsControlChannel.close()
+        // threw NetworkOnMainThreadException from the expiry timer (main
+        // thread) and crashed the app. cancel() must swallow close/send
+        // failures — it is best-effort teardown on every path.
+        val throwing = object : ControlChannel {
+            override fun connect(host: String, port: Int) {}
+            override fun peerCertificateDer(): ByteArray = pcCert
+            override fun send(message: ControlMessage) {
+                if (message is ControlMessage.Cancel) {
+                    throw SecurityException("NetworkOnMainThreadException")
+                }
+            }
+            override fun receive(): ControlMessage? =
+                ControlMessage.Offer(1, Base64.getEncoder().encodeToString(nonce))
+            override fun close() {
+                throw SecurityException("NetworkOnMainThreadException")
+            }
+        }
+        val controller = PairingController(throwing, identity, InMemoryPairedDeviceStore())
+        controller.begin("host", 47840)
+
+        controller.cancel() // must not throw
+    }
+
+    // --- Expiry-path seam (NetworkOnMainThreadException regression) -------------
+
+    /** A channel whose close records the calling thread and can throw on demand. */
+    private class ThreadRecordingChannel(
+        private val peerCert: ByteArray,
+        offerNonce: ByteArray,
+        private val closeThrows: Boolean = false,
+    ) : ControlChannel {
+        private val offer = ControlMessage.Offer(
+            1, Base64.getEncoder().encodeToString(offerNonce),
+        )
+        val closeThreads = mutableListOf<Thread>()
+        val sent = mutableListOf<ControlMessage>()
+        override fun connect(host: String, port: Int) {}
+        override fun peerCertificateDer(): ByteArray = peerCert
+        override fun send(message: ControlMessage) { sent.add(message) }
+        override fun receive(): ControlMessage? = offer
+        override fun close() {
+            closeThreads.add(Thread.currentThread())
+            if (closeThrows) throw SecurityException("NetworkOnMainThreadException")
+        }
+    }
+
+    @Test
+    fun `expiry cancel and cleared teardowns all run off the calling thread`() {
+        // PairingViewModel-level seam: expiry, Cancel button, and onCleared
+        // must never touch the network on the calling thread. The VM
+        // delegates teardown to PairingTeardown, which this test drives
+        // directly — one fresh flow per path, as the VM owns it.
+        val caller = Thread.currentThread()
+
+        fun begunController(channel: ThreadRecordingChannel): PairingController {
+            val controller = PairingController(channel, identity, InMemoryPairedDeviceStore())
+            controller.begin("host", 47840)
+            return controller
+        }
+
+        val cancelChannel = ThreadRecordingChannel(pcCert, nonce)
+        PairingTeardown.cancelAndWait(begunController(cancelChannel)) // waiting Cancel/Back
+        val expireChannel = ThreadRecordingChannel(pcCert, nonce)
+        PairingTeardown.expireAndWait(begunController(expireChannel)) // countdown expiry
+        val clearedChannel = ThreadRecordingChannel(pcCert, nonce)
+        PairingTeardown.cleared(begunController(clearedChannel)) // onCleared
+
+        listOf(cancelChannel, expireChannel, clearedChannel).forEach { channel ->
+            assertTrue(
+                "close must run off the calling thread",
+                channel.closeThreads.none { it == caller },
+            )
+            assertEquals(1, channel.sent.count { it is ControlMessage.Cancel })
+            assertEquals(1, channel.closeThreads.size)
+        }
+    }
+
+    @Test
+    fun `a throwing close cannot crash expiry or cancel teardown`() {
+        fun begun(closeThrows: Boolean): PairingController {
+            val channel = ThreadRecordingChannel(pcCert, nonce, closeThrows = closeThrows)
+            val controller = PairingController(channel, identity, InMemoryPairedDeviceStore())
+            controller.begin("host", 47840)
+            return controller
+        }
+
+        PairingTeardown.expireAndWait(begun(closeThrows = true)) // must not throw
+        PairingTeardown.cancelAndWait(begun(closeThrows = true)) // must not throw
+    }
+
+    @Test
     fun `a mismatch fails at submit without creating a paired device`() {
         val store = InMemoryPairedDeviceStore()
         val channel = FakeChannel(pcCert, listOf(offer()))

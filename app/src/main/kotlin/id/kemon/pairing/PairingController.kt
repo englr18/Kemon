@@ -224,13 +224,23 @@ class PairingController(
     }
 
     private fun beginFailure(reason: String): BeginResult.Failure {
-        channel.close()
-        session = null
+        closeQuietly()
         return BeginResult.Failure(reason)
     }
 
     private fun finish() {
-        channel.close()
+        closeQuietly()
+    }
+
+    /**
+     * Closes the channel without ever throwing to the caller. Teardown is
+     * best-effort on every path (expiry, cancel, failure): a close failure
+     * — e.g. `NetworkOnMainThreadException` if a caller is ever on the
+     * main thread again — must not crash the flow. [TlsControlChannel]
+     * closes quietly itself; this guards any other [ControlChannel].
+     */
+    private fun closeQuietly() {
+        runCatching { channel.close() }
         session = null
     }
 

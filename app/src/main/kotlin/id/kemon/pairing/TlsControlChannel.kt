@@ -46,13 +46,23 @@ class TlsControlChannel(
 
     override fun receive(): ControlMessage? = reader?.readLine()?.let(ControlMessage::fromJson)
 
+    /**
+     * Closes every layer and never throws. The socket close writes a TLS
+     * close_notify, which can throw on any thread (and is a network
+     * operation StrictMode rejects outright on the main thread) — teardown
+     * is best-effort, so a failure here must never reach the caller. The
+     * fields are nulled first so a retry is a no-op.
+     */
     override fun close() {
-        reader?.close()
-        writer?.close()
-        socket?.close()
+        val r = reader
+        val w = writer
+        val s = socket
         reader = null
         writer = null
         socket = null
+        runCatching { r?.close() }
+        runCatching { w?.close() }
+        runCatching { s?.close() }
     }
 
     companion object {

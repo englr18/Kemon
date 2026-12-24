@@ -70,7 +70,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         // A flow in flight owns the state; a terminal phase is retryable, so
         // a failed manual entry (FR-02) can be corrected and tried again.
         if (_state.value.phase.isFlowInFlight) return
-        controller?.cancel()
+        PairingTeardown.cancel(viewModelScope, controller)
         controller = null
         cancelledDuringBegin = false
         _state.value = PairingUiState(PairingPhase.Connecting)
@@ -90,7 +90,9 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             if (cancelledDuringBegin) {
                 // The user already left during Connecting: kill the just-
                 // assigned controller instead of resurrecting the flow.
-                controller?.cancel()
+                // Already on IO (withContext above), but route through the
+                // same funnel so no path can touch the network inline.
+                PairingTeardown.cancel(viewModelScope, controller)
                 controller = null
                 return@launch
             }
@@ -175,14 +177,16 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
      */
     fun cancel() {
         cancelledDuringBegin = true
+        // Channel work first (off-thread via the funnel); the state update
+        // below is what the screen observes to return to Devices with the
+        // reason — exactly once, after teardown is dispatched.
+        val active = controller
+        controller = null
+        PairingTeardown.cancel(viewModelScope, active)
+        cancelExpiry()
         _state.value = PairingViewModelLogic.onCancelled().copy(
             message = app.getString(R.string.pairing_cancelled),
         )
-        cancelExpiry()
-        // Wire cancel is a best-effort send; keep it off the main thread.
-        val active = controller
-        controller = null
-        viewModelScope.launch(Dispatchers.IO) { active?.cancel() }
     }
 
     private fun scheduleExpiry(deadlineMs: Long) {
@@ -196,15 +200,20 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun onAttemptExpired() {
+        // Manual-testing crash (#23 follow-up): this ran on Dispatchers.Main
+        // (the expiry delay) and closed the TLS channel inline — a network
+        // op StrictMode forbids on main. Teardown goes through the funnel;
+        // the state update below still happens exactly once, in order.
+        val active = controller
+        controller = null
+        PairingTeardown.expire(viewModelScope, active)
+        cancelExpiry()
         val next = PairingViewModelLogic.onExpiry(_state.value)
         _state.value = if (next.phase == PairingPhase.Error) {
             next.copy(message = app.getString(R.string.pairing_expired))
         } else {
             next
         }
-        controller?.cancel()
-        controller = null
-        cancelExpiry()
     }
 
     private fun cancelExpiry() {
@@ -218,7 +227,9 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         cancelExpiry()
-        controller?.cancel()
+        // No scope left to launch into: cleared() blocks on a worker
+        // instead of touching the network on the main thread.
+        PairingTeardown.cleared(controller)
         controller = null
         super.onCleared()
     }
