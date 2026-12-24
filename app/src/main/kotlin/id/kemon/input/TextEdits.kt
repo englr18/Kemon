@@ -1,5 +1,9 @@
 package id.kemon.input
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import org.json.JSONObject
 import java.text.BreakIterator
 
@@ -100,6 +104,26 @@ object TextEdits {
             next = iterator.next()
         }
         return boundary
+    }
+
+    /**
+     * Issue #21 (UX-SPEC A8/Q6): the Keyboard screen's editor is a hidden IME
+     * capture surface — committed text goes to the PC as Unicode and is never
+     * displayed. This visual transformation renders every character of the
+     * internal mirror as a zero-width space: nothing readable is drawn, while
+     * the character count (and so the field's layout and cursor offsets) is
+     * unchanged. The mirror text itself still drives [diff] exactly as before;
+     * only its rendering is hidden. A zero-width space (rather than a mask
+     * glyph) keeps even the *length* of the typed text invisible, and because
+     * [TransformedText.text] is what accessibility services receive as the
+     * field's editable text, TalkBack reads no typed content either.
+     */
+    object HiddenEditorVisualTransformation : VisualTransformation {
+        override fun filter(text: AnnotatedString): TransformedText =
+            TransformedText(
+                AnnotatedString("​".repeat(text.length)),
+                OffsetMapping.Identity,
+            )
     }
 
     private fun clusters(text: String): List<String> {

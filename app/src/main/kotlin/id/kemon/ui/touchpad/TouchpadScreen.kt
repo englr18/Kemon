@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -50,8 +51,11 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -386,22 +390,28 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
 }
 
 /**
- * FR-07 keyboard: the system Android keyboard edits this field; only
- * committed text (composition finished — never a half-composed IME word)
- * is replayed on the PC, as the diff against what was last sent
- * ([TextEdits.diff]): insertions go as Unicode text, local deletions as
- * the matching Backspace count. Letters, numbers, symbols, accented
- * characters and emoji all travel the same way, independent of the PC
- * keyboard layout.
+ * FR-07 keyboard (UX-SPEC A8, issue #21): the screen shows only the header,
+ * the special-key and modifier panels, and the Android keyboard itself —
+ * no readable text of any kind. The system Android keyboard edits a hidden,
+ * focusable editor used only as the IME capture surface; only committed
+ * text (composition finished — never a half-composed IME word) is replayed
+ * on the PC, as the diff against what was last sent ([TextEdits.diff]):
+ * insertions go as Unicode text, local deletions as the matching
+ * Backspace count. Letters, numbers, symbols, accented characters and
+ * emoji all travel the same way, independent of the PC keyboard layout.
+ * The editor's mirror text is internal state only: it is rendered
+ * invisible by [TextEdits.HiddenEditorVisualTransformation] and cleared
+ * on cursor-moving keys and on disconnect (see [onSpecialKeyDown]).
  *
- * The field content is transient UI state held in `remember` only — reset
+ * The mirror content is transient UI state held in `remember` only — reset
  * whenever the Session (transport) changes, never persisted, never logged
  * (SPEC section 12). Editing is disabled while disconnected so unsent
- * text cannot accumulate in the mirror.
+ * text cannot accumulate in the mirror. Tapping the (invisible) keyboard
+ * area reopens the IME if it was dismissed.
  *
- * Under the field sit the FR-08 special keys (SPEC section 11), sent as
- * key codes on the control channel. Backspace mirrors the PC's deletion
- * locally; cursor- or focus-moving keys restart the field and mirror as a
+ * Under the hidden editor sit the FR-08 special keys (SPEC section 11),
+ * sent as key codes on the control channel. Backspace mirrors the PC's
+ * deletion locally; cursor- or focus-moving keys restart the mirror as a
  * fresh scratchpad anchored at the PC cursor (see [onSpecialKeyDown]).
  */
 @Composable
@@ -423,6 +433,7 @@ private fun KeyboardArea(
     // known 1.0 limitation — the Phone cannot see the PC cursor).
     var textOnPc by remember(transport) { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(transport) {
         if (connected) focusRequester.requestFocus()
     }
@@ -522,11 +533,31 @@ private fun KeyboardArea(
                 .padding(KemonDimens.GutterXl),
                 verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
         ) {
-            Text(
-                text = stringResource(R.string.keyboard_hint),
-                style = KemonTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
+            // Issue #21: the invisible keyboard area. It carries no visible
+            // text at all (owner clarification: no readable text on this
+            // screen apart from header and key labels) — tapping it
+            // reopens the IME if it was dismissed, and its only label is
+            // the TalkBack one below. The hidden editor sits inside it.
+            val reopenLabel = stringResource(R.string.keyboard_reopen_hint)
+            val hiddenEditorLabel = stringResource(R.string.keyboard_hidden_editor_label)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = reopenLabel
+                        role = Role.Button
+                    }
+                    .pointerInput(connected, keyboardController) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            if (connected) {
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            }
+                        }
+                    },
+            ) {
             BasicTextField(
                 value = value,
                 onValueChange = { newValue ->
@@ -582,7 +613,15 @@ private fun KeyboardArea(
                 // never a "\n" character typed into the PC text (SPEC §5).
                 singleLine = true,
                 textStyle = KemonTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.primary),
+                // Fully invisible (issue #21): the mirror renders as
+                // zero-width spaces — no typed character is ever readable
+                // on the Phone, and the transformed (empty-looking) text is
+                // what accessibility services receive, so TalkBack reads no
+                // typed content either. The cursor is hidden for the same
+                // reason. Text itself is unchanged and still diffed against
+                // the PC as Unicode.
+                visualTransformation = TextEdits.HiddenEditorVisualTransformation,
+                cursorBrush = SolidColor(Color.Transparent),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Text,
                     // Q36: the IME's own Enter (including its editor-action
@@ -608,21 +647,18 @@ private fun KeyboardArea(
                     }
                     .then(
                         Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .focusRequester(focusRequester),
+                            .fillMaxSize()
+                            .focusRequester(focusRequester)
+                            // Issue #21 TalkBack label: replaces the field's
+                            // own text label, so TalkBack announces where the
+                            // text goes and never reads the mirror content.
+                            .semantics(mergeDescendants = false) {
+                                contentDescription = hiddenEditorLabel
+                            },
                     ),
-                decorationBox = { inner ->
-                    if (value.text.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.keyboard_field_hint),
-                            style = KemonTheme.typography.bodyLarge,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    inner()
-                },
+                decorationBox = { inner -> inner() },
             )
+            }
             SpecialKeysPanel(
                 connected = connected,
                 onKeyDown = ::onSpecialKeyDown,

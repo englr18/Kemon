@@ -69,8 +69,8 @@
     <!-- FR-07 Papan ketik -->
     <string name="keyboard_switch_to_keyboard">Tampilkan papan ketik</string>
     <string name="keyboard_switch_to_touchpad">Tampilkan papan sentuh</string>
-    <string name="keyboard_hint">Ketik di papan ketik Android — teks muncul di PC.</string>
-    <string name="keyboard_field_hint">Mulai mengetik…</string>
+    <string name="keyboard_hidden_editor_label">Input keyboard — teks dikirim ke PC</string>
+    <string name="keyboard_reopen_hint">Ketuk untuk membuka keyboard lagi</string>
     <string name="keyboard_key_escape">Escape</string>
     <string name="keyboard_key_tab">Tab</string>
     <string name="keyboard_key_enter">Enter</string>
