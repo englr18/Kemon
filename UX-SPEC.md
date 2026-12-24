@@ -143,7 +143,7 @@ Traceability: FR-07, FR-08, FR-09.
 - **No typed text is ever readable on the Phone (Q6):** a hidden, focusable editor exists only as the IME capture surface, TalkBack-labelled as text going to the PC. Committed text is sent to the PC as Unicode (including accented characters and emoji, FR-07) and never displayed or stored. An internal mirror may remain only where Backspace semantics need it — invisible, cleared on cursor-moving keys and on disconnect. Tapping the keyboard area reopens the IME if it was dismissed.
 - Special-key rows: Esc, Tab, Enter, Backspace, Delete, Home, End, PgUp, PgDn, arrows (FR-08), hold = key down until lift. Modifier row: Ctrl, Alt, Shift, Win/Super under the Section 3 state model (FR-09).
 - IME Enter behaves as the panel Enter key code (Q36). Panels remain available in Keyboard mode regardless of IME visibility; the Touchpad switch stays reachable from the header at all times.
-- **Landscape (review fix 5):** same layout rotated as A7 — header and the special-key/modifier panels remain reachable, nothing is dropped or replaced with landscape-only chrome.
+- **Landscape (review fix 5; amended Q39):** same layout rotated as A7. In portrait the header and all panels remain visible above the IME. In landscape with the IME open, visible and reachable are the header, the mode switch, and the first special-key row, and typing reaches the PC; the remaining panels (including the modifier row) are below the IME and become reachable after dismissing it. Armed/latched modifier state survives dismissing and reopening the IME. Forcing every panel key above the landscape IME is not worth it (owner decision, Q39).
 - Leaving/returning follows Q37 (one-shot cleared, latch preserved and inert on Touchpad).
 
 ### A9 — PC details
@@ -329,7 +329,7 @@ Review fixes 11–15 closed OQ3–OQ8 in the sections above. OQ1 and OQ2 are nar
 | Q21 | Explicit identity refusal → stop auto-reconnect, Pairing removed + Pair again, entry removed; timeout never triggers. Review fix 2: revocation while connected removes the entry identically | §8, A9 |
 | Q22 | Scroll-invert toggle in Settings only (SPEC wins over attached overflow toggle) | §4.1 |
 | Q23 | Disconnect in A7/A8 header overflow; **overflow replaces the Settings gear** (owner correction), Settings inside overflow; Connect while Disconnected; Paired-row tap connects | §2, A7, A8, §4.1 |
-| Q24 | Landscape = same Touchpad layout rotated; no landscape-only chrome. Review fix 5: A8 landscape likewise — header and special/modifier panels remain reachable | A7, A8 |
+| Q24 | Landscape = same Touchpad layout rotated; no landscape-only chrome. Review fix 5: A8 landscape likewise — header and special/modifier panels remain reachable. Amended by Q39: landscape panels fully reachable only with IME dismissed | A7, A8 |
 | Q25 | A1 before Devices only when onboarding never completed/skipped AND no Paired Device exists (review fix 3); skippable; step restored; battery banner stays on Devices; notification permission at first Session start, denial non-blocking (review fix 11, closes OQ6) | A1, A2, §2 |
 | Q26 | A1 link + QR → single GitHub Releases page via one named URL constant set in the release ticket (review fix 15) | A1, §11 |
 | Q27 | No first-run wizard; Setup help on demand from tray with enumerated checklist (review fix 13, closes OQ5); failures still tray errors | D1 |
@@ -344,3 +344,4 @@ Review fixes 11–15 closed OQ3–OQ8 in the sections above. OQ1 and OQ2 are nar
 | Q36 | IME Enter sends Enter key code with modifiers, consumes one-shots, no literal newline | §3, A8 |
 | Q37 | Leaving Keyboard clears one-shot, preserves latch (inert on Touchpad); Session end clears all | §3, A8 |
 | Q38 | No theme selector in 1.0; follow system light/dark (DESIGN palettes); selector → 1.1 — DESIGN.md amended | §4.1, §9 |
+| Q39 | A8 landscape with IME open: header, mode switch, and first special-key row visible/reachable, typing reaches PC; full panels incl. modifiers reachable after dismissing IME; armed/latched state survives IME dismiss/reopen. Portrait unchanged (all panels above IME). Amends review fix 5 / Q24 (owner decision) | A8 |
