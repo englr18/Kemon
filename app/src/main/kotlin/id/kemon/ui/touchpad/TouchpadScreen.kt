@@ -70,7 +70,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -127,6 +126,13 @@ fun TouchpadScreen(
     val status by SessionService.status.collectAsState()
     val host by SessionService.connectedHost.collectAsState()
     val transport by SessionService.input.collectAsState()
+    // The hidden IME editor's mirror (FR-07): hoisted here, above the
+    // Keyboard/Touchpad mode switch below, keyed on the transport — a mode
+    // switch unmounts KeyboardArea, so a mirror held inside it alone was
+    // disposed and restarted empty, and the IME's own Backspace then had
+    // nothing to delete (no key event reached the PC) until new text
+    // refilled it. Fresh per Session (transport), never persisted.
+    val mirror = remember(transport) { HiddenEditorMirror() }
     // UX-SPEC section 1 (Q1) + issue #22 (section 4.1): the mode is hoisted
     // in MainActivity (rememberSaveable there) so rotation/process death
     // restores it (A8 is a distinct screen from A7) and Settings Back
@@ -187,6 +193,7 @@ fun TouchpadScreen(
                 KeyboardArea(
                     transport = transport,
                     connected = status == SessionStatus.Connected,
+                    mirror = mirror,
                     modifierKeys = modifierKeys,
                     modifierStates = modifierStates,
                     onModifiersChanged = onModifiersChanged,
@@ -628,11 +635,14 @@ private fun rememberClickHaptics(): () -> Unit {
  * invisible by [HiddenEditorVisualTransformation], kept non-selectable, and
  * cleared on cursor-moving keys and on disconnect (see [onSpecialKeyDown]).
  *
- * The mirror content is transient UI state held in `remember` only — reset
+ * The mirror ([mirror]) is the caller's [HiddenEditorMirror], remembered in
+ * `TouchpadScreen` above this area's mode switch: transient UI state reset
  * whenever the Session (transport) changes, never persisted, never logged
- * (SPEC section 12). Editing is disabled while disconnected so unsent
- * text cannot accumulate in the mirror. Tapping the (invisible) keyboard
- * area reopens the IME if it was dismissed.
+ * (SPEC section 12), but surviving a Keyboard → Touchpad → Keyboard round
+ * trip so the IME's own Backspace keeps deleting previously typed text.
+ * Editing is disabled while disconnected so unsent text cannot accumulate
+ * in the mirror. Tapping the (invisible) keyboard area reopens the IME if
+ * it was dismissed.
  *
  * Under the hidden editor sit the FR-08 special keys (SPEC section 11),
  * sent as key codes on the control channel. Backspace mirrors the PC's
@@ -643,6 +653,7 @@ private fun rememberClickHaptics(): () -> Unit {
 private fun KeyboardArea(
     transport: InputTransport?,
     connected: Boolean,
+    mirror: HiddenEditorMirror,
     modifierKeys: ModifierKeys,
     modifierStates: Map<KeyboardModifier, ModifierState>,
     onModifiersChanged: () -> Unit,
@@ -651,12 +662,6 @@ private fun KeyboardArea(
     val colors = KemonTheme.colors
     val shape = RoundedCornerShape(KemonDimens.CardCorner)
 
-    var value by remember(transport) { mutableStateOf(TextFieldValue("")) }
-    // Mirror of the text the PC currently shows from this field: the
-    // baseline TextEdits.diff compares against. Assumes the PC cursor
-    // stays at the end of it in the same field (moving PC focus is a
-    // known 1.0 limitation — the Phone cannot see the PC cursor).
-    var textOnPc by remember(transport) { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(transport) {
@@ -686,8 +691,7 @@ private fun KeyboardArea(
             transport?.specialKey(SpecialKey.Enter, down = true)
             transport?.specialKey(SpecialKey.Enter, down = false)
         }
-        value = TextFieldValue("")
-        textOnPc = ""
+        mirror.clear()
     }
 
     // FR-08: a special-key press goes to the PC as a key code. The Phone
@@ -718,27 +722,12 @@ private fun KeyboardArea(
         modifierKeys.beginCombination()
         transport?.specialKey(key, down = true)
         onModifiersChanged()
-        val current = value
         when (key) {
-            SpecialKey.Backspace -> {
-                val text = current.text
-                if (text.isNotEmpty()) {
-                    val from = TextEdits.previousGraphemeBoundary(text, text.length)
-                    value = current.copy(
-                        text = text.removeRange(from, text.length),
-                        selection = TextRange(from),
-                        composition = null,
-                    )
-                    textOnPc = value.text
-                }
-            }
+            SpecialKey.Backspace -> mirror.backspace()
             SpecialKey.Delete -> Unit
             SpecialKey.ArrowUp, SpecialKey.ArrowDown, SpecialKey.ArrowLeft,
             SpecialKey.ArrowRight, SpecialKey.Home, SpecialKey.End,
-            SpecialKey.Tab, SpecialKey.Enter, SpecialKey.Escape -> {
-                value = TextFieldValue("")
-                textOnPc = ""
-            }
+            SpecialKey.Tab, SpecialKey.Enter, SpecialKey.Escape -> mirror.clear()
             // PageUp/PageDown: PC-side only, cursor and focus stay put.
             SpecialKey.PageUp, SpecialKey.PageDown -> Unit
         }
@@ -808,7 +797,7 @@ private fun KeyboardArea(
                     },
             ) {
             BasicTextField(
-                value = value,
+                value = mirror.value,
                 onValueChange = { incoming ->
                     // Q36 return-key interception: the editor is multiline
                     // with ImeAction.None, so the IME's return-symbol key
@@ -823,7 +812,7 @@ private fun KeyboardArea(
                         if (connected) {
                             repeat(stripped.enters) { onImeEnter() }
                         } else {
-                            value = stripped.value
+                            mirror.value = stripped.value
                         }
                         return@BasicTextField
                     }
@@ -837,12 +826,12 @@ private fun KeyboardArea(
                     } else {
                         incoming.copy(selection = TextRange(incoming.text.length))
                     }
-                    value = newValue
+                    mirror.value = newValue
                     // While the IME is composing, the text is not committed
                     // yet; send only once composition ends, so the PC never
                     // sees half-composed words or their corrections twice.
                     if (newValue.composition == null && connected) {
-                        val edit = TextEdits.diff(textOnPc, newValue.text)
+                        val edit = mirror.diff(newValue.text)
                         // FR-09: with a modifier active (held or latched) one
                         // committed ASCII letter is a shortcut partner
                         // (Ctrl+C, Win+D), sent as a letter key press and
@@ -860,27 +849,10 @@ private fun KeyboardArea(
                                 transport?.letter(combo, down = true)
                                 transport?.letter(combo, down = false)
                             }
-                            value = TextFieldValue(textOnPc)
-                        } else {
-                            if (!edit.isEmpty) {
-                                transport?.text(edit.text, edit.deleteBefore)
-                                textOnPc = newValue.text
-                            }
-                            // Bound the mirror: drop already-sent oldest text
-                            // from the field too (the PC keeps its copy). The
-                            // dropped prefix had no selection relevance beyond
-                            // clamping the cursor into the kept suffix.
-                            val (trimmed, dropped) = TextEdits.trimMirror(textOnPc)
-                            if (dropped > 0) {
-                                textOnPc = trimmed
-                                value = newValue.copy(
-                                    text = trimmed,
-                                    selection = TextRange(
-                                        (newValue.selection.start - dropped).coerceIn(0, trimmed.length),
-                                        (newValue.selection.end - dropped).coerceIn(0, trimmed.length),
-                                    ),
-                                )
-                            }
+                            mirror.revertToMirror()
+                        } else if (!edit.isEmpty) {
+                            transport?.text(edit.text, edit.deleteBefore)
+                            mirror.onSent(newValue.text)
                         }
                     }
                 },
