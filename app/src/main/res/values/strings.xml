@@ -53,7 +53,9 @@
     <string name="pairing_wrong_code">Wrong code. Check the PC and try again.</string>
     <string name="pairing_expired">The code expired. Open pairing again on the PC.</string>
     <string name="pairing_qr_mismatch">The QR code does not match this PC. Pairing failed.</string>
-    <string name="pairing_error">Pairing failed (%1$s). Check that the agent is running on the same Wi-Fi, then try again.</string>
+    <!-- Issue #23 addendum: human failure causes; raw exception text never reaches the UI. -->
+    <string name="pairing_failed">Pairing failed. Check that the agent is running on the same Wi-Fi, then try again.</string>
+    <string name="pairing_unreachable">Could not reach the agent. Check that it is running on the same Wi-Fi, then try again.</string>
     <string name="pairing_attempts_remaining">%1$d attempts remaining</string>
     <!-- Issue #23 (Q14): orphaned by the code-entry fallback; removed in review fix. -->
     <string name="pairing_host">PC address</string>

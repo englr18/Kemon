@@ -233,7 +233,7 @@ fun PairingScreen(
                     // Issue #23 (Q13): reject/timeout/expiry/cancel return to
                     // Devices with the reason as soon as this terminal state
                     // is observed; the message renders on Devices.
-                    val errorText = state.message ?: stringResource(R.string.pairing_error, "unknown")
+                    val errorText = state.message ?: stringResource(R.string.pairing_failed)
                     LaunchedEffect(errorText) { onFailed(errorText) }
                     Text(
                         text = errorText,

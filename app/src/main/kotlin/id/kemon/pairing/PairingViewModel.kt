@@ -1,6 +1,7 @@
 package id.kemon.pairing
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import id.kemon.R
@@ -83,7 +84,10 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                     pcName = pcName,
                 )
                 val begin = runCatching { active.begin(host, port) }
-                    .getOrElse { BeginResult.Failure(it.message ?: "connection-failed") }
+                    .getOrElse {
+                        Log.w(TAG, "pairing begin threw", it)
+                        BeginResult.Failure(PairingFailureCause.fromThrowable(it).wireReason)
+                    }
                 if (begin is BeginResult.Started) controller = active
                 begin
             }
@@ -130,7 +134,10 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val accepted = withContext(Dispatchers.IO) {
                 runCatching { active.submit(value, nonce, pcFp) }
-                    .getOrElse { SubmitResult.Failure(it.message ?: "connection-failed") }
+                    .getOrElse {
+                        Log.w(TAG, "pairing submit threw", it)
+                        SubmitResult.Failure(PairingFailureCause.fromThrowable(it).wireReason)
+                    }
             }
             if (accepted is SubmitResult.Failure) {
                 // Issue #23 (Q11): a local mismatch or PC rejection stays in
@@ -148,7 +155,10 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             _state.value = before.copy(phase = PairingPhase.WaitingForPc, message = null)
             val result = withContext(Dispatchers.IO) {
                 runCatching { active.waitForConfirmation() }
-                    .getOrElse { PairingResult.Failure(it.message ?: "connection-failed") }
+                    .getOrElse {
+                        Log.w(TAG, "pairing confirm wait threw", it)
+                        PairingResult.Failure(PairingFailureCause.fromThrowable(it).wireReason)
+                    }
             }
             controller = null
             cancelExpiry()
@@ -234,11 +244,21 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
     }
 
-    private fun messageFor(reason: String): String = when (reason) {
-        "verification-value-mismatch" -> app.getString(R.string.pairing_mismatch)
-        "wrong-value", "too-many-attempts" -> app.getString(R.string.pairing_wrong_code)
-        "attempt-expired", "no-open-attempt" -> app.getString(R.string.pairing_expired)
-        "qr-nonce-mismatch", "qr-certificate-mismatch" -> app.getString(R.string.pairing_qr_mismatch)
-        else -> app.getString(R.string.pairing_error, reason)
+    /**
+     * Renders human copy from the typed cause only. Raw reason/exception
+     * text never reaches the UI (issue #23 addendum): an unmapped cause
+     * falls back to the generic pairing-failed line.
+     */
+    private fun messageFor(reason: String): String = when (PairingFailureCause.classify(reason)) {
+        PairingFailureCause.Mismatch -> app.getString(R.string.pairing_mismatch)
+        PairingFailureCause.Rejected -> app.getString(R.string.pairing_wrong_code)
+        PairingFailureCause.Expired -> app.getString(R.string.pairing_expired)
+        PairingFailureCause.QrMismatch -> app.getString(R.string.pairing_qr_mismatch)
+        PairingFailureCause.Unreachable -> app.getString(R.string.pairing_unreachable)
+        PairingFailureCause.Generic -> app.getString(R.string.pairing_failed)
+    }
+
+    private companion object {
+        const val TAG = "KemonPairing"
     }
 }

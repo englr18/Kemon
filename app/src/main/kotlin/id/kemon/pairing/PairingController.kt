@@ -1,5 +1,6 @@
 package id.kemon.pairing
 
+import android.util.Log
 import java.util.Base64
 
 /** Transport seam: the TLS socket implementation lives behind this interface. */
@@ -108,7 +109,10 @@ class PairingController(
             )
             return BeginResult.Started(nonce, pcFp, expected, deadlineMs)
         } catch (error: Exception) {
-            return beginFailure(error.message ?: "connection-failed")
+            // Raw transport text (e.g. a BoringSSL alert dump) stays in
+            // logs only; the VM gets a typed cause, never exception text.
+            Log.w(TAG, "pairing begin failed", error)
+            return beginFailure(PairingFailureCause.fromThrowable(error).wireReason)
         }
     }
 
@@ -152,8 +156,9 @@ class PairingController(
                 else -> SubmitResult.Failure("unexpected-reply")
             }
         } catch (error: Exception) {
+            Log.w(TAG, "pairing submit failed", error)
             finish()
-            SubmitResult.Failure(error.message ?: "connection-failed")
+            SubmitResult.Failure(PairingFailureCause.fromThrowable(error).wireReason)
         }
     }
 
@@ -202,9 +207,9 @@ class PairingController(
             finish()
             PairingResult.Failure("attempt-expired")
         } catch (error: Exception) {
-            val reason = error.message ?: "connection-failed"
+            Log.w(TAG, "pairing confirm wait failed", error)
             finish()
-            PairingResult.Failure(reason)
+            PairingResult.Failure(PairingFailureCause.fromThrowable(error).wireReason)
         }
     }
 
@@ -246,5 +251,6 @@ class PairingController(
 
     companion object {
         private const val CONFIRM_RETRY_MS = 500L
+        private const val TAG = "KemonPairing"
     }
 }

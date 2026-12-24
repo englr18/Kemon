@@ -27,6 +27,18 @@ class PairingControllerTest {
         override fun close() { closed = true }
     }
 
+    /** Minimal channel whose `receive` (or any op) can throw on demand. */
+    private class TestChannel(
+        private val peerCert: ByteArray,
+        private val onReceive: () -> ControlMessage? = { null },
+    ) : ControlChannel {
+        override fun connect(host: String, port: Int) {}
+        override fun peerCertificateDer(): ByteArray = peerCert
+        override fun send(message: ControlMessage) {}
+        override fun receive(): ControlMessage? = onReceive()
+        override fun close() {}
+    }
+
     private fun offer() = ControlMessage.Offer(
         ControlMessage.PROTOCOL_VERSION,
         Base64.getEncoder().encodeToString(nonce),
@@ -400,6 +412,29 @@ class PairingControllerTest {
         ).begin("host", 47840) as BeginResult.Started
 
         assertEquals(1_000L + PairingAttempt.TTL_MS, begun.deadlineMs)
+    }
+
+    @Test
+    fun `an ssl alert during begin maps to expired never a raw reason`() {
+        // Manual session: a TLS alert dump reached Devices verbatim. The
+        // controller must hand the VM a typed cause, not exception text.
+        val alertChannel = TestChannel(
+            peerCert = pcCert,
+            onReceive = {
+                throw RuntimeException(
+                    "Read error: ssl=0xb4000074db375908: Failure in SSL library, " +
+                        "usually a protocol error error:10000419:SSL routines:" +
+                        "OPENSSL_internal:TLSV1_ALERT_ACCESS_DENIED",
+                )
+            },
+        )
+        val begun = PairingController(alertChannel, identity, InMemoryPairedDeviceStore())
+            .begin("host", 47840)
+
+        assertEquals(
+            BeginResult.Failure(PairingFailureCause.Expired.wireReason),
+            begun,
+        )
     }
 
     @Test

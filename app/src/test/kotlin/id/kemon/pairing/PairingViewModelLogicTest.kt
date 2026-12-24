@@ -91,6 +91,53 @@ class PairingViewModelLogicTest {
         assertEquals(PairingQrOutcome.InvalidQr, PairingQrOutcome.forRaw("kemon://pair?v=x"))
     }
 
+    // --- Failure-cause mapping (manual session: raw SSL dump reached Devices) ---
+
+    @Test
+    fun `ssl alert maps to expired not a raw exception dump`() {
+        // Screenshot evidence: TLSV1_ALERT_ACCESS_DENIED reached Devices raw.
+        val cause = PairingFailureCause.classify(
+            "Read error: ssl=0xb4000074db375908: Failure in SSL library, usually a " +
+                "protocol error error:10000419:SSL routines:OPENSSL_internal:TLSV1_ALERT_ACCESS_DENIED",
+        )
+        assertEquals(PairingFailureCause.Expired, cause)
+    }
+
+    @Test
+    fun `wire reasons map to their human causes`() {
+        assertEquals(PairingFailureCause.Expired, PairingFailureCause.classify("attempt-expired"))
+        assertEquals(PairingFailureCause.Expired, PairingFailureCause.classify("no-open-attempt"))
+        assertEquals(PairingFailureCause.Rejected, PairingFailureCause.classify("wrong-value"))
+        assertEquals(PairingFailureCause.Rejected, PairingFailureCause.classify("too-many-attempts"))
+        assertEquals(PairingFailureCause.Mismatch, PairingFailureCause.classify("verification-value-mismatch"))
+        assertEquals(PairingFailureCause.QrMismatch, PairingFailureCause.classify("qr-nonce-mismatch"))
+        assertEquals(PairingFailureCause.QrMismatch, PairingFailureCause.classify("qr-certificate-mismatch"))
+    }
+
+    @Test
+    fun `unknown and raw exception text maps to the generic cause`() {
+        // `connection-failed` is the unreachable wire reason by design.
+        assertEquals(PairingFailureCause.Unreachable, PairingFailureCause.classify("connection-failed"))
+        assertEquals(PairingFailureCause.Unreachable, PairingFailureCause.classify("unexpected-reply"))
+        assertEquals(PairingFailureCause.Unreachable, PairingFailureCause.classify("no-session"))
+        assertEquals(PairingFailureCause.Generic, PairingFailureCause.classify("some totally new raw dump"))
+        assertEquals(PairingFailureCause.Generic, PairingFailureCause.classify(null))
+    }
+
+    @Test
+    fun `unreachable agent causes map to unreachable`() {
+        // Connect/read failures against a dead or absent agent.
+        assertEquals(PairingFailureCause.Unreachable, PairingFailureCause.fromThrowable(
+            java.net.ConnectException("Connection refused"),
+        ))
+        assertEquals(PairingFailureCause.Unreachable, PairingFailureCause.fromThrowable(
+            java.net.SocketTimeoutException("failed to connect"),
+        ))
+        assertEquals(PairingFailureCause.Unreachable, PairingFailureCause.fromThrowable(
+            java.net.UnknownHostException("192.168.1.20"),
+        ))
+    }
+
     @Test
     fun `cancel keeps the deadline out of the state and ends the flow`() {
         val cancelled = PairingViewModelLogic.onCancelled()
