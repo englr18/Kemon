@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -131,6 +132,16 @@ fun TouchpadScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                // Issue #21 manual-AC fix: with adjustResize on the activity,
+                // imePadding shrinks this column by the IME height while the
+                // Android keyboard is open, so the header and (in Keyboard
+                // mode) the special-key/modifier panels stay visible and
+                // reachable above it and the flexible hidden-editor area
+                // takes the remaining space. Without it the IME overlays
+                // the panels and pushes the header off-screen. Touchpad
+                // mode never shows the IME, so it is unaffected (insets
+                // are zero there).
+                .then(if (keyboardMode) Modifier.imePadding() else Modifier)
                 .padding(padding)
                 .padding(
                     horizontal = KemonDimens.PageMargin,
