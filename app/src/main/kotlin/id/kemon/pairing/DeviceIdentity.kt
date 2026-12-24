@@ -70,6 +70,20 @@ class DeviceIdentity internal constructor(
         private val encoder = Base64.getUrlEncoder().withoutPadding()
         private val decoder = Base64.getUrlDecoder()
 
+        /**
+         * Fingerprints a legacy Phone-side entry could have been keyed by:
+         * the current Phone identity (issue #19 addendum). A reinstall's old
+         * identity is gone with the cleared prefs, so only the current one
+         * can be known here.
+         */
+        fun legacyFingerprints(context: Context): List<ByteArray> {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val storedCert = prefs.getString(KEY_CERT, null) ?: return emptyList()
+            return runCatching {
+                listOf(VerificationValue.fingerprint(decoder.decode(storedCert)))
+            }.getOrDefault(emptyList())
+        }
+
         fun loadOrCreate(context: Context, displayName: String): DeviceIdentity {
             val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val storedCert = prefs.getString(KEY_CERT, null)

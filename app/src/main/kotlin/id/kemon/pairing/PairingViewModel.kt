@@ -55,7 +55,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
      * Opens the TLS connection and sends `hello` immediately when the user
      * taps a PC, so the PC can show the dialog before a code is entered.
      */
-    fun start(host: String, port: Int) {
+    fun start(host: String, port: Int, pcName: String? = null) {
         // A flow in flight owns the state; a terminal phase is retryable, so
         // a failed manual entry (FR-02) can be corrected and tried again.
         if (_state.value.phase.isFlowInFlight) return
@@ -64,7 +64,12 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         _state.value = PairingUiState(PairingPhase.Connecting)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val active = PairingController(TlsControlChannel(identity.sslContext()), identity, store)
+                val active = PairingController(
+                    TlsControlChannel(identity.sslContext()),
+                    identity,
+                    store,
+                    pcName = pcName,
+                )
                 val begin = runCatching { active.begin(host, port) }
                     .getOrElse { BeginResult.Failure(it.message ?: "connection-failed") }
                 if (begin is BeginResult.Started) controller = active

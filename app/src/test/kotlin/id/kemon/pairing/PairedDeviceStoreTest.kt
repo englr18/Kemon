@@ -70,6 +70,106 @@ class PairedDeviceStoreTest {
         assertEquals("Pixel 8", store.findByDeviceId(ByteArray(32) { 2 })?.displayName)
     }
 
+    // --- Issue #19 addendum: Phone-side key is the PC fingerprint ---
+
+    private fun pcDevice(
+        pcByte: Byte,
+        name: String,
+        renameTo: String? = null,
+    ) = PairedDevice(
+        deviceId = ByteArray(32) { pcByte },
+        displayName = renameTo ?: name,
+        pcFp = ByteArray(32) { pcByte },
+        movementKey = ByteArray(32) { 8 },
+        createdAtMs = 1_000L,
+        host = "192.168.1.20",
+        port = 47840,
+    )
+
+    @Test
+    fun `two pcs coexist in the phone store`() {
+        // Pairing a second PC must never overwrite the first PC's entry:
+        // the Phone-side key is each PC's fingerprint, not the Phone's.
+        val store = InMemoryPairedDeviceStore()
+        store.save(pcDevice(11, "Living Room PC"))
+        store.save(pcDevice(22, "Office PC"))
+
+        assertEquals(2, store.all().size)
+        assertEquals(
+            "Living Room PC",
+            store.findByDeviceId(ByteArray(32) { 11 })?.displayName,
+        )
+        assertEquals(
+            "Office PC",
+            store.findByDeviceId(ByteArray(32) { 22 })?.displayName,
+        )
+    }
+
+    @Test
+    fun `a legacy entry keyed by the phone fingerprint migrates to its pc fingerprint`() {
+        // Entries saved before the fix carry deviceId == the Phone's
+        // fingerprint and often the Phone's own name. On load they must
+        // re-key to pcFp, keep keys/address/created, and keep only a
+        // plausible owner rename (a name that is not the Phone's own).
+        val phoneFp = ByteArray(32) { 3 }
+        val pcFp = ByteArray(32) { 9 }
+        val legacy = PairedDevice(
+            deviceId = phoneFp,
+            displayName = "SM-A23",
+            pcFp = pcFp,
+            movementKey = ByteArray(32) { 8 },
+            createdAtMs = 5_000L,
+            host = "192.168.1.20",
+            port = 47840,
+            lastUsedAtMs = 7_000L,
+        )
+
+        val migrated = migrateLegacyEntry(
+            legacy,
+            phoneFingerprints = listOf(phoneFp),
+            phoneName = "SM-A23",
+        )
+
+        assertEquals(pcFp.asList(), migrated.deviceId.asList())
+        assertEquals(pcFp.asList(), migrated.pcFp.asList())
+        assertEquals(ByteArray(32) { 8 }.asList(), migrated.movementKey.asList())
+        assertEquals("192.168.1.20", migrated.host)
+        assertEquals(47840, migrated.port)
+        assertEquals(5_000L, migrated.createdAtMs)
+        assertEquals(7_000L, migrated.lastUsedAtMs)
+        // The Phone's own name was never a PC name: fall back to the address.
+        assertEquals("192.168.1.20", migrated.displayName)
+    }
+
+    @Test
+    fun `migration keeps an owner rename that is not the phone name`() {
+        val phoneFp = ByteArray(32) { 3 }
+        val legacy = pcDevice(9, "SM-A23", renameTo = "Workshop PC").copy(
+            deviceId = phoneFp,
+        )
+
+        val migrated = migrateLegacyEntry(
+            legacy,
+            phoneFingerprints = listOf(phoneFp),
+            phoneName = "SM-A23",
+        )
+
+        assertEquals("Workshop PC", migrated.displayName)
+        assertEquals(ByteArray(32) { 9 }.asList(), migrated.deviceId.asList())
+    }
+
+    @Test
+    fun `migration is a no-op for entries already keyed by their pc`() {
+        val current = pcDevice(9, "Living Room PC")
+        val migrated = migrateLegacyEntry(
+            current,
+            phoneFingerprints = listOf(ByteArray(32) { 3 }),
+        )
+
+        assertEquals(current, migrated.copy(deviceId = current.deviceId))
+        assertEquals("Living Room PC", migrated.displayName)
+    }
+
     @Test
     fun `revocation removes the device but allows pairing again with a fresh attempt`() {
         val store = InMemoryPairedDeviceStore()

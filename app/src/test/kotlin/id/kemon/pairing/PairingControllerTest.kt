@@ -71,8 +71,13 @@ class PairingControllerTest {
 
         assertTrue(result is PairingResult.Success)
         val device = (result as PairingResult.Success).device
-        assertEquals(identity.fingerprint.asList(), device.deviceId.asList())
+        // Issue #19 addendum: on the Phone the entry represents the PC, so
+        // it is keyed by the PC fingerprint and named after the PC — never
+        // the Phone's own fingerprint or name.
+        assertEquals(pcFp.asList(), device.deviceId.asList())
         assertEquals(pcFp.asList(), device.pcFp.asList())
+        // No advertised name on this path: the pairing host is the default.
+        assertEquals("host", device.displayName)
         assertEquals(99L, device.createdAtMs)
         // FR-04: the pairing address is cached as the last-known address.
         assertEquals("host", device.host)
@@ -132,6 +137,76 @@ class PairingControllerTest {
         assertEquals(
             SubmitResult.Failure("qr-certificate-mismatch"),
             fpController.submit(expected, null, ByteArray(32) { 9 }),
+        )
+    }
+
+    @Test
+    fun `pairing saves the advertised pc name when one is known`() {
+        // Issue #19 addendum: discovered pairing knows the advertised PC
+        // name; that PC-side name becomes the Phone-side default Display
+        // Name (still independently renameable in A9).
+        val store = InMemoryPairedDeviceStore()
+        val channel = FakeChannel(pcCert, listOf(offer(), accepted(), success()))
+        val controller = PairingController(
+            channel,
+            identity,
+            store,
+            clock = { 7L },
+            pcName = "Living Room PC",
+        )
+
+        controller.begin("192.168.1.20", 47840)
+        assertEquals(SubmitResult.Accepted, controller.submit(expected))
+        val device = (controller.waitForConfirmation() as PairingResult.Success).device
+
+        assertEquals("Living Room PC", device.displayName)
+        assertEquals(pcFp.asList(), device.deviceId.asList())
+    }
+
+    @Test
+    fun `two pcs pair into one phone store without overwriting each other`() {
+        // Issue #19 addendum: the old key (the Phone fingerprint) made the
+        // second PC replace the first; keyed by pcFp both entries survive.
+        val store = InMemoryPairedDeviceStore()
+        val otherCert = "other-pc-cert".toByteArray()
+        val otherFp = VerificationValue.fingerprint(otherCert)
+        val otherNonce = ByteArray(16) { (it * 3).toByte() }
+        val otherOffer = ControlMessage.Offer(
+            ControlMessage.PROTOCOL_VERSION,
+            Base64.getEncoder().encodeToString(otherNonce),
+        )
+        val otherExpected = VerificationValue.derive(otherFp, identity.fingerprint, otherNonce)
+
+        val first = PairingController(
+            FakeChannel(pcCert, listOf(offer(), accepted(), success())),
+            identity,
+            store,
+            clock = { 1L },
+            pcName = "Living Room PC",
+        )
+        first.begin("192.168.1.20", 47840)
+        assertEquals(SubmitResult.Accepted, first.submit(expected))
+        assertTrue(first.waitForConfirmation() is PairingResult.Success)
+
+        val second = PairingController(
+            FakeChannel(otherCert, listOf(otherOffer, accepted(), success())),
+            identity,
+            store,
+            clock = { 2L },
+            pcName = "Office PC",
+        )
+        second.begin("192.168.1.21", 47840)
+        assertEquals(SubmitResult.Accepted, second.submit(otherExpected))
+        assertTrue(second.waitForConfirmation() is PairingResult.Success)
+
+        assertEquals(2, store.all().size)
+        assertEquals(
+            "Living Room PC",
+            store.findByDeviceId(pcFp)?.displayName,
+        )
+        assertEquals(
+            "Office PC",
+            store.findByDeviceId(otherFp)?.displayName,
         )
     }
 

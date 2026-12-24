@@ -5,7 +5,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 
-/** A durable authorization bound to the Phone's Device Identity. */
+/**
+ * A durable authorization for one PC, stored on the Phone.
+ *
+ * On the Phone a Paired Device entry represents a PC: [deviceId] is the PC's
+ * certificate fingerprint (the same bytes as [pcFp]), and [displayName] is
+ * the Phone-side cosmetic label for that PC — the PC's advertised name by
+ * default, independently renameable in A9. (Entries saved by older versions
+ * were keyed by the Phone's own fingerprint under the Phone's own name;
+ * [migrateLegacyEntry] re-keys them on load.)
+ */
 data class PairedDevice(
     val deviceId: ByteArray,
     val displayName: String,
@@ -19,6 +28,36 @@ data class PairedDevice(
     val lastUsedAtMs: Long? = null,
 ) {
     val idHex: String get() = deviceId.idHexString()
+}
+
+/**
+ * Re-keys a pre-fix Phone-side entry (issue #19 addendum). Such entries were
+ * saved with `deviceId` == the Phone's fingerprint and the Phone's own name
+ * (e.g. "SM-A23"), and every PC overwrote the same slot. An entry whose
+ * [PairedDevice.deviceId] matches one of [phoneFingerprints] (the current
+ * Phone identity plus any earlier reinstall identities — see
+ * [PairedDeviceStore.migrateLegacyEntries]) is re-keyed to its [pcFp]; its
+ * movement key, cached address, and timestamps survive untouched. The
+ * Display Name survives only when it is not the Phone's own name (an owner
+ * A9 rename is kept); otherwise it falls back to the cached host, then the
+ * PC fingerprint prefix. Entries already keyed by their PC pass through.
+ */
+fun migrateLegacyEntry(
+    device: PairedDevice,
+    phoneFingerprints: List<ByteArray>,
+    phoneName: String = phoneDisplayName(),
+): PairedDevice {
+    val legacy = phoneFingerprints.any { it.contentEquals(device.deviceId) } &&
+        !device.deviceId.contentEquals(device.pcFp)
+    if (!legacy) return device
+    val ownName = device.displayName.trim()
+    val displayName = if (ownName.isEmpty() || ownName == phoneName) {
+        device.host?.takeIf { it.isNotBlank() }
+            ?: "PC " + device.pcFp.idHexString().take(8)
+    } else {
+        device.displayName
+    }
+    return device.copy(deviceId = device.pcFp, displayName = displayName)
 }
 
 /** The one hex encoding of a Device Identity (issue #19, A9 route/saved state). */
@@ -35,12 +74,21 @@ fun String?.hexToByteArrayOrNull(): ByteArray? {
     }.getOrNull()
 }
 
-/** Identity is the key; a Display Name never selects or replaces an entry. */
+/**
+ * The PC fingerprint is the key on the Phone side; a Display Name never
+ * selects or replaces an entry. [migrateLegacyEntries] re-keys pre-fix
+ * entries (keyed by the Phone's fingerprint) on load — see
+ * [migrateLegacyEntry] for the exact rules. The default implementation is
+ * a no-op for stores that never held legacy entries (tests, in-memory).
+ */
 interface PairedDeviceStore {
     fun all(): List<PairedDevice>
     fun findByDeviceId(deviceId: ByteArray): PairedDevice?
     fun save(device: PairedDevice)
     fun revoke(deviceId: ByteArray)
+
+    /** Re-keys legacy entries in place; called once per store load. */
+    fun migrateLegacyEntries() = Unit
 
     /**
      * FR-11: rename the entry bound to [deviceId] on this side only. The
@@ -87,18 +135,26 @@ internal object PairedDeviceJson {
     }
 
     /** Returns null for any entry this version cannot use. */
-    fun fromJson(json: JSONObject): PairedDevice? = runCatching {
-        PairedDevice(
-            deviceId = decoder.decode(json.getString("deviceId")),
-            displayName = json.getString("displayName"),
-            pcFp = decoder.decode(json.getString("pcFp")),
-            movementKey = decoder.decode(json.getString("movementKey")),
-            createdAtMs = json.getLong("createdAtMs"),
-            host = json.optStringOrNull("host"),
-            port = json.optLongOrNull("port")?.toInt(),
-            lastUsedAtMs = json.optLongOrNull("lastUsedAtMs"),
-        )
-    }.getOrNull()
+    fun fromJson(json: JSONObject): PairedDevice? = fromJson(json, migration = null)
+
+    /**
+     * [migration] applies the pre-fix re-keying ([migrateLegacyEntry]) with
+     * the Phone fingerprints known at load time; null means no migration.
+     */
+    fun fromJson(json: JSONObject, migration: ((PairedDevice) -> PairedDevice)?): PairedDevice? =
+        runCatching {
+            val legacy = PairedDevice(
+                deviceId = decoder.decode(json.getString("deviceId")),
+                displayName = json.getString("displayName"),
+                pcFp = decoder.decode(json.getString("pcFp")),
+                movementKey = decoder.decode(json.getString("movementKey")),
+                createdAtMs = json.getLong("createdAtMs"),
+                host = json.optStringOrNull("host"),
+                port = json.optLongOrNull("port")?.toInt(),
+                lastUsedAtMs = json.optLongOrNull("lastUsedAtMs"),
+            )
+            migration?.invoke(legacy) ?: legacy
+        }.getOrNull()
 
     private fun JSONObject.optStringOrNull(key: String): String? =
         if (has(key)) getString(key) else null
@@ -107,16 +163,36 @@ internal object PairedDeviceJson {
         if (has(key)) getLong(key) else null
 }
 
-/** JSON-in-SharedPreferences store; survives restarts and IP/network changes. */
+/**
+ * JSON-in-SharedPreferences store; survives restarts and IP/network changes.
+ * Loads re-key pre-fix entries (see [migrateLegacyEntry]) once and persist
+ * the result, so the Phone-name entry becomes the PC-keyed entry with its
+ * keys, address, and any owner rename intact.
+ */
 class SharedPreferencesPairedDeviceStore(context: Context) : PairedDeviceStore {
     private val prefs = context.applicationContext.getSharedPreferences("kemon_paired", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
 
     override fun all(): List<PairedDevice> {
         val raw = prefs.getString(KEY, null) ?: return emptyList()
         val array = JSONArray(raw)
-        return (0 until array.length()).mapNotNull { index ->
-            PairedDeviceJson.fromJson(array.getJSONObject(index))
+        val fingerprints = DeviceIdentity.legacyFingerprints(appContext)
+        val loaded = (0 until array.length()).mapNotNull { index ->
+            PairedDeviceJson.fromJson(array.getJSONObject(index)) { legacy ->
+                migrateLegacyEntry(legacy, fingerprints)
+            }
         }
+        // Persist the re-keyed form once so later loads are a clean read.
+        // (migrateLegacyEntry is idempotent, so this converges immediately.)
+        val migrated = loaded.map { migrateLegacyEntry(it, fingerprints) }
+        if (migrated != loaded) write(migrated)
+        return loaded
+    }
+
+    override fun migrateLegacyEntries() {
+        val loaded = all()
+        val migrated = loaded.map { migrateLegacyEntry(it, DeviceIdentity.legacyFingerprints(appContext)) }
+        if (migrated != loaded) write(migrated)
     }
 
     override fun findByDeviceId(deviceId: ByteArray): PairedDevice? =

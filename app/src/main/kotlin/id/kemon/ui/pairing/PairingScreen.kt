@@ -64,6 +64,7 @@ import id.kemon.ui.theme.KemonTheme
 fun PairingScreen(
     host: String,
     port: Int,
+    pcName: String? = null,
     onBack: () -> Unit,
     onPaired: () -> Unit = {},
     viewModel: PairingViewModel = viewModel(),
@@ -75,7 +76,7 @@ fun PairingScreen(
 
     // Open the TLS connection and say `hello` immediately, so the PC can show
     // its dialog before the user has a code or QR to enter.
-    LaunchedEffect(host, port) { viewModel.start(host, port) }
+    LaunchedEffect(host, port, pcName) { viewModel.start(host, port, pcName) }
 
     // UX-SPEC section 5: success auto-advances to the Touchpad.
     LaunchedEffect(state.phase) {

@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
                     when (val current = screen) {
                         Screen.Devices -> DeviceListScreen(
                             onPair = { pc: DiscoveredPc ->
-                                screen = Screen.Pairing(pc.host, pc.port)
+                                screen = Screen.Pairing(pc.host, pc.port, pc.name)
                             },
                             onAddManual = { screen = Screen.Manual },
                             onOpenTouchpad = { device ->
@@ -218,6 +218,7 @@ class MainActivity : ComponentActivity() {
                             PairingScreen(
                                 host = current.host,
                                 port = current.port,
+                                pcName = current.pcName,
                                 onBack = { screen = Screen.Devices },
                                 onPaired = {
                                     // Pairing success advances to the Touchpad

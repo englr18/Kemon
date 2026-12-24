@@ -61,6 +61,13 @@ class PairingController(
     private val injector: (String) -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val pause: (Long) -> Unit = { Thread.sleep(it) },
+    /**
+     * The PC's name as known before pairing (the discovered advertised name;
+     * null for a manual address). Becomes the Phone-side default Display
+     * Name — the entry represents the PC on this Phone (issue #19 addendum).
+     * Falls back to the pairing host when unknown.
+     */
+    private val pcName: String? = null,
 ) {
     private var session: LiveSession? = null
 
@@ -142,9 +149,13 @@ class PairingController(
                 channel.send(ControlMessage.Confirm(ControlMessage.PROTOCOL_VERSION))
                 when (val reply = channel.receive()) {
                     is ControlMessage.Success -> {
+                        // Phone-side entry represents the PC: key by the PC
+                        // fingerprint, name it after the PC (issue #19
+                        // addendum). The Phone's own fingerprint still feeds
+                        // the movement key derivation below, unchanged.
                         val device = PairedDevice(
-                            deviceId = identity.fingerprint,
-                            displayName = identity.displayName,
+                            deviceId = active.pcFp,
+                            displayName = pcName?.takeIf { it.isNotBlank() } ?: host.orEmpty(),
                             pcFp = active.pcFp,
                             movementKey = VerificationValue.movementKey(
                                 active.pcFp, identity.fingerprint, active.nonce, identity.fingerprint,

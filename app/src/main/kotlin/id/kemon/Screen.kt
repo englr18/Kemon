@@ -6,7 +6,7 @@ import androidx.compose.runtime.saveable.Saver
 internal sealed interface Screen {
     data object Devices : Screen
     data object Manual : Screen
-    data class Pairing(val host: String, val port: Int) : Screen
+    data class Pairing(val host: String, val port: Int, val pcName: String? = null) : Screen
     data object Touchpad : Screen
     data class Settings(val returnToTouchpad: Boolean = false) : Screen
 
@@ -32,7 +32,7 @@ internal object ScreenSaver {
     fun encode(screen: Screen): List<Any?> = when (screen) {
         Screen.Devices -> listOf(TAG_DEVICES)
         Screen.Manual -> listOf(TAG_MANUAL)
-        is Screen.Pairing -> listOf(TAG_PAIRING, screen.host, screen.port)
+        is Screen.Pairing -> listOf(TAG_PAIRING, screen.host, screen.port, screen.pcName)
         Screen.Touchpad -> listOf(TAG_TOUCHPAD)
         is Screen.Settings -> listOf(TAG_SETTINGS, screen.returnToTouchpad)
         is Screen.PcDetails -> listOf(TAG_PC_DETAILS, screen.deviceIdHex)
@@ -45,7 +45,8 @@ internal object ScreenSaver {
         TAG_PAIRING -> {
             val host = saved.getOrNull(1) as? String
             val port = saved.getOrNull(2) as? Int
-            if (host != null && port != null) Screen.Pairing(host, port) else Screen.Devices
+            val pcName = saved.getOrNull(3) as? String
+            if (host != null && port != null) Screen.Pairing(host, port, pcName) else Screen.Devices
         }
         TAG_SETTINGS -> Screen.Settings(
             returnToTouchpad = saved.getOrNull(1) as? Boolean ?: false,
