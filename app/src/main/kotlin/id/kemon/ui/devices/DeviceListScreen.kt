@@ -137,19 +137,44 @@ fun DeviceListScreen(
                 title = stringResource(R.string.devices_section_discovered),
                 trailing = stringResource(R.string.mdns_active),
             )
-            KemonButton(
-                text = stringResource(R.string.manual_add),
-                onClick = onAddManual,
-                variant = KemonButtonVariant.Secondary,
-                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (discovered.isEmpty()) {
+            if (paired.isEmpty() && discovered.isEmpty()) {
+                // Nothing paired and nothing discovered: the full
+                // causes-plus-Retry empty state (issue #19 screenshot
+                // review). Add manually follows its copy below.
                 EmptyState(
                     error = state.discoveryError,
                     onRetry = { viewModel.retryDiscovery() },
                 )
+                KemonButton(
+                    text = stringResource(R.string.manual_add),
+                    onClick = onAddManual,
+                    variant = KemonButtonVariant.Secondary,
+                    leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (discovered.isEmpty()) {
+                // A Paired Device exists: a quiet muted line, not the full
+                // empty state. Add manually still follows its copy below.
+                Text(
+                    text = stringResource(R.string.devices_no_discovered),
+                    style = KemonTheme.typography.bodyMedium,
+                    color = KemonTheme.colors.onSurfaceVariant,
+                )
+                KemonButton(
+                    text = stringResource(R.string.manual_add),
+                    onClick = onAddManual,
+                    variant = KemonButtonVariant.Secondary,
+                    leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } else {
+                KemonButton(
+                    text = stringResource(R.string.manual_add),
+                    onClick = onAddManual,
+                    variant = KemonButtonVariant.Secondary,
+                    leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 discovered.forEach { entry -> DiscoveredDeviceRow(entry, onPair) }
                 // Issue #19 review fix: a discovery error stays visible (with
                 // Retry) even beside a stale discovered row, instead of
@@ -355,10 +380,14 @@ private fun PairedDeviceRow(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
+                // Issue #19 screenshot review: ONE presence indicator (the
+                // leading status dot) and a single-line address subtitle —
+                // the dot next to the name plus a badge duplicated it.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
                 ) {
+                    KemonPresenceDot(status = status, contentDescription = statusLabel)
                     Text(
                         text = entry.pc.name,
                         style = type.titleMedium,
@@ -366,7 +395,6 @@ private fun PairedDeviceRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    KemonPresenceDot(status = status, contentDescription = statusLabel)
                 }
                 val subtitle = if (entry.pc.host.isNotBlank() && entry.pc.port > 0) {
                     "${entry.pc.host}:${entry.pc.port} · v${entry.pc.protocolVersion}"
@@ -378,10 +406,11 @@ private fun PairedDeviceRow(
                         text = subtitle,
                         style = type.monoSmall,
                         color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            KemonStatusBadge(status = status, label = statusLabel)
             Spacer(Modifier.width(KemonDimens.GutterSm))
             Box {
                 KemonIconButton(

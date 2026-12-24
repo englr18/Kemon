@@ -15,6 +15,8 @@
     <!-- Issue #19: A2 empty / no-Wi-Fi states. -->
     <string name="no_pcs_found">No PCs found yet. Check that this Phone and the PC are on the same Wi-Fi, the Kemon agent is running, and router client isolation is off.</string>
     <string name="no_pcs_hint">You can also add the PC manually below.</string>
+    <!-- Issue #19 (screenshot review): muted Discovered-empty line when a Paired Device exists. -->
+    <string name="devices_no_discovered">Nothing else on this Wi-Fi right now.</string>
     <string name="devices_retry">Retry</string>
     <string name="devices_no_wifi_hint">No Wi-Fi connection. Connect to the same Wi-Fi as the PC, then retry.</string>
     <string name="devices_wifi_settings">Open Wi-Fi settings</string>

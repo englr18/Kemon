@@ -15,6 +15,8 @@
     <!-- Issue #19: keadaan kosong / tanpa Wi-Fi di A2. -->
     <string name="no_pcs_found">Belum ada PC ditemukan. Pastikan HP dan PC di Wi-Fi yang sama, aplikasi Kemon berjalan, dan isolasi klien router mati.</string>
     <string name="no_pcs_hint">Anda juga dapat menambahkan PC manual di bawah.</string>
+    <!-- Issue #19 (screenshot review): baris redup saat Ditemukan kosong dan ada PC berpasangan. -->
+    <string name="devices_no_discovered">Tidak ada PC lain di Wi-Fi ini saat ini.</string>
     <string name="devices_retry">Coba lagi</string>
     <string name="devices_no_wifi_hint">Tidak ada koneksi Wi-Fi. Sambungkan ke Wi-Fi yang sama dengan PC, lalu coba lagi.</string>
     <string name="devices_wifi_settings">Buka pengaturan Wi-Fi</string>
