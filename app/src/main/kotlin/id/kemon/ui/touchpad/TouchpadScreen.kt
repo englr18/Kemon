@@ -677,18 +677,25 @@ private fun KeyboardArea(
                     keyboardType = KeyboardType.Text,
                     // Q36: the IME's own Enter (including its editor-action
                     // form) is the FR-08 Enter key code — see onImeEnter.
-                    // ImeAction.Send (labelled with the return/Enter
-                    // affordance) rather than ImeAction.Done: the key sends
-                    // Enter, so a "Done" label would mislead.
-                    imeAction = ImeAction.Send,
+                    // ImeAction.Default: let the keyboard decide what the
+                    // action key shows (on owned-keyboard testing, the
+                    // explicit Done and Send actions rendered as the text
+                    // labels "Done"/"Send" — both misleading for a key that
+                    // sends Enter). With singleLine = true above, the IME
+                    // delivers an editor action instead of inserting a
+                    // literal newline into the mirror.
+                    imeAction = ImeAction.Default,
                 ),
                 // Q36: both Enter paths — the hardware/editor-action key
                 // (.onKeyEvent) and the IME's own action button
                 // (keyboardActions) — send the FR-08 Enter code with armed
                 // modifiers applied and one-shots consumed, never a literal
-                // newline.
+                // newline. ImeAction.Default is never sent to a named
+                // callback: the IME resolves it (to Done, typically) and
+                // reports that action, so onAny catches whichever action
+                // fires and routes it to onImeEnter.
                 keyboardActions = KeyboardActions(
-                    onSend = { if (connected) onImeEnter() },
+                    onAny = { if (connected) onImeEnter() },
                 ),
                 modifier = Modifier
                     .onKeyEvent { event ->
