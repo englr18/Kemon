@@ -22,11 +22,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import id.kemon.connection.ManualTarget
+import id.kemon.connection.ManualTargetRouter
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.input.Modifier as KeyboardModifier
 import id.kemon.input.ModifierKeys
 import id.kemon.input.ModifierState
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
+import id.kemon.pairing.idHexString
 import id.kemon.session.NotificationPermissionPrompt
 import id.kemon.session.SessionLaunchPlanner
 import id.kemon.session.SessionService
@@ -34,6 +37,7 @@ import id.kemon.session.SharedPreferencesSessionSuppression
 import id.kemon.ui.devices.DeviceListScreen
 import id.kemon.ui.devices.DeviceListViewModel
 import id.kemon.ui.devices.ManualConnectionScreen
+import id.kemon.ui.devices.PcDetailsScreen
 import id.kemon.ui.pairing.PairingScreen
 import id.kemon.ui.settings.SettingsScreen
 import id.kemon.ui.theme.KemonTheme
@@ -169,6 +173,9 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Touchpad
                             },
                             onSessionConnect = { promptNotificationsOnce() },
+                            onOpenPcDetails = { device ->
+                                screen = Screen.PcDetails(device.deviceId.idHexString())
+                            },
                             viewModel = deviceListViewModel,
                         )
 
@@ -176,9 +183,40 @@ class MainActivity : ComponentActivity() {
                             BackHandler { screen = Screen.Devices }
                             ManualConnectionScreen(
                                 onBack = { screen = Screen.Devices },
+                                probe = { pc ->
+                                    // A3 unreachable guidance (issue #19): a
+                                    // plain TCP connect tells us whether
+                                    // anything listens at the typed address,
+                                    // before any Pairing traffic.
+                                    runCatching {
+                                        java.net.Socket().use { socket ->
+                                            socket.connect(
+                                                java.net.InetSocketAddress(pc.host, pc.port),
+                                                MANUAL_PROBE_TIMEOUT_MS,
+                                            )
+                                        }
+                                        true
+                                    }.getOrDefault(false)
+                                },
                                 onConnect = { pc ->
                                     deviceListViewModel.upsertManual(pc)
-                                    screen = Screen.Pairing(pc.host, pc.port)
+                                    // UX-SPEC A3 (Q12/Q16): an already-paired
+                                    // PC goes to Touchpad (explicit Connect);
+                                    // an unpaired one goes to Pairing.
+                                    when (
+                                        val target = ManualTargetRouter.route(
+                                            pc,
+                                            pairedStore.all(),
+                                        )
+                                    ) {
+                                        is ManualTarget.Touchpad -> {
+                                            SessionService.connect(this@MainActivity)
+                                            promptNotificationsOnce()
+                                            screen = Screen.Touchpad
+                                        }
+                                        is ManualTarget.Pairing ->
+                                            screen = Screen.Pairing(pc.host, pc.port)
+                                    }
                                 },
                             )
                         }
@@ -230,9 +268,23 @@ class MainActivity : ComponentActivity() {
                             BackHandler(onBack = back)
                             SettingsScreen(onBack = back)
                         }
+
+                        is Screen.PcDetails -> {
+                            BackHandler { screen = Screen.Devices }
+                            PcDetailsScreen(
+                                deviceIdHex = current.deviceIdHex,
+                                onBack = { screen = Screen.Devices },
+                                onRemoved = { screen = Screen.Devices },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    companion object {
+        /** A3 reachability probe timeout (issue #19). */
+        private const val MANUAL_PROBE_TIMEOUT_MS = 3_000
     }
 }

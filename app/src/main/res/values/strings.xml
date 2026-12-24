@@ -5,14 +5,38 @@
     <string name="app_subtitle">Local Wi-Fi · 5 GHz</string>
     <string name="available_on_wifi">Available on Wi-Fi</string>
     <string name="mdns_active">mDNS active</string>
-    <string name="no_pcs_found">No PCs found yet</string>
-    <string name="no_pcs_hint">Make sure the agent is running on the same Wi-Fi network.</string>
+    <!-- Issue #19 (UX-SPEC A2): the two Devices sections. -->
+    <string name="devices_section_paired">Paired</string>
+    <string name="devices_section_discovered">Discovered on Wi-Fi</string>
+    <string name="devices_paired_hint">Tap to connect. The per-PC menu opens details.</string>
+    <string name="devices_menu_details">Details</string>
+    <string name="devices_menu_close">Close</string>
+    <string name="devices_menu_label">%1$s options</string>
+    <!-- Issue #19: A2 empty / no-Wi-Fi states. -->
+    <string name="no_pcs_found">No PCs found yet. Check that this Phone and the PC are on the same Wi-Fi, the Kemon agent is running, and router client isolation is off.</string>
+    <string name="no_pcs_hint">You can also add the PC manually below.</string>
+    <string name="devices_retry">Retry</string>
+    <string name="devices_no_wifi_hint">No Wi-Fi connection. Connect to the same Wi-Fi as the PC, then retry.</string>
+    <string name="devices_wifi_settings">Open Wi-Fi settings</string>
     <string name="discovery_error">Discovery error: %1$s</string>
     <string name="status_online">Online</string>
     <string name="status_offline">Offline</string>
 
     <!-- FR-03 Pairing -->
     <string name="pair_device">Pair device</string>
+    <!-- Issue #19: per-PC details (A9). -->
+    <string name="pc_details_title">PC details</string>
+    <string name="pc_details_display_name">Display name</string>
+    <string name="pc_details_address">Address</string>
+    <string name="pc_details_last_connected">Last connected</string>
+    <string name="pc_details_never_connected">Never connected</string>
+    <string name="pc_details_save_name">Save name</string>
+    <string name="pc_details_remove">Remove this PC</string>
+    <string name="pc_details_remove_title">Remove this PC?</string>
+    <string name="pc_details_remove_body">This PC will be removed from this Phone and the connection will close. You can pair again later.</string>
+    <string name="pc_details_cancel">Cancel</string>
+    <string name="pc_details_not_found">This PC is no longer paired.</string>
+    <string name="pc_details_name_too_long">Names can be at most 64 characters.</string>
     <string name="pairing_title">Pair with PC</string>
     <string name="pairing_subtitle">Open pairing on the PC, then scan its QR or enter the code.</string>
     <string name="pairing_qr_tab">Scan QR</string>
@@ -43,6 +67,8 @@
     <string name="manual_host_not_ip">Enter a numeric IPv4 address, like 192.168.1.20.</string>
     <string name="manual_port_blank">Enter the agent port.</string>
     <string name="manual_port_range">The port is between 1 and 65535.</string>
+    <!-- Issue #19 (UX-SPEC A3): an unreachable manual address. -->
+    <string name="manual_unreachable">Could not reach that address. Check the IP address, port, and that the PC firewall allows Kemon.</string>
 
     <!-- FR-04 Session / automatic reconnect -->
     <string name="session_channel_name">Session</string>
@@ -100,23 +126,9 @@
     <string name="keyboard_key_shift_latched">Shift latched</string>
     <string name="keyboard_key_win_latched">Win latched</string>
 
-    <!-- Settings (1.0 subset: FR-05 inversion, FR-11 devices) -->
+    <!-- Settings (1.0 subset: FR-05 inversion only, issue #19/Q22) -->
     <string name="settings_title">Settings</string>
     <string name="settings_touchpad_section">Touchpad &amp; cursor</string>
     <string name="settings_reverse_scroll">Reverse scroll direction</string>
     <string name="settings_reverse_scroll_desc">Natural two-finger scrolling</string>
-
-    <!-- FR-11 Paired devices -->
-    <string name="settings_paired_section">Paired devices</string>
-    <string name="settings_no_paired_devices">No paired devices yet. Pair a PC from the device list.</string>
-    <string name="settings_connected">Connected</string>
-    <string name="settings_device_identity">ID %1$s</string>
-    <string name="settings_rename_label">Display name</string>
-    <string name="settings_rename_action">Rename</string>
-    <string name="settings_rename_save">Save name</string>
-    <string name="settings_rename_cancel">Cancel rename</string>
-    <string name="settings_revoke_action">Revoke</string>
-    <string name="settings_revoke_cancel">Cancel</string>
-    <string name="settings_revoke_confirm_title">Revoke this paired device?</string>
-    <string name="settings_revoke_confirm_body">“%1$s” will be removed on this Phone and on the PC, and its connection will end immediately. The PC can be paired again later with a fresh code.</string>
 </resources>

@@ -1,5 +1,6 @@
 package id.kemon.discovery
 
+import id.kemon.pairing.PairedDevice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -106,6 +107,92 @@ class DeviceListStateTest {
         val entry = state.devices().single()
         assertEquals("Living Room PC", entry.pc.name)
         assertEquals("id-1", entry.pc.instanceId)
+    }
+
+    // --- Issue #19: A2 two sections ---
+
+    private fun pairedDevice(
+        name: String,
+        id: Byte = 3,
+        host: String? = "192.168.1.20",
+        port: Int? = 47840,
+        lastUsedAtMs: Long? = null,
+        createdAtMs: Long = 1_000L,
+    ) = PairedDevice(
+        deviceId = ByteArray(32) { id },
+        displayName = name,
+        pcFp = ByteArray(32) { 7 },
+        movementKey = ByteArray(32) { 8 },
+        createdAtMs = createdAtMs,
+        host = host,
+        port = port,
+        lastUsedAtMs = lastUsedAtMs,
+    )
+
+    @Test
+    fun `paired devices appear offline when nothing is discovered`() {
+        val state = DeviceListState().applyPaired(listOf(pairedDevice("Living Room PC")))
+
+        val paired = state.paired()
+        assertEquals(1, paired.size)
+        assertEquals("Living Room PC", paired.single().pc.name)
+        assertFalse(paired.single().isOnline)
+        assertTrue(state.discovered().isEmpty())
+        assertEquals(paired, state.devices())
+    }
+
+    @Test
+    fun `a discovered paired pc appears once under paired and never under discovered`() {
+        val state = DeviceListState()
+            .applyPaired(listOf(pairedDevice("Stored name", lastUsedAtMs = 5_000L)))
+            .upsert(pc("id-1", "Advertised name"))
+
+        val paired = state.paired()
+        assertEquals(1, paired.size)
+        assertTrue(paired.single().isOnline)
+        assertEquals("Stored name", paired.single().pc.name)
+        assertTrue(state.discovered().isEmpty())
+        assertEquals(1, state.devices().size)
+    }
+
+    @Test
+    fun `applying paired after discovery marks the row and keeps it online`() {
+        val state = DeviceListState()
+            .upsert(pc("id-1", "Advertised name"))
+            .applyPaired(listOf(pairedDevice("Stored name")))
+
+        val paired = state.paired()
+        assertEquals(1, paired.size)
+        assertTrue(paired.single().isOnline)
+        assertEquals("Stored name", paired.single().pc.name)
+        assertTrue(state.discovered().isEmpty())
+    }
+
+    @Test
+    fun `paired section is last used first including offline rows`() {
+        val state = DeviceListState().applyPaired(
+            listOf(
+                pairedDevice("Older", id = 4, host = "192.168.1.21", lastUsedAtMs = 1_000L),
+                pairedDevice("Newer", id = 5, host = "192.168.1.22", lastUsedAtMs = 9_000L),
+                pairedDevice("Never used", id = 6, host = "192.168.1.23", lastUsedAtMs = null, createdAtMs = 2_000L),
+            ),
+        )
+
+        assertEquals(
+            listOf("Newer", "Older", "Never used"),
+            state.paired().map { it.pc.name },
+        )
+    }
+
+    @Test
+    fun `discovered section holds unpaired pcs only`() {
+        val state = DeviceListState()
+            .upsert(pc("id-1", "Paired PC"))
+            .upsert(pc("id-2", "Other PC"))
+            .applyPaired(listOf(pairedDevice("Stored name")))
+
+        assertEquals(listOf("Stored name"), state.paired().map { it.pc.name })
+        assertEquals(listOf("Other PC"), state.discovered().map { it.pc.name })
     }
 
     @Test

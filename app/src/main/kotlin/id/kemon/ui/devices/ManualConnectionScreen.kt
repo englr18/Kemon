@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,21 +39,34 @@ import id.kemon.ui.components.KemonCardVariant
 import id.kemon.ui.components.KemonIconButton
 import id.kemon.ui.theme.KemonDimens
 import id.kemon.ui.theme.KemonTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * FR-02 manual connection: the documented fallback for when the router blocks
  * mDNS, including AP-isolated networks with blocked multicast. The user types
- * the PC's IPv4 address and the agent port; a valid entry goes into the same
- * Pairing flow as a discovered PC (one PC confirmation, six-digit code or QR).
+ * the PC's IPv4 address and the agent port; a valid entry routes via
+ * [onConnect] — to Pairing for an unpaired PC, or to Touchpad for an
+ * already-paired one (UX-SPEC A3, issue #19). An unreachable address shows
+ * check-IP/port/firewall guidance instead of a generic pairing error.
+ *
+ * [probe] does that reachability check off the UI thread: it returns true
+ * when the address answers, so the caller can route without navigating to a
+ * pairing error. The default probe says reachable (preserving the old flow).
  */
 @Composable
 fun ManualConnectionScreen(
     onBack: () -> Unit,
     onConnect: (ManualPc) -> Unit,
+    probe: suspend (ManualPc) -> Boolean = { true },
 ) {
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf(ManualPc.DEFAULT_PORT.toString()) }
     var submitted by remember { mutableStateOf(false) }
+    var unreachable by remember { mutableStateOf(false) }
+    var probing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val parsed = ManualConnectionParser.parse(host, port)
 
@@ -145,13 +159,39 @@ fun ManualConnectionScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                if (unreachable) {
+                    Text(
+                        text = stringResource(R.string.manual_unreachable),
+                        style = KemonTheme.typography.bodyMedium,
+                        color = KemonTheme.colors.error,
+                    )
+                }
+
                 KemonButton(
                     text = stringResource(R.string.pairing_connect),
                     onClick = {
                         submitted = true
+                        unreachable = false
                         val valid = parsed as? ManualConnectionParseResult.Valid
-                        if (valid != null) onConnect(valid.pc)
+                        if (valid != null && !probing) {
+                            probing = true
+                            scope.launch {
+                                val reachable = withContext(Dispatchers.IO) {
+                                    runCatching { probe(valid.pc) }.getOrDefault(false)
+                                }
+                                probing = false
+                                if (reachable) {
+                                    onConnect(valid.pc)
+                                } else {
+                                    // A3: an unreachable manual target shows
+                                    // check-IP/port/firewall guidance instead
+                                    // of a generic pairing error.
+                                    unreachable = true
+                                }
+                            }
+                        }
                     },
+                    enabled = !probing,
                     variant = KemonButtonVariant.Primary,
                     leadingIcon = {
                         Icon(Icons.Filled.Lan, contentDescription = null)

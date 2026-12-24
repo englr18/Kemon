@@ -30,13 +30,35 @@ class NsdDeviceDiscovery(context: Context) {
         this.onFound = onFound
         this.onLost = onLost
         this.onError = onError
-        started = true
+        startListeners()
+    }
+
+    /**
+     * Issue #19: the A2 Retry action — restart browsing so a PC that started
+     * after this screen opened appears without relaunching the app. Keeps the
+     * current listeners; a no-op while stopped.
+     */
+    fun restart() {
+        if (!started) return
+        try {
+            @Suppress("DEPRECATION")
+            manager.stopServiceDiscovery(discoveryListener)
+        } catch (_: IllegalArgumentException) {
+            // Discovery had not actually started; restart it below regardless.
+        }
+        pending.clear()
+        started = false
+        startListeners()
+    }
+
+    private fun startListeners() {
         @Suppress("DEPRECATION") // The API 35+ overload needs API 35; minSdk is 26.
         manager.discoverServices(
             DiscoveryProtocol.SERVICE_TYPE,
             NsdManager.PROTOCOL_DNS_SD,
             discoveryListener,
         )
+        started = true
     }
 
     fun stop() {

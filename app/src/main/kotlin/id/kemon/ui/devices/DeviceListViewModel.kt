@@ -32,9 +32,18 @@ class DeviceListViewModel(application: Application) : AndroidViewModel(applicati
         _state.update { it.upsertManual(pc.host, pc.port) }
     }
 
+    /** A2 Retry (issue #19): restart discovery, clearing the last error. */
+    fun retryDiscovery() {
+        _state.update { it.withError(null) }
+        refreshPairedDevices()
+        discovery.restart()
+    }
+
     /**
-     * FR-04: refresh paired marks and last-use stamps from the store; called
-     * when the list (re)appears so returning from pairing is reflected.
+     * FR-04 / issue #19: refresh paired marks and last-use stamps from the
+     * store; called when the list (re)appears so returning from pairing is
+     * reflected. The Paired section is synthesized here even with no
+     * advertisement, so devices removed in A9 drop out on the next refresh.
      */
     fun refreshPairedDevices() {
         _state.update { it.applyPaired(pairedStore.all()) }

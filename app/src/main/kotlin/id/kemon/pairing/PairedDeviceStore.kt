@@ -21,6 +21,9 @@ data class PairedDevice(
     val idHex: String get() = deviceId.joinToString("") { "%02x".format(it) }
 }
 
+/** Hex of a Device Identity for saved state and routes (issue #19, A9). */
+fun ByteArray.idHexString(): String = joinToString("") { "%02x".format(it) }
+
 /** Identity is the key; a Display Name never selects or replaces an entry. */
 interface PairedDeviceStore {
     fun all(): List<PairedDevice>

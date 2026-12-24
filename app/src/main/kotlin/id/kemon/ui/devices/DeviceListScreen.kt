@@ -1,19 +1,30 @@
 package id.kemon.ui.devices
 
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.provider.Settings
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -34,6 +45,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.R
 import id.kemon.discovery.DeviceListEntry
 import id.kemon.discovery.DiscoveredPc
+import id.kemon.pairing.PairedDevice
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.session.BatteryOptimizations
 import id.kemon.session.SessionService
@@ -43,6 +55,7 @@ import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonCard
 import id.kemon.ui.components.KemonCardVariant
 import id.kemon.ui.components.KemonConnectionStatus
+import id.kemon.ui.components.KemonIconButton
 import id.kemon.ui.components.KemonIconTile
 import id.kemon.ui.components.KemonPresenceDot
 import id.kemon.ui.components.KemonStatusBadge
@@ -52,6 +65,10 @@ import id.kemon.ui.theme.KemonTheme
 /**
  * FR-01 device list with the Sage & Lime theme applied. Discovery is owned by
  * [DeviceListViewModel] exactly as before; only presentation changed.
+ *
+ * Issue #19 (UX-SPEC A2): two sections — **Paired** (every Paired Device,
+ * last-used first, shown even offline, row tap connects) and **Discovered**
+ * (unpaired only). The per-PC menu on a Paired row opens A9 PC details.
  */
 @Composable
 fun DeviceListScreen(
@@ -60,10 +77,12 @@ fun DeviceListScreen(
     onOpenTouchpad: () -> Unit = {},
     /** UX-SPEC review fix 11: the Devices-card Connect is a Session start too. */
     onSessionConnect: () -> Unit = {},
+    onOpenPcDetails: (PairedDevice) -> Unit = {},
     viewModel: DeviceListViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
-    val devices = state.devices()
+    val paired = state.paired()
+    val discovered = state.discovered()
     var batteryNeeded by remember { mutableStateOf(false) }
 
     // FR-04: refresh pairing marks on (re)entry, then the session card and the
@@ -90,8 +109,31 @@ fun DeviceListScreen(
             if (batteryNeeded) {
                 BatteryBanner()
             }
+
+            // A2 (Q2): Paired always lists every Paired Device when one
+            // exists — online or offline — last-used first. Tapping any
+            // Paired row opens Touchpad and connects (review fix 3); the
+            // per-PC menu opens A9.
+            if (paired.isNotEmpty()) {
+                SectionHeader(title = stringResource(R.string.devices_section_paired))
+                Text(
+                    text = stringResource(R.string.devices_paired_hint),
+                    style = KemonTheme.typography.bodyMedium,
+                    color = KemonTheme.colors.onSurfaceVariant,
+                )
+                paired.forEach { entry ->
+                    PairedDeviceRow(
+                        entry = entry,
+                        onRowTap = onOpenTouchpad,
+                        onOpenDetails = { device -> onOpenPcDetails(device) },
+                    )
+                }
+            }
+
+            // A2 (Q2): Discovered holds unpaired PCs only — a paired PC
+            // never duplicates here (its row lives under Paired above).
             SectionHeader(
-                title = stringResource(R.string.available_on_wifi),
+                title = stringResource(R.string.devices_section_discovered),
                 trailing = stringResource(R.string.mdns_active),
             )
             KemonButton(
@@ -101,10 +143,13 @@ fun DeviceListScreen(
                 leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (devices.isEmpty()) {
-                EmptyState(state.discoveryError)
+            if (discovered.isEmpty()) {
+                EmptyState(
+                    error = state.discoveryError,
+                    onRetry = { viewModel.retryDiscovery() },
+                )
             } else {
-                devices.forEach { entry -> DeviceRow(entry, onPair, onOpenTouchpad) }
+                discovered.forEach { entry -> DiscoveredDeviceRow(entry, onPair) }
             }
         }
     }
@@ -251,11 +296,116 @@ private fun SectionHeader(title: String, trailing: String? = null) {
     }
 }
 
+/**
+ * A Paired row (issue #19, review fix 3): tapping anywhere on the row opens
+ * Touchpad and connects — online or offline; the Session service owns the
+ * (re)connection, so an offline row needs no online state of its own. The
+ * per-PC menu (⋮) opens A9 PC details, available while offline too. There is
+ * no always-shown "Pair device" button on paired rows.
+ */
 @Composable
-private fun DeviceRow(
+private fun PairedDeviceRow(
+    entry: DeviceListEntry,
+    onRowTap: () -> Unit,
+    onOpenDetails: (PairedDevice) -> Unit,
+) {
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    val status = if (entry.isOnline) {
+        KemonConnectionStatus.Connected
+    } else {
+        KemonConnectionStatus.Disconnected
+    }
+    val statusLabel = stringResource(
+        if (entry.isOnline) R.string.status_online else R.string.status_offline,
+    )
+    var menuOpen by remember(entry.pc.instanceId) { mutableStateOf(false) }
+    val device = entry.pairedDevice
+
+    KemonCard(variant = KemonCardVariant.Action) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onRowTap() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+        ) {
+            KemonIconTile {
+                Icon(
+                    imageVector = Icons.Filled.DesktopWindows,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+                ) {
+                    Text(
+                        text = entry.pc.name,
+                        style = type.titleMedium,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    KemonPresenceDot(status = status, contentDescription = statusLabel)
+                }
+                val subtitle = if (entry.pc.host.isNotBlank() && entry.pc.port > 0) {
+                    "${entry.pc.host}:${entry.pc.port} · v${entry.pc.protocolVersion}"
+                } else {
+                    entry.pc.host
+                }
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = type.monoSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            KemonStatusBadge(status = status, label = statusLabel)
+            Spacer(Modifier.width(KemonDimens.GutterSm))
+            Box {
+                KemonIconButton(
+                    icon = {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = stringResource(
+                                R.string.devices_menu_label,
+                                entry.pc.name,
+                            ),
+                        )
+                    },
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(KemonDimens.MinTouchTarget),
+                )
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.devices_menu_details)) },
+                        onClick = {
+                            menuOpen = false
+                            device?.let(onOpenDetails)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.devices_menu_close)) },
+                        onClick = { menuOpen = false },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A Discovered row: tapping it starts pairing for that PC. */
+@Composable
+private fun DiscoveredDeviceRow(
     entry: DeviceListEntry,
     onPair: (DiscoveredPc) -> Unit,
-    onOpenTouchpad: () -> Unit,
 ) {
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
@@ -272,7 +422,9 @@ private fun DeviceRow(
 
     KemonCard(variant = KemonCardVariant.Action) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onPair(entry.pc) },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
         ) {
@@ -311,22 +463,24 @@ private fun DeviceRow(
             variant = KemonButtonVariant.Secondary,
             modifier = Modifier.fillMaxWidth(),
         )
-        // FR-05: a paired PC opens the touchpad; the Session service owns
-        // the (re)connection, so the entry needs no online state of its own.
-        if (entry.isPaired) {
-            KemonButton(
-                text = stringResource(R.string.touchpad_open),
-                onClick = onOpenTouchpad,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
+/**
+ * A2 empty state (issue #19): explains the likely local causes — same Wi-Fi,
+ * agent running, router client isolation / blocked mDNS — and offers Retry
+ * (restarts discovery) with Add manually already always visible above. No
+ * Wi-Fi at all links toward Wi-Fi settings instead.
+ */
 @Composable
-private fun EmptyState(error: String?) {
+private fun EmptyState(
+    error: String?,
+    onRetry: () -> Unit,
+) {
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
+    val context = LocalContext.current
+    val noWifi = remember(error) { !isWifiConnected(context) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -351,5 +505,40 @@ private fun EmptyState(error: String?) {
                 color = colors.error,
             )
         }
+        KemonButton(
+            text = stringResource(R.string.devices_retry),
+            onClick = onRetry,
+            variant = KemonButtonVariant.Secondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (noWifi) {
+            Text(
+                text = stringResource(R.string.devices_no_wifi_hint),
+                style = type.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+            KemonButton(
+                text = stringResource(R.string.devices_wifi_settings),
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_WIFI_SETTINGS),
+                        )
+                    }
+                },
+                variant = KemonButtonVariant.Secondary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
+}
+
+/** True when the Phone is on Wi-Fi (the transport mDNS discovery needs). */
+private fun isWifiConnected(context: android.content.Context): Boolean {
+    val connectivity =
+        context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return true
+    val network = connectivity.activeNetwork ?: return false
+    val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
 }

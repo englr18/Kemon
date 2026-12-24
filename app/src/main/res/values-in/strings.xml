@@ -5,11 +5,36 @@
     <string name="app_subtitle">Wi-Fi lokal · 5 GHz</string>
     <string name="available_on_wifi">Tersedia di Wi-Fi</string>
     <string name="mdns_active">mDNS aktif</string>
-    <string name="no_pcs_found">Belum ada PC ditemukan</string>
-    <string name="no_pcs_hint">Pastikan agen berjalan di jaringan Wi-Fi yang sama.</string>
+    <!-- Issue #19 (UX-SPEC A2): dua bagian Perangkat. -->
+    <string name="devices_section_paired">Sudah dipasangkan</string>
+    <string name="devices_section_discovered">Ditemukan di Wi-Fi</string>
+    <string name="devices_paired_hint">Ketuk untuk menyambung. Menu per-PC membuka detail.</string>
+    <string name="devices_menu_details">Detail</string>
+    <string name="devices_menu_close">Tutup</string>
+    <string name="devices_menu_label">Opsi %1$s</string>
+    <!-- Issue #19: keadaan kosong / tanpa Wi-Fi di A2. -->
+    <string name="no_pcs_found">Belum ada PC ditemukan. Pastikan HP dan PC di Wi-Fi yang sama, aplikasi Kemon berjalan, dan isolasi klien router mati.</string>
+    <string name="no_pcs_hint">Anda juga dapat menambahkan PC manual di bawah.</string>
+    <string name="devices_retry">Coba lagi</string>
+    <string name="devices_no_wifi_hint">Tidak ada koneksi Wi-Fi. Sambungkan ke Wi-Fi yang sama dengan PC, lalu coba lagi.</string>
+    <string name="devices_wifi_settings">Buka pengaturan Wi-Fi</string>
     <string name="discovery_error">Galat penemuan: %1$s</string>
     <string name="status_online">Daring</string>
     <string name="status_offline">Luring</string>
+
+    <!-- Issue #19: detail per-PC (A9). -->
+    <string name="pc_details_title">Detail PC</string>
+    <string name="pc_details_display_name">Nama tampilan</string>
+    <string name="pc_details_address">Alamat</string>
+    <string name="pc_details_last_connected">Terakhir terhubung</string>
+    <string name="pc_details_never_connected">Belum pernah terhubung</string>
+    <string name="pc_details_save_name">Simpan nama</string>
+    <string name="pc_details_remove">Hapus PC ini</string>
+    <string name="pc_details_remove_title">Hapus PC ini?</string>
+    <string name="pc_details_remove_body">PC ini akan dihapus dari HP ini dan koneksi akan ditutup. Anda dapat memasangkan lagi nanti.</string>
+    <string name="pc_details_cancel">Batal</string>
+    <string name="pc_details_not_found">PC ini sudah tidak dipasangkan.</string>
+    <string name="pc_details_name_too_long">Nama maksimal 64 karakter.</string>
 
     <string name="pair_device">Pasangkan perangkat</string>
     <string name="pairing_title">Pasangkan dengan PC</string>
@@ -42,6 +67,8 @@
     <string name="manual_host_not_ip">Masukkan alamat IPv4 numerik, contoh 192.168.1.20.</string>
     <string name="manual_port_blank">Masukkan porta agen.</string>
     <string name="manual_port_range">Porta antara 1 sampai 65535.</string>
+    <!-- Issue #19 (UX-SPEC A3): alamat manual tidak terjangkau. -->
+    <string name="manual_unreachable">Tidak dapat mencapai alamat itu. Periksa alamat IP, port, dan pastikan firewall PC mengizinkan Kemon.</string>
 
     <!-- FR-04 Sesi / penyambungan ulang otomatis -->
     <string name="session_channel_name">Sesi</string>
@@ -99,23 +126,9 @@
     <string name="keyboard_key_shift_latched">Shift terkunci</string>
     <string name="keyboard_key_win_latched">Win terkunci</string>
 
-    <!-- Pengaturan (subset 1.0: FR-05 balik arah, FR-11 perangkat) -->
+    <!-- Pengaturan (subset 1.0: FR-05 balik arah saja, issue #19/Q22) -->
     <string name="settings_title">Pengaturan</string>
     <string name="settings_touchpad_section">Papan sentuh &amp; kursor</string>
     <string name="settings_reverse_scroll">Balik arah penelusuran</string>
     <string name="settings_reverse_scroll_desc">Penelusuran dua jari natural</string>
-
-    <!-- FR-11 Perangkat berpasangan -->
-    <string name="settings_paired_section">Perangkat berpasangan</string>
-    <string name="settings_no_paired_devices">Belum ada perangkat berpasangan. Pasangkan PC dari daftar perangkat.</string>
-    <string name="settings_connected">Terhubung</string>
-    <string name="settings_device_identity">ID %1$s</string>
-    <string name="settings_rename_label">Nama tampilan</string>
-    <string name="settings_rename_action">Ganti nama</string>
-    <string name="settings_rename_save">Simpan nama</string>
-    <string name="settings_rename_cancel">Batal ganti nama</string>
-    <string name="settings_revoke_action">Cabut pasangan</string>
-    <string name="settings_revoke_cancel">Batal</string>
-    <string name="settings_revoke_confirm_title">Cabut pasangan perangkat ini?</string>
-    <string name="settings_revoke_confirm_body">“%1$s” akan dihapus di ponsel ini dan di PC, dan sambungannya langsung berakhir. PC dapat dipasangkan lagi nanti dengan kode baru.</string>
 </resources>

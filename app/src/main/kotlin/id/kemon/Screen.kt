@@ -9,6 +9,9 @@ internal sealed interface Screen {
     data class Pairing(val host: String, val port: Int) : Screen
     data object Touchpad : Screen
     data class Settings(val returnToTouchpad: Boolean = false) : Screen
+
+    /** A9 PC details (issue #19): keyed by the Paired Device identity hex. */
+    data class PcDetails(val deviceIdHex: String) : Screen
 }
 
 /**
@@ -23,6 +26,7 @@ internal object ScreenSaver {
     private const val TAG_PAIRING = "pairing"
     private const val TAG_TOUCHPAD = "touchpad"
     private const val TAG_SETTINGS = "settings"
+    private const val TAG_PC_DETAILS = "pc-details"
 
     /** Encodes [screen] to Bundle-safe saved-state primitives. */
     fun encode(screen: Screen): List<Any?> = when (screen) {
@@ -31,6 +35,7 @@ internal object ScreenSaver {
         is Screen.Pairing -> listOf(TAG_PAIRING, screen.host, screen.port)
         Screen.Touchpad -> listOf(TAG_TOUCHPAD)
         is Screen.Settings -> listOf(TAG_SETTINGS, screen.returnToTouchpad)
+        is Screen.PcDetails -> listOf(TAG_PC_DETAILS, screen.deviceIdHex)
     }
 
     /** Decodes saved state from [encode]; unknown encodings fall back to Devices. */
@@ -45,6 +50,10 @@ internal object ScreenSaver {
         TAG_SETTINGS -> Screen.Settings(
             returnToTouchpad = saved.getOrNull(1) as? Boolean ?: false,
         )
+        TAG_PC_DETAILS -> {
+            val deviceIdHex = saved.getOrNull(1) as? String
+            if (deviceIdHex != null) Screen.PcDetails(deviceIdHex) else Screen.Devices
+        }
         else -> Screen.Devices
     }
 

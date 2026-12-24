@@ -67,10 +67,15 @@ class PairedDevices(
                 .thenBy { it.deviceId.idHex() },
         )
 
-    /** FR-11: rename on this side only; blank names are refused. */
+    /**
+     * FR-11: rename on this side only; blank names are refused, surrounding
+     * whitespace is trimmed, and the Phone-side cap is [MAX_DISPLAY_NAME_LENGTH]
+     * characters (UX-SPEC A9/Q18, review fix 9 — the agent enforces the same
+     * cap on its side in its own ticket).
+     */
     fun rename(deviceId: ByteArray, displayName: String): PairedDevice? {
         val name = displayName.trim()
-        if (name.isEmpty()) return null
+        if (name.isEmpty() || name.length > MAX_DISPLAY_NAME_LENGTH) return null
         return renameDevice(deviceId, name)
     }
 
@@ -89,4 +94,9 @@ class PairedDevices(
     }
 
     private fun ByteArray.idHex(): String = joinToString("") { "%02x".format(it) }
+
+    companion object {
+        /** Issue #19 (Q18): the Phone-side Display Name length cap. */
+        const val MAX_DISPLAY_NAME_LENGTH = 64
+    }
 }

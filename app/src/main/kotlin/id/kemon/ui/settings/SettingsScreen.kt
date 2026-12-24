@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import id.kemon.R
@@ -33,9 +32,10 @@ import id.kemon.ui.theme.KemonDimens
 import id.kemon.ui.theme.KemonTheme
 
 /**
- * The exact 1.0 settings subset (SPEC section 11): paired-device management
- * (FR-11) and scroll-direction inversion (FR-05). Nothing else —
- * sensitivity, acceleration, theme and vibration are 1.1.
+ * The exact 1.0 settings subset (SPEC section 11, UX-SPEC section 4.1):
+ * only the scroll-direction invert toggle (FR-05, Q22). Paired-device
+ * management lives on the A9 PC details screen since issue #19 (Q17).
+ * Nothing else — sensitivity, acceleration, theme and vibration are 1.1.
  *
  * Design reference: docs/design/screens/kemon_settings ("Reverse scroll
  * direction", "Natural two-finger scrolling").
@@ -45,7 +45,6 @@ fun SettingsScreen(onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val store = remember { SharedPreferencesSettingsStore(context) }
     var invertScroll by remember { mutableStateOf(store.invertScroll) }
-    val scope = rememberCoroutineScope()
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
@@ -101,9 +100,9 @@ fun SettingsScreen(onBack: () -> Unit = {}) {
                 }
             }
 
-            // FR-11: paired-device management, the other half of the 1.0
-            // settings subset — list, rename and revoke from this side too.
-            PairedDevicesSection(scope)
+            // Issue #19 (Q17/Q22): the Paired-devices section is retired —
+            // per-PC rename/remove now lives on A9. Settings holds only the
+            // scroll-invert toggle above.
         }
     }
 }

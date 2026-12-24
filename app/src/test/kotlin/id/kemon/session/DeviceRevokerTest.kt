@@ -127,6 +127,20 @@ class DeviceRevokerTest {
     }
 
     @Test
+    fun `rename accepts exactly 64 characters and refuses more`() {
+        // Issue #19 (Q18 + review fix 9): the Phone-side Display Name cap.
+        val harness = ManagerHarness()
+        harness.devices += device(1)
+
+        assertEquals(
+            "a".repeat(64),
+            harness.manager.rename(ByteArray(32) { 1 }, "a".repeat(64))?.displayName,
+        )
+        assertNull(harness.manager.rename(ByteArray(32) { 1 }, "a".repeat(65)))
+        assertEquals("a".repeat(64), harness.devices.single().displayName)
+    }
+
+    @Test
     fun `revoke notifies the pc then removes the local entry`() {
         val harness = ManagerHarness()
         harness.devices += device(1)

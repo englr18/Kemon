@@ -20,6 +20,7 @@ class ScreenSaverTest {
             Screen.Touchpad,
             Screen.Settings(returnToTouchpad = true),
             Screen.Settings(returnToTouchpad = false),
+            Screen.PcDetails(deviceIdHex = "ab12cd"),
         )
         screens.forEach { screen ->
             assertEquals(screen, ScreenSaver.decode(ScreenSaver.encode(screen)))

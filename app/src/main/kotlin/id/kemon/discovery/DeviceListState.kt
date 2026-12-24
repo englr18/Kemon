@@ -2,42 +2,55 @@ package id.kemon.discovery
 
 import id.kemon.pairing.PairedDevice
 
-/** One row in the Phone's device list. */
+/** One row in the Phone's device list, in either A2 section. */
 data class DeviceListEntry(
     val pc: DiscoveredPc,
     val isOnline: Boolean = true,
     val isPaired: Boolean = false,
     val lastUsedAtMs: Long? = null,
+    /** The paired entry behind a Paired row; null for discovered/manual rows. */
+    val pairedDevice: PairedDevice? = null,
 )
 
 /**
- * Immutable device-list model. Read the ordered rows through [devices].
+ * Immutable device-list model. Read the ordered rows through [devices], or
+ * the A2 sections through [paired] and [discovered] (issue #19, UX-SPEC A2).
  *
- * Rows come from mDNS discovery ([upsert]) or from a manual address typed by
- * the user during FR-02 ([upsertManual]). A manual row and an advertisement
- * for the same IP:port are one PC, so the two paths merge into a single row.
- *
- * FR-04 supplies the pairing history: [applyPaired] marks a row as paired
- * and stamps its last use from the Paired Device's cached address, so the
- * "last-used first" ordering below can act on real data.
+ * Rows come from mDNS discovery ([upsert]), from a manual address typed by
+ * the user during FR-02 ([upsertManual]), or from the Paired Device store
+ * ([applyPaired]). A paired PC is listed under Paired even while offline or
+ * undiscovered, so [applyPaired] synthesizes a peerless row for every
+ * Paired Device the advertisements have not produced yet. A manual row and
+ * an advertisement for the same IP:port are one PC and merge into one row;
+ * a paired row and an advertisement for the same PC are likewise one row,
+ * shown under Paired with the Phone-side Display Name.
  */
 data class DeviceListState(
     val entries: Map<String, DeviceListEntry> = emptyMap(),
     val discoveryError: String? = null,
 ) {
-    /** A resolved advertisement is online; any previous pairing history survives. */
+    /** A resolved advertisement is online; any pairing history survives. */
     fun upsert(pc: DiscoveredPc): DeviceListState {
-        // A live advertisement supersedes a manual row for the same address.
+        // A live advertisement supersedes a manual or store-synthesized row
+        // for the same address; all three are the same PC.
         val manual = manualEntryAt(pc.host, pc.port)
-        val previous = entries[pc.instanceId] ?: manual
+        val synthetic = pairedSyntheticAt(pc.host, pc.port)
+        val previous = entries[pc.instanceId] ?: manual ?: synthetic
+        val paired = previous?.pairedDevice
         val entry = DeviceListEntry(
-            pc = pc,
+            // The Paired row shows the Phone-side Display Name (per-side
+            // cosmetic label, UX-SPEC A2/Q18), not the advertised name.
+            pc = if (paired != null) pc.copy(name = paired.displayName) else pc,
             isOnline = true,
             isPaired = previous?.isPaired ?: false,
-            lastUsedAtMs = previous?.lastUsedAtMs,
+            lastUsedAtMs = paired?.lastUsedAtMs ?: previous?.lastUsedAtMs,
+            pairedDevice = paired,
         )
-        val superseded = manual?.pc?.instanceId?.takeIf { it != pc.instanceId }
-        val withoutSuperseded = if (superseded == null) entries else entries - superseded
+        val superseded = listOfNotNull(manual, synthetic)
+            .map { it.pc.instanceId }
+            .filter { it != pc.instanceId }
+            .toSet()
+        val withoutSuperseded = if (superseded.isEmpty()) entries else entries - superseded
         return copy(entries = withoutSuperseded + (pc.instanceId to entry))
     }
 
@@ -69,24 +82,64 @@ data class DeviceListState(
     fun withError(message: String?): DeviceListState = copy(discoveryError = message)
 
     /**
-     * FR-04: mark the rows whose host:port matches a Paired Device's cached
-     * last-known address, with its last-used time for the ordering above.
-     * Pairing stores the address it ran over, so a discovered advertisement
-     * for the same address is the same PC.
+     * FR-04 + issue #19: reconcile the rows with the Paired Device store.
+     * Every Paired Device gets a Paired row — matched to its discovered row
+     * when one exists at the cached address, synthesized offline otherwise —
+     * and a row whose Paired Device has left the store (removed in A9) loses
+     * its paired mark: a store-synthesized row disappears, a discovered row
+     * drops back to Discovered, unpaired.
      */
     fun applyPaired(devices: List<PairedDevice>): DeviceListState {
-        var updated = entries
+        val liveIds = devices.map { it.idHex }.toSet()
+        val updated = LinkedHashMap<String, DeviceListEntry>()
+        entries.forEach { (key, entry) ->
+            val paired = entry.pairedDevice
+            if (paired != null && paired.idHex !in liveIds) {
+                if (!entry.pc.instanceId.startsWith(PAIRED_PREFIX)) {
+                    updated[key] = entry.copy(
+                        isPaired = false,
+                        pairedDevice = null,
+                        lastUsedAtMs = null,
+                    )
+                }
+            } else {
+                updated[key] = entry
+            }
+        }
+
         devices.forEach { device ->
-            val host = device.host ?: return@forEach
-            val port = device.port ?: return@forEach
-            val entry = updated.values.firstOrNull { it.pc.host == host && it.pc.port == port }
-                ?: return@forEach
-            updated = updated + (
-                entry.pc.instanceId to entry.copy(
+            val host = device.host
+            val port = device.port
+            val existing = updated.values.firstOrNull {
+                it.pairedDevice?.idHex == device.idHex
+            } ?: if (host != null && port != null) {
+                updated.values.firstOrNull { it.pc.host == host && it.pc.port == port }
+            } else {
+                null
+            }
+            if (existing != null) {
+                updated[existing.pc.instanceId] = existing.copy(
+                    pc = existing.pc.copy(name = device.displayName),
                     isPaired = true,
-                    lastUsedAtMs = device.lastUsedAtMs ?: entry.lastUsedAtMs,
+                    pairedDevice = device,
+                    lastUsedAtMs = device.lastUsedAtMs ?: existing.lastUsedAtMs,
                 )
+            } else {
+                val instanceId = "$PAIRED_PREFIX${device.idHex}"
+                updated[instanceId] = DeviceListEntry(
+                    pc = DiscoveredPc(
+                        instanceId = instanceId,
+                        name = device.displayName,
+                        host = host ?: "",
+                        port = port ?: 0,
+                        protocolVersion = DiscoveryProtocol.SUPPORTED_VERSION,
+                    ),
+                    isOnline = false,
+                    isPaired = true,
+                    pairedDevice = device,
+                    lastUsedAtMs = device.lastUsedAtMs,
                 )
+            }
         }
         return copy(entries = updated)
     }
@@ -99,6 +152,12 @@ data class DeviceListState(
             .thenBy { it.pc.name },
     )
 
+    /** A2 Paired section: every Paired Device, last-used first, offline included. */
+    fun paired(): List<DeviceListEntry> = devices().filter { it.isPaired }
+
+    /** A2 Discovered section: unpaired PCs only, never a duplicate of Paired. */
+    fun discovered(): List<DeviceListEntry> = devices().filter { !it.isPaired }
+
     /** The row for whichever PC advertises or is typed at this address. */
     private fun entryAt(host: String, port: Int): DeviceListEntry? =
         entries.values.firstOrNull { it.pc.host == host && it.pc.port == port }
@@ -106,7 +165,14 @@ data class DeviceListState(
     /** The manual (typed) row for this address, if the user typed it. */
     private fun manualEntryAt(host: String, port: Int): DeviceListEntry? =
         entryAt(host, port)?.takeIf { it.pc.instanceId.startsWith(MANUAL_PREFIX) }
+
+    /** The offline row synthesized from the store for this address, if any. */
+    private fun pairedSyntheticAt(host: String, port: Int): DeviceListEntry? =
+        entryAt(host, port)?.takeIf { it.pc.instanceId.startsWith(PAIRED_PREFIX) }
 }
 
 /** Keys the rows that came from manual entry rather than mDNS. */
 private const val MANUAL_PREFIX = "manual:"
+
+/** Keys the offline rows synthesized from the Paired Device store. */
+private const val PAIRED_PREFIX = "paired:"
