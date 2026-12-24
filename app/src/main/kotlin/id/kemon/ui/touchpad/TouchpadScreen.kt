@@ -55,10 +55,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -118,6 +117,7 @@ fun TouchpadScreen(
     onBack: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onExplicitConnect: () -> Unit = {},
+    onExplicitDisconnect: () -> Unit = {},
     keyboardMode: Boolean = false,
     onKeyboardModeChange: (Boolean) -> Unit = {},
     modifierKeys: ModifierKeys,
@@ -174,6 +174,7 @@ fun TouchpadScreen(
                 onBack = onBack,
                 onOpenSettings = onOpenSettings,
                 onExplicitConnect = onExplicitConnect,
+                onExplicitDisconnect = onExplicitDisconnect,
             )
             // UX-SPEC section 2 (Q5): while not Connected the input surface
             // is visibly dimmed and inert (input is already not buffered and
@@ -214,7 +215,6 @@ fun TouchpadScreen(
                     )
                     ScrollStrip(
                         transport = transport,
-                        connected = status == SessionStatus.Connected,
                     )
                 }
                 ButtonRow(
@@ -236,8 +236,8 @@ private fun TouchpadHeader(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onExplicitConnect: () -> Unit = {},
+    onExplicitDisconnect: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     var overflowOpen by remember { mutableStateOf(false) }
     val (ui, label) = when (status) {
         SessionStatus.Connected ->
@@ -298,9 +298,9 @@ private fun TouchpadHeader(
         // Issue #22 (UX-SPEC section 2, Q23 as corrected): the overflow
         // replaces the Settings gear. It holds Disconnect (or Connect while
         // Disconnected) and Settings, and stays reachable in both modes and
-        // while Reconnecting (Q5). Disconnect ≡ notification Stop via
-        // SessionService.disconnect; Connect clears suppression via the
-        // explicit-connect callback (MainActivity → SessionService.connect).
+        // while Reconnecting (Q5). Both actions route through MainActivity
+        // callbacks to the state ticket's service APIs (disconnect ≡
+        // notification Stop; connect clears suppression explicitly).
         Box {
             KemonIconButton(
                 icon = {
@@ -327,7 +327,7 @@ private fun TouchpadHeader(
                         text = { Text(stringResource(R.string.session_action_disconnect)) },
                         onClick = {
                             overflowOpen = false
-                            SessionService.disconnect(context)
+                            onExplicitDisconnect()
                         },
                     )
                 }
@@ -358,9 +358,10 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
     val tapSlopPx = with(density) { TAP_SLOP_DP.toPx() }
     val scrollActivationSlopPx = with(density) { SCROLL_ACTIVATION_SLOP_DP.toPx() }
 
-    // Issue #22 (SPEC section 11): a light haptic tick on tap clicks only —
-    // movement never buzzes.
-    val haptic = LocalHapticFeedback.current
+    // Issue #22 (SPEC section 11): a light haptic tick on clicks only —
+    // movement never buzzes, and nothing ticks while the pad is inert
+    // (transport null while not Connected, UX-SPEC section 2/Q5).
+    val clickHaptics = rememberClickHaptics()
 
     // Fresh gesture tracking per transport: a reconnect mid-gesture must not
     // leak pointer state into the new Session's movement.
@@ -373,19 +374,29 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
             dragHoldTimeoutMs = DRAG_HOLD_TIMEOUT_MS,
             onMove = { dx, dy -> transport?.move(dx.roundToInt(), dy.roundToInt()) },
             onTapLeft = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                transport?.mouseButton(MouseButton.Left, true)
-                transport?.mouseButton(MouseButton.Left, false)
+                transport?.let {
+                    clickHaptics()
+                    it.mouseButton(MouseButton.Left, true)
+                    it.mouseButton(MouseButton.Left, false)
+                }
             },
             onTapRight = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                transport?.mouseButton(MouseButton.Right, true)
-                transport?.mouseButton(MouseButton.Right, false)
+                transport?.let {
+                    clickHaptics()
+                    it.mouseButton(MouseButton.Right, true)
+                    it.mouseButton(MouseButton.Right, false)
+                }
             },
             onScroll = { dY -> transport?.scroll(dY.roundToInt()) },
             // FR-06: tap-hold drag presses/releases the left button on the
-            // reliable control channel, exactly like the button below.
-            onDragStart = { transport?.mouseButton(MouseButton.Left, true) },
+            // reliable control channel, exactly like the button below; the
+            // press is a click-down, so it ticks like one.
+            onDragStart = {
+                transport?.let {
+                    clickHaptics()
+                    it.mouseButton(MouseButton.Left, true)
+                }
+            },
             onDragEnd = { transport?.mouseButton(MouseButton.Left, false) },
         )
     }
@@ -491,7 +502,6 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
 @Composable
 private fun ScrollStrip(
     transport: InputTransport?,
-    connected: Boolean,
 ) {
     val colors = KemonTheme.colors
     val shape = RoundedCornerShape(KemonDimens.CardCorner)
@@ -508,13 +518,14 @@ private fun ScrollStrip(
         modifier = Modifier
             .width(SCROLL_STRIP_WIDTH)
             .fillMaxHeight()
+            // Label only, no button role: a drag surface has no click
+            // action, so TalkBack must not present it as activatable.
             .semantics(mergeDescendants = true) {
                 contentDescription = stripLabel
-                role = Role.Button
             }
             .clip(shape)
             .border(1.dp, colors.outlineVariant, shape)
-            .pointerInput(transport, connected) {
+            .pointerInput(transport) {
                 try {
                     awaitEachGesture {
                         strip.reset()
@@ -550,7 +561,9 @@ private fun ScrollStrip(
                 }
             },
         shape = shape,
-        color = colors.surfaceContainerHigh.copy(alpha = if (connected) 1f else 0.6f),
+        // The parent row already carries the Q5 disconnected dimming
+        // (alpha 0.45): a second 0.6 here would double-dim the strip.
+        color = colors.surfaceContainerHigh,
         contentColor = colors.onSurfaceVariant,
     ) {
         Column(
@@ -579,6 +592,19 @@ private fun ScrollStrip(
 
 /** Issue #22: the scroll strip width — a 48dp+ target (UX-SPEC convention). */
 private val SCROLL_STRIP_WIDTH = 56.dp
+
+/**
+ * Issue #22 (SPEC section 11): the one light tick every click gets — pad
+ * taps, tap-hold drag start, and the Left/Right buttons. Named once so the
+ * haptic choice stays in one place.
+ */
+@Composable
+private fun rememberClickHaptics(): () -> Unit {
+    val haptic = LocalHapticFeedback.current
+    return remember(haptic) {
+        { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    }
+}
 
 /**
  * FR-07 keyboard (UX-SPEC A8, issue #21): the screen shows only the header,
@@ -1240,14 +1266,14 @@ private fun ButtonRow(
     ) {
         // Issue #22 (SPEC section 11): a light haptic tick on each button
         // press (down only — a drag hold must not buzz on lift).
-        val haptic = LocalHapticFeedback.current
+        val clickHaptics = rememberClickHaptics()
         TouchpadButton(
             text = stringResource(R.string.touchpad_left_click),
             badge = stringResource(R.string.touchpad_hold_to_drag),
             enabled = connected,
             modifier = Modifier.weight(1f),
             onPress = { down ->
-                if (down) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (down) clickHaptics()
                 transport?.mouseButton(MouseButton.Left, down)
             },
         )
@@ -1257,7 +1283,7 @@ private fun ButtonRow(
             enabled = connected,
             modifier = Modifier.weight(1f),
             onPress = { down ->
-                if (down) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (down) clickHaptics()
                 transport?.mouseButton(MouseButton.Right, down)
             },
         )

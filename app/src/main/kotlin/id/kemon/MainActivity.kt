@@ -255,6 +255,14 @@ class MainActivity : ComponentActivity() {
                                     screen = Screen.Devices
                                 },
                                 onOpenSettings = {
+                                    // Q37: leaving Keyboard for Settings clears
+                                    // one-shot arming (latches persist); returning
+                                    // to Keyboard must not resurrect an armed
+                                    // modifier across the round trip.
+                                    if (keyboardMode) {
+                                        modifierKeys.onLeaveKeyboard()
+                                        refreshModifiers()
+                                    }
                                     screen = Screen.Settings(returnToKeyboard = keyboardMode)
                                 },
                                 onExplicitConnect = {
@@ -264,6 +272,12 @@ class MainActivity : ComponentActivity() {
                                     // state ticket's service API and never auto-retakes.
                                     SessionService.connect(this@MainActivity)
                                     promptNotificationsOnce()
+                                },
+                                onExplicitDisconnect = {
+                                    // Issue #22 (Q4/Q23 as corrected): the overflow
+                                    // Disconnect has identical semantics to the
+                                    // notification Stop via the state ticket's API.
+                                    SessionService.disconnect(this@MainActivity)
                                 },
                                 keyboardMode = keyboardMode,
                                 onKeyboardModeChange = { keyboardMode = it },
