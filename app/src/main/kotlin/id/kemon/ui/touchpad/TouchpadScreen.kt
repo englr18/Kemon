@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -600,6 +599,23 @@ private fun KeyboardArea(
             BasicTextField(
                 value = value,
                 onValueChange = { incoming ->
+                    // Q36 return-key interception: the editor is multiline
+                    // with ImeAction.None, so the IME's return-symbol key
+                    // delivers a line break into the value instead of an
+                    // editor action. Strip every line break (never kept in
+                    // the mirror) and convert each one into the existing
+                    // IME-Enter behaviour — Enter key code with armed
+                    // modifiers applied, one-shots consumed, mirror
+                    // cleared — before any diffing happens.
+                    val stripped = stripLineBreaks(incoming)
+                    if (stripped.enters > 0) {
+                        if (connected) {
+                            repeat(stripped.enters) { onImeEnter() }
+                        } else {
+                            value = stripped.value
+                        }
+                        return@BasicTextField
+                    }
                     // Non-selectable mirror (issue #21): typed text must
                     // never leave the Phone readable, so no selection is
                     // ever kept — any selection the IME tries to apply is
@@ -658,9 +674,13 @@ private fun KeyboardArea(
                     }
                 },
                 enabled = connected,
-                // Single line: Enter is a special key (FR-08 key codes),
-                // never a "\n" character typed into the PC text (SPEC §5).
-                singleLine = true,
+                // Multiline so the IME shows its return-symbol key instead
+                // of a text-labelled action key ("Done"/"Send" — both tried
+                // and rejected on the owner's keyboard; Default also fell
+                // back to "Done"). A line break delivered by that key is
+                // intercepted in onValueChange above and never kept in the
+                // mirror (Q36, SPEC §5).
+                singleLine = false,
                 textStyle = KemonTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 // Fully invisible and non-selectable (issue #21): the mirror
                 // renders as zero-width spaces — no typed character is ever
@@ -675,27 +695,13 @@ private fun KeyboardArea(
                 cursorBrush = SolidColor(Color.Transparent),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Text,
-                    // Q36: the IME's own Enter (including its editor-action
-                    // form) is the FR-08 Enter key code — see onImeEnter.
-                    // ImeAction.Default: let the keyboard decide what the
-                    // action key shows (on owned-keyboard testing, the
-                    // explicit Done and Send actions rendered as the text
-                    // labels "Done"/"Send" — both misleading for a key that
-                    // sends Enter). With singleLine = true above, the IME
-                    // delivers an editor action instead of inserting a
-                    // literal newline into the mirror.
-                    imeAction = ImeAction.Default,
-                ),
-                // Q36: both Enter paths — the hardware/editor-action key
-                // (.onKeyEvent) and the IME's own action button
-                // (keyboardActions) — send the FR-08 Enter code with armed
-                // modifiers applied and one-shots consumed, never a literal
-                // newline. ImeAction.Default is never sent to a named
-                // callback: the IME resolves it (to Done, typically) and
-                // reports that action, so onAny catches whichever action
-                // fires and routes it to onImeEnter.
-                keyboardActions = KeyboardActions(
-                    onAny = { if (connected) onImeEnter() },
+                    // Q36: the IME's own Enter is the FR-08 Enter key code —
+                    // see onImeEnter and the onValueChange interception.
+                    // ImeAction.None with multiline: no action label at all,
+                    // so the IME shows its return-symbol key (the explicit
+                    // Done/Send actions and Default all rendered as text
+                    // labels on the owner's keyboard).
+                    imeAction = ImeAction.None,
                 ),
                 modifier = Modifier
                     .onKeyEvent { event ->
