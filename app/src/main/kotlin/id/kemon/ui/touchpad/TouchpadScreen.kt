@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -400,8 +401,8 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
  * Backspace count. Letters, numbers, symbols, accented characters and
  * emoji all travel the same way, independent of the PC keyboard layout.
  * The editor's mirror text is internal state only: it is rendered
- * invisible by [TextEdits.HiddenEditorVisualTransformation] and cleared
- * on cursor-moving keys and on disconnect (see [onSpecialKeyDown]).
+ * invisible by [HiddenEditorVisualTransformation], kept non-selectable, and
+ * cleared on cursor-moving keys and on disconnect (see [onSpecialKeyDown]).
  *
  * The mirror content is transient UI state held in `remember` only — reset
  * whenever the Session (transport) changes, never persisted, never logged
@@ -536,17 +537,28 @@ private fun KeyboardArea(
             // Issue #21: the invisible keyboard area. It carries no visible
             // text at all (owner clarification: no readable text on this
             // screen apart from header and key labels) — tapping it
-            // reopens the IME if it was dismissed, and its only label is
-            // the TalkBack one below. The hidden editor sits inside it.
-            val reopenLabel = stringResource(R.string.keyboard_reopen_hint)
+            // reopens the IME if it was dismissed. The hidden editor inside
+            // keeps its own TalkBack label (AC2): the area itself is NOT a
+            // merged semantics node, so the editor is not swallowed into a
+            // button. The reopen surface carries its label only through
+            // onClick semantics (TalkBack activation dispatches those, not
+            // pointer events), with the touch path below for sighted taps.
+            val reopenLabel = stringResource(R.string.keyboard_reopen_label)
             val hiddenEditorLabel = stringResource(R.string.keyboard_hidden_editor_label)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .semantics(mergeDescendants = true) {
+                    .semantics(mergeDescendants = false) {
                         contentDescription = reopenLabel
                         role = Role.Button
+                        onClick {
+                            if (connected) {
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            }
+                            true
+                        }
                     }
                     .pointerInput(connected, keyboardController) {
                         awaitEachGesture {
@@ -560,7 +572,17 @@ private fun KeyboardArea(
             ) {
             BasicTextField(
                 value = value,
-                onValueChange = { newValue ->
+                onValueChange = { incoming ->
+                    // Non-selectable mirror (issue #21): typed text must
+                    // never leave the Phone readable, so no selection is
+                    // ever kept — any selection the IME tries to apply is
+                    // collapsed to the end of the text (where the PC cursor
+                    // sits), and the mirror is never copied to a clipboard.
+                    val newValue = if (incoming.selection.collapsed) {
+                        incoming
+                    } else {
+                        incoming.copy(selection = TextRange(incoming.text.length))
+                    }
                     value = newValue
                     // While the IME is composing, the text is not committed
                     // yet; send only once composition ends, so the PC never
@@ -613,14 +635,16 @@ private fun KeyboardArea(
                 // never a "\n" character typed into the PC text (SPEC §5).
                 singleLine = true,
                 textStyle = KemonTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                // Fully invisible (issue #21): the mirror renders as
-                // zero-width spaces — no typed character is ever readable
-                // on the Phone, and the transformed (empty-looking) text is
-                // what accessibility services receive, so TalkBack reads no
-                // typed content either. The cursor is hidden for the same
-                // reason. Text itself is unchanged and still diffed against
-                // the PC as Unicode.
-                visualTransformation = TextEdits.HiddenEditorVisualTransformation,
+                // Fully invisible and non-selectable (issue #21): the mirror
+                // renders as zero-width spaces — no typed character is ever
+                // readable on the Phone, and the transformed text is what
+                // accessibility services receive, so TalkBack reads no typed
+                // content either. The cursor is hidden for the same reason.
+                // Text itself is unchanged and still diffed against the PC
+                // as Unicode; non-selectable mirror rules (no copy/paste
+                // affordance, selection collapsed to the end) live in
+                // onValueChange below.
+                visualTransformation = HiddenEditorVisualTransformation,
                 cursorBrush = SolidColor(Color.Transparent),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Text,
@@ -656,7 +680,6 @@ private fun KeyboardArea(
                                 contentDescription = hiddenEditorLabel
                             },
                     ),
-                decorationBox = { inner -> inner() },
             )
             }
             SpecialKeysPanel(

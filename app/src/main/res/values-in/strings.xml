@@ -70,7 +70,7 @@
     <string name="keyboard_switch_to_keyboard">Tampilkan papan ketik</string>
     <string name="keyboard_switch_to_touchpad">Tampilkan papan sentuh</string>
     <string name="keyboard_hidden_editor_label">Input keyboard — teks dikirim ke PC</string>
-    <string name="keyboard_reopen_hint">Ketuk untuk membuka keyboard lagi</string>
+    <string name="keyboard_reopen_label">Ketuk untuk membuka papan ketik lagi</string>
     <string name="keyboard_key_escape">Escape</string>
     <string name="keyboard_key_tab">Tab</string>
     <string name="keyboard_key_enter">Enter</string>

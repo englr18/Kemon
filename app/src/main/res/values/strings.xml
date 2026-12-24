@@ -71,7 +71,7 @@
     <string name="keyboard_switch_to_keyboard">Show keyboard</string>
     <string name="keyboard_switch_to_touchpad">Show touchpad</string>
     <string name="keyboard_hidden_editor_label">Keyboard input — text goes to the PC</string>
-    <string name="keyboard_reopen_hint">Tap to reopen the keyboard</string>
+    <string name="keyboard_reopen_label">Tap to reopen the keyboard</string>
     <string name="keyboard_key_escape">Escape</string>
     <string name="keyboard_key_tab">Tab</string>
     <string name="keyboard_key_enter">Enter</string>
