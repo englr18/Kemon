@@ -86,9 +86,12 @@ fun DeviceListScreen(
     val discovered = state.discovered()
     var batteryNeeded by remember { mutableStateOf(false) }
 
-    // FR-04: refresh pairing marks on (re)entry, then the session card and the
-    // battery banner react to the reconnect service's state.
-    LaunchedEffect(Unit) {
+    // FR-04: refresh pairing marks on EVERY (re)entry — LaunchedEffect(Unit)
+    // does not re-run when this screen instance is merely recomposed after
+    // returning from A9 (issue #19 manual-testing defect 1: the removed PC
+    // stayed in Paired offline). Keying on the entry count catches the
+    // return; the effect is idempotent, so a spurious re-run is harmless.
+    LaunchedEffect(state.entries.size) {
         viewModel.refreshPairedDevices()
         batteryNeeded = viewModel.batteryOptimizationNeeded()
     }
@@ -559,9 +562,11 @@ private fun EmptyState(
         verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // Issue #19 manual-testing defect 2: this is guidance copy, not a
+        // headline — body size, consistent with the rest of the screen.
         Text(
             text = stringResource(R.string.no_pcs_found),
-            style = type.headlineMedium,
+            style = type.bodyMedium,
             color = colors.onSurface,
         )
         Text(

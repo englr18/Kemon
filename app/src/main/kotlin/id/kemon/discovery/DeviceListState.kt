@@ -121,9 +121,10 @@ data class DeviceListState(
      * FR-04 + issue #19: reconcile the rows with the Paired Device store.
      * Every Paired Device gets a Paired row — matched to its discovered row
      * when one exists at the cached address, synthesized offline otherwise —
-     * and a row whose Paired Device has left the store (removed in A9) loses
-     * its paired mark: a store-synthesized row disappears, a discovered row
-     * drops back to Discovered, unpaired.
+     * and a row whose Paired Device has left the store (removed in A9) is
+     * dropped, whatever its origin/key. Online it refreshed correctly
+     * before; offline it left the stale Paired row behind until relaunch
+     * (issue #19 manual-testing defect 1).
      */
     fun applyPaired(devices: List<PairedDevice>): DeviceListState {
         val liveIds = devices.map { it.idHex }.toSet()
@@ -131,12 +132,7 @@ data class DeviceListState(
         entries.forEach { (key, entry) ->
             val paired = entry.pairedDevice
             if (paired != null && paired.idHex !in liveIds) {
-                if (entry.origin != DeviceListOrigin.PairedStore) {
-                    updated[key] = entry.copy(
-                        pairedDevice = null,
-                        lastUsedAtMs = null,
-                    )
-                }
+                // Removed from the store: the row goes, online or offline.
             } else {
                 updated[key] = entry
             }

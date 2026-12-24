@@ -63,6 +63,33 @@ class DeviceListStateTest {
         assertEquals(1, found.discovered().size)
     }
 
+    // Issue #19 manual-testing defect 1: after an offline A9 Remove, the
+    // Devices refresh must drop the removed PC from Paired immediately —
+    // including when the row still carries its live advertisement key.
+
+    @Test
+    fun `applying an empty store after offline removal clears every paired row`() {
+        val state = DeviceListState()
+            .applyPaired(listOf(pairedDevice("Gone PC")))
+            .markLost("paired:${pairedDevice("Gone PC").idHex}")
+            .applyPaired(emptyList())
+
+        assertTrue(state.paired().isEmpty())
+        assertTrue(state.devices().isEmpty())
+    }
+
+    @Test
+    fun `a removed paired row that was discovered drops out, not back to discovered`() {
+        val state = DeviceListState()
+            .upsert(pc("id-1", "Advertised PC"))
+            .applyPaired(listOf(pairedDevice("Stored PC")))
+            .applyPaired(emptyList())
+
+        assertTrue(state.paired().isEmpty())
+        assertTrue(state.discovered().isEmpty())
+        assertTrue(state.devices().isEmpty())
+    }
+
     @Test
     fun `a lost manual row stays by explicit user action`() {
         // Rule: a typed PC stays — the user added it on purpose and mDNS
