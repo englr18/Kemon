@@ -36,10 +36,13 @@ class NsdDeviceDiscovery(context: Context) {
     /**
      * Issue #19: the A2 Retry action — restart browsing so a PC that started
      * after this screen opened appears without relaunching the app. Keeps the
-     * current listeners; a no-op while stopped.
+     * current listeners. Works from the start-failure state too
+     * ([onStartDiscoveryFailed] clears [started]): Retry is exactly for when
+     * the first start failed. A no-op only before the first [start]/[stop]
+     * cycle has installed listeners.
      */
     fun restart() {
-        if (!started) return
+        if (onFound == null) return
         try {
             @Suppress("DEPRECATION")
             manager.stopServiceDiscovery(discoveryListener)

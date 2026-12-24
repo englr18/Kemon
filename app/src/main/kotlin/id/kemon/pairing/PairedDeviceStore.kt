@@ -18,11 +18,22 @@ data class PairedDevice(
     /** The last time a Session ran for this Paired Device; orders the list. */
     val lastUsedAtMs: Long? = null,
 ) {
-    val idHex: String get() = deviceId.joinToString("") { "%02x".format(it) }
+    val idHex: String get() = deviceId.idHexString()
 }
 
-/** Hex of a Device Identity for saved state and routes (issue #19, A9). */
+/** The one hex encoding of a Device Identity (issue #19, A9 route/saved state). */
 fun ByteArray.idHexString(): String = joinToString("") { "%02x".format(it) }
+
+/** Reverse of [idHexString]; null when the text is not valid hex bytes. */
+fun String?.hexToByteArrayOrNull(): ByteArray? {
+    val text = this ?: return null
+    if (text.isEmpty() || text.length % 2 != 0) return null
+    return runCatching {
+        ByteArray(text.length / 2) { index ->
+            text.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+    }.getOrNull()
+}
 
 /** Identity is the key; a Display Name never selects or replaces an entry. */
 interface PairedDeviceStore {
@@ -132,4 +143,4 @@ class SharedPreferencesPairedDeviceStore(context: Context) : PairedDeviceStore {
     }
 }
 
-private fun ByteArray.idHex(): String = joinToString("") { "%02x".format(it) }
+private fun ByteArray.idHex(): String = idHexString()

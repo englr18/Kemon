@@ -45,7 +45,10 @@ class DeviceListStateTest {
     @Test
     fun `devices are ordered last used first then paired then online then name`() {
         val used = DeviceListEntry(pc("a", "A"), lastUsedAtMs = 2_000L)
-        val paired = DeviceListEntry(pc("b", "B"), isPaired = true)
+        val paired = DeviceListEntry(
+            pc("b", "B"),
+            pairedDevice = pairedDevice("B", id = 7),
+        )
         val online = DeviceListEntry(pc("c", "C"))
         val offline = DeviceListEntry(pc("d", "D"), isOnline = false)
         val alpha = DeviceListEntry(pc("e", "A2"))

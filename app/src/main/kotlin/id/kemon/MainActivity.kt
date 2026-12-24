@@ -22,8 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import id.kemon.connection.ManualTarget
-import id.kemon.connection.ManualTargetRouter
+import id.kemon.connection.ManualAddressProbe
+import id.kemon.connection.ManualDestination
+import id.kemon.connection.ManualDestinationRouter
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.input.Modifier as KeyboardModifier
 import id.kemon.input.ModifierKeys
@@ -165,10 +166,11 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Pairing(pc.host, pc.port)
                             },
                             onAddManual = { screen = Screen.Manual },
-                            onOpenTouchpad = {
+                            onOpenTouchpad = { device ->
                                 // UX-SPEC section 2 (Q23): a Paired-row tap is
-                                // an explicit Connect — it clears suppression.
-                                SessionService.connect(this@MainActivity)
+                                // an explicit Connect for THAT PC — it clears
+                                // suppression and targets the tapped device.
+                                SessionService.startForDevice(this@MainActivity, device)
                                 promptNotificationsOnce()
                                 screen = Screen.Touchpad
                             },
@@ -183,38 +185,28 @@ class MainActivity : ComponentActivity() {
                             BackHandler { screen = Screen.Devices }
                             ManualConnectionScreen(
                                 onBack = { screen = Screen.Devices },
-                                probe = { pc ->
-                                    // A3 unreachable guidance (issue #19): a
-                                    // plain TCP connect tells us whether
-                                    // anything listens at the typed address,
-                                    // before any Pairing traffic.
-                                    runCatching {
-                                        java.net.Socket().use { socket ->
-                                            socket.connect(
-                                                java.net.InetSocketAddress(pc.host, pc.port),
-                                                MANUAL_PROBE_TIMEOUT_MS,
-                                            )
-                                        }
-                                        true
-                                    }.getOrDefault(false)
-                                },
+                                probe = { pc -> ManualAddressProbe.isReachable(pc) },
                                 onConnect = { pc ->
                                     deviceListViewModel.upsertManual(pc)
                                     // UX-SPEC A3 (Q12/Q16): an already-paired
-                                    // PC goes to Touchpad (explicit Connect);
-                                    // an unpaired one goes to Pairing.
-                                    when (
-                                        val target = ManualTargetRouter.route(
-                                            pc,
-                                            pairedStore.all(),
-                                        )
-                                    ) {
-                                        is ManualTarget.Touchpad -> {
-                                            SessionService.connect(this@MainActivity)
+                                    // PC goes to Touchpad (explicit Connect
+                                    // for that device); an unpaired one goes
+                                    // to Pairing.
+                                    val pairedDevices = pairedStore.all()
+                                    when (ManualDestinationRouter.route(pc, pairedDevices)) {
+                                        ManualDestination.Touchpad -> {
+                                            pairedDevices.firstOrNull {
+                                                it.host == pc.host && it.port == pc.port
+                                            }?.let { device ->
+                                                SessionService.startForDevice(
+                                                    this@MainActivity,
+                                                    device,
+                                                )
+                                            } ?: SessionService.connect(this@MainActivity)
                                             promptNotificationsOnce()
                                             screen = Screen.Touchpad
                                         }
-                                        is ManualTarget.Pairing ->
+                                        ManualDestination.Pairing ->
                                             screen = Screen.Pairing(pc.host, pc.port)
                                     }
                                 },
@@ -281,10 +273,5 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    companion object {
-        /** A3 reachability probe timeout (issue #19). */
-        private const val MANUAL_PROBE_TIMEOUT_MS = 3_000
     }
 }

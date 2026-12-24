@@ -17,6 +17,7 @@ import id.kemon.input.SessionInputTransport
 import id.kemon.input.UdpMovementSender
 import id.kemon.pairing.DeviceIdentity
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
+import id.kemon.pairing.idHexString
 import id.kemon.pairing.TlsControlChannel
 import id.kemon.pairing.phoneDisplayName
 import id.kemon.settings.SharedPreferencesSettingsStore
@@ -60,6 +61,9 @@ enum class SessionStatus { Connected, Reconnecting, Disconnected }
 class SessionService : Service() {
     private var scope: CoroutineScope? = null
     private var loopLaunched = false
+
+    /** Explicit Connect target from a Paired-row tap / A3 (issue #19 review fix). */
+    @Volatile private var explicitTargetIdHex: String? = null
     private lateinit var store: SharedPreferencesPairedDeviceStore
     private lateinit var identity: DeviceIdentity
     private lateinit var settings: SharedPreferencesSettingsStore
@@ -87,6 +91,10 @@ class SessionService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_START) {
+            // Issue #19 review fix: a Paired-row tap / A3 manual connect names
+            // its PC; the loop then targets that device, not the last-used
+            // one. Absent (launch, header overflow), the loop keeps FR-04.
+            explicitTargetIdHex = intent.getStringExtra(EXTRA_TARGET_ID_HEX)
             // Every start path funnels here (launch, explicit Connect, the
             // header overflow / Paired-row tickets). A start must never run
             // while suppressed unless it is itself the explicit Connect that
@@ -131,8 +139,9 @@ class SessionService : Service() {
     /** The reconnect loop: one Session at a time, retried with a backoff. */
     private suspend fun runLoop() {
         while (scope?.isActive == true) {
-            // FR-04 reconnects the last-used Paired Device on app open.
-            val device = store.all().maxByOrNull { it.lastUsedAtMs ?: it.createdAtMs } ?: run {
+            // FR-04 reconnects the last-used Paired Device on app open;
+            // an explicit Connect (Paired-row tap, A3) targets its own PC.
+            val device = SessionDevicePicker.pick(store.all(), explicitTargetIdHex) ?: run {
                 // No Paired Device: the Disconnected entry condition
                 // (UX-SPEC section 2). Nothing to reconnect to — stop the
                 // foreground service instead of posting a terminal state
@@ -331,8 +340,11 @@ class SessionService : Service() {
         const val NOTIFICATION_ID = 42
         const val ACTION_STOP = "id.kemon.session.STOP"
         const val ACTION_START = "id.kemon.session.START"
-        /** Internal stop without suppression (last Paired Device revoked). */
+        /** Internal stop without suppression (removed PC's Session). */
         const val ACTION_STOP_INTERNAL = "id.kemon.session.STOP_INTERNAL"
+
+        /** Explicit-Connect device identity hex extra (issue #19 review fix). */
+        const val EXTRA_TARGET_ID_HEX = "id.kemon.session.TARGET_ID_HEX"
         private const val LOG_TAG = "KemonSession"
 
         const val HEARTBEAT_PERIOD_MS = 2_000L
@@ -369,18 +381,16 @@ class SessionService : Service() {
             _connectedDevice.asStateFlow()
 
         /**
-         * FR-11: after the last Paired Device is revoked locally there is
-         * nothing to reconnect to, so the loop stops instead of spinning.
-         * The just-revoked device's Session is already over (its heartbeat
-         * fails or the PC dropped it); this just keeps the service honest.
-         * Not a suppression: there is no Paired Device left to open.
+         * FR-11: after a Paired Device is removed locally (A9), its Session
+         * must end even when other Paired Devices remain — the notify-PC is
+         * best-effort and an offline remove leaves the loop targeting a PC
+         * this Phone no longer trusts. Stops without suppression so the next
+         * explicit Connect (or launch) starts cleanly for what remains.
          */
-        fun stopIfNoDevices(context: Context, hasDevices: Boolean) {
-            if (!hasDevices) {
-                context.startService(
-                    Intent(context, SessionService::class.java).setAction(ACTION_STOP_INTERNAL),
-                )
-            }
+        fun stopAfterRemoval(context: Context) {
+            context.startService(
+                Intent(context, SessionService::class.java).setAction(ACTION_STOP_INTERNAL),
+            )
         }
 
         /** Start the reconnect loop for the last-used Paired Device (launch auto-open path). */
@@ -388,6 +398,21 @@ class SessionService : Service() {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, SessionService::class.java).setAction(ACTION_START),
+            )
+        }
+
+        /**
+         * Start the reconnect loop aimed at one specific Paired Device
+         * (issue #19 review fix): a Paired-row tap or an A3 manual connect to
+         * an already-paired PC. Clears suppression like [connect].
+         */
+        fun startForDevice(context: Context, device: id.kemon.pairing.PairedDevice) {
+            SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected = false
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, SessionService::class.java)
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_TARGET_ID_HEX, device.deviceId.idHexString()),
             )
         }
 

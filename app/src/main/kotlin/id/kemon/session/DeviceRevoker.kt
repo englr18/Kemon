@@ -4,6 +4,7 @@ import id.kemon.pairing.ControlChannel
 import id.kemon.pairing.ControlMessage
 import id.kemon.pairing.PairedDevice
 import id.kemon.pairing.VerificationValue
+import id.kemon.pairing.idHexString
 
 /**
  * FR-11: tells the PC to drop this Phone's Paired Device, over a fresh TLS
@@ -93,7 +94,7 @@ class PairedDevices(
         return true
     }
 
-    private fun ByteArray.idHex(): String = joinToString("") { "%02x".format(it) }
+    private fun ByteArray.idHex(): String = idHexString()
 
     companion object {
         /** Issue #19 (Q18): the Phone-side Display Name length cap. */

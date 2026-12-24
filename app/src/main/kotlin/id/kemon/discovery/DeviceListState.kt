@@ -2,15 +2,21 @@ package id.kemon.discovery
 
 import id.kemon.pairing.PairedDevice
 
+/** How a device-list row was learned; replaces instance-id prefix sniffing. */
+enum class DeviceListOrigin { Discovered, Manual, PairedStore }
+
 /** One row in the Phone's device list, in either A2 section. */
 data class DeviceListEntry(
     val pc: DiscoveredPc,
     val isOnline: Boolean = true,
-    val isPaired: Boolean = false,
     val lastUsedAtMs: Long? = null,
     /** The paired entry behind a Paired row; null for discovered/manual rows. */
     val pairedDevice: PairedDevice? = null,
-)
+    val origin: DeviceListOrigin = DeviceListOrigin.Discovered,
+) {
+    /** Single source of truth for the A2 section a row belongs to. */
+    val isPaired: Boolean get() = pairedDevice != null
+}
 
 /**
  * Immutable device-list model. Read the ordered rows through [devices], or
@@ -42,9 +48,9 @@ data class DeviceListState(
             // cosmetic label, UX-SPEC A2/Q18), not the advertised name.
             pc = if (paired != null) pc.copy(name = paired.displayName) else pc,
             isOnline = true,
-            isPaired = previous?.isPaired ?: false,
             lastUsedAtMs = paired?.lastUsedAtMs ?: previous?.lastUsedAtMs,
             pairedDevice = paired,
+            origin = DeviceListOrigin.Discovered,
         )
         val superseded = listOfNotNull(manual, synthetic)
             .map { it.pc.instanceId }
@@ -70,7 +76,19 @@ data class DeviceListState(
             port = port,
             protocolVersion = DiscoveryProtocol.SUPPORTED_VERSION,
         )
-        return upsert(pc)
+        val merged = upsert(pc)
+        // A fresh manual row keeps its Manual origin (the superseded-row
+        // merge in upsert stamps Discovered); a merge into an existing row
+        // keeps that row's origin and pairing state.
+        return if (existing == null) {
+            val key = pc.instanceId
+            val row = merged.entries[key]
+            if (row == null) merged else merged.copy(
+                entries = merged.entries + (key to row.copy(origin = DeviceListOrigin.Manual)),
+            )
+        } else {
+            merged
+        }
     }
 
     /** A lost service stays in the list as an offline row. */
@@ -95,9 +113,8 @@ data class DeviceListState(
         entries.forEach { (key, entry) ->
             val paired = entry.pairedDevice
             if (paired != null && paired.idHex !in liveIds) {
-                if (!entry.pc.instanceId.startsWith(PAIRED_PREFIX)) {
+                if (entry.origin != DeviceListOrigin.PairedStore) {
                     updated[key] = entry.copy(
-                        isPaired = false,
                         pairedDevice = null,
                         lastUsedAtMs = null,
                     )
@@ -113,14 +130,15 @@ data class DeviceListState(
             val existing = updated.values.firstOrNull {
                 it.pairedDevice?.idHex == device.idHex
             } ?: if (host != null && port != null) {
-                updated.values.firstOrNull { it.pc.host == host && it.pc.port == port }
+                updated.values.firstOrNull {
+                    it.pc.host == host && it.pc.port == port && it.pairedDevice == null
+                }
             } else {
                 null
             }
             if (existing != null) {
                 updated[existing.pc.instanceId] = existing.copy(
                     pc = existing.pc.copy(name = device.displayName),
-                    isPaired = true,
                     pairedDevice = device,
                     lastUsedAtMs = device.lastUsedAtMs ?: existing.lastUsedAtMs,
                 )
@@ -135,9 +153,9 @@ data class DeviceListState(
                         protocolVersion = DiscoveryProtocol.SUPPORTED_VERSION,
                     ),
                     isOnline = false,
-                    isPaired = true,
                     pairedDevice = device,
                     lastUsedAtMs = device.lastUsedAtMs,
+                    origin = DeviceListOrigin.PairedStore,
                 )
             }
         }
@@ -164,11 +182,11 @@ data class DeviceListState(
 
     /** The manual (typed) row for this address, if the user typed it. */
     private fun manualEntryAt(host: String, port: Int): DeviceListEntry? =
-        entryAt(host, port)?.takeIf { it.pc.instanceId.startsWith(MANUAL_PREFIX) }
+        entryAt(host, port)?.takeIf { it.origin == DeviceListOrigin.Manual }
 
     /** The offline row synthesized from the store for this address, if any. */
     private fun pairedSyntheticAt(host: String, port: Int): DeviceListEntry? =
-        entryAt(host, port)?.takeIf { it.pc.instanceId.startsWith(PAIRED_PREFIX) }
+        entryAt(host, port)?.takeIf { it.origin == DeviceListOrigin.PairedStore }
 }
 
 /** Keys the rows that came from manual entry rather than mDNS. */

@@ -74,7 +74,8 @@ import id.kemon.ui.theme.KemonTheme
 fun DeviceListScreen(
     onPair: (DiscoveredPc) -> Unit = {},
     onAddManual: () -> Unit = {},
-    onOpenTouchpad: () -> Unit = {},
+    /** Paired-row tap: open Touchpad connecting to THAT Paired Device. */
+    onOpenTouchpad: (PairedDevice) -> Unit = {},
     /** UX-SPEC review fix 11: the Devices-card Connect is a Session start too. */
     onSessionConnect: () -> Unit = {},
     onOpenPcDetails: (PairedDevice) -> Unit = {},
@@ -125,7 +126,7 @@ fun DeviceListScreen(
                     PairedDeviceRow(
                         entry = entry,
                         onRowTap = onOpenTouchpad,
-                        onOpenDetails = { device -> onOpenPcDetails(device) },
+                        onOpenDetails = onOpenPcDetails,
                     )
                 }
             }
@@ -150,6 +151,15 @@ fun DeviceListScreen(
                 )
             } else {
                 discovered.forEach { entry -> DiscoveredDeviceRow(entry, onPair) }
+                // Issue #19 review fix: a discovery error stays visible (with
+                // Retry) even beside a stale discovered row, instead of
+                // vanishing behind it.
+                state.discoveryError?.let { error ->
+                    DiscoveryErrorLine(
+                        error = error,
+                        onRetry = { viewModel.retryDiscovery() },
+                    )
+                }
             }
         }
     }
@@ -296,29 +306,36 @@ private fun SectionHeader(title: String, trailing: String? = null) {
     }
 }
 
-/**
- * A Paired row (issue #19, review fix 3): tapping anywhere on the row opens
- * Touchpad and connects — online or offline; the Session service owns the
- * (re)connection, so an offline row needs no online state of its own. The
- * per-PC menu (⋮) opens A9 PC details, available while offline too. There is
- * no always-shown "Pair device" button on paired rows.
- */
+/** FR-01 advertisement presence as a row status + label (shared by both row kinds). */
 @Composable
-private fun PairedDeviceRow(
-    entry: DeviceListEntry,
-    onRowTap: () -> Unit,
-    onOpenDetails: (PairedDevice) -> Unit,
-) {
-    val colors = KemonTheme.colors
-    val type = KemonTheme.typography
+private fun rowStatus(entry: DeviceListEntry): Pair<KemonConnectionStatus, String> {
     val status = if (entry.isOnline) {
         KemonConnectionStatus.Connected
     } else {
         KemonConnectionStatus.Disconnected
     }
-    val statusLabel = stringResource(
+    val label = stringResource(
         if (entry.isOnline) R.string.status_online else R.string.status_offline,
     )
+    return status to label
+}
+
+/**
+ * A Paired row (issue #19, review fix 3): tapping anywhere on the row opens
+ * Touchpad and connects to THAT PC — online or offline; the Session service
+ * owns the (re)connection, so an offline row needs no online state of its
+ * own. The per-PC menu (⋮) opens A9 PC details, available while offline
+ * too. There is no always-shown "Pair device" button on paired rows.
+ */
+@Composable
+private fun PairedDeviceRow(
+    entry: DeviceListEntry,
+    onRowTap: (PairedDevice) -> Unit,
+    onOpenDetails: (PairedDevice) -> Unit,
+) {
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    val (status, statusLabel) = rowStatus(entry)
     var menuOpen by remember(entry.pc.instanceId) { mutableStateOf(false) }
     val device = entry.pairedDevice
 
@@ -326,7 +343,7 @@ private fun PairedDeviceRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onRowTap() },
+                .clickable { device?.let(onRowTap) },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
         ) {
@@ -411,14 +428,7 @@ private fun DiscoveredDeviceRow(
     val type = KemonTheme.typography
     // FR-01 discovery reports the row's own online/offline; the session
     // card above carries the FR-04 reconnect state.
-    val status = if (entry.isOnline) {
-        KemonConnectionStatus.Connected
-    } else {
-        KemonConnectionStatus.Disconnected
-    }
-    val statusLabel = stringResource(
-        if (entry.isOnline) R.string.status_online else R.string.status_offline,
-    )
+    val (status, statusLabel) = rowStatus(entry)
 
     KemonCard(variant = KemonCardVariant.Action) {
         Row(
@@ -466,6 +476,32 @@ private fun DiscoveredDeviceRow(
     }
 }
 
+/** Discovery error + Retry beside a stale discovered row (issue #19 review fix). */
+@Composable
+private fun DiscoveryErrorLine(
+    error: String,
+    onRetry: () -> Unit,
+) {
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+    ) {
+        Text(
+            text = stringResource(R.string.discovery_error, error),
+            style = type.bodyMedium,
+            color = colors.error,
+        )
+        KemonButton(
+            text = stringResource(R.string.devices_retry),
+            onClick = onRetry,
+            variant = KemonButtonVariant.Secondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
 /**
  * A2 empty state (issue #19): explains the likely local causes — same Wi-Fi,
  * agent running, router client isolation / blocked mDNS — and offers Retry
@@ -480,7 +516,9 @@ private fun EmptyState(
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
     val context = LocalContext.current
-    val noWifi = remember(error) { !isWifiConnected(context) }
+    // Re-read connectivity on every recomposition, not just on error change:
+    // joining/leaving Wi-Fi while this is shown must update the link.
+    val noWifi = !isWifiConnected(context)
     Column(
         modifier = Modifier
             .fillMaxWidth()

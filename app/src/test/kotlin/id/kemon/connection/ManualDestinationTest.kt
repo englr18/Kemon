@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ManualTargetRouterTest {
+class ManualDestinationTest {
     private fun device(host: String? = "192.168.1.20", port: Int? = 47840) = PairedDevice(
         deviceId = ByteArray(32) { 3 },
         displayName = "Living Room PC",
@@ -21,30 +21,31 @@ class ManualTargetRouterTest {
         // Issue #19 (A3 exit, Q12/Q16): manual connect to an already-paired
         // PC lands on Touchpad.
         val paired = device()
-        val target = ManualTargetRouter.route(
+        val destination = ManualDestinationRouter.route(
             ManualPc("192.168.1.20", 47840),
             listOf(paired),
         )
 
-        assertTrue(target is ManualTarget.Touchpad)
-        assertEquals(paired, (target as ManualTarget.Touchpad).device)
+        assertEquals(ManualDestination.Touchpad, destination)
     }
 
     @Test
     fun `an unpaired manual address routes to pairing`() {
-        val pc = ManualPc("192.168.1.99", 47840)
-        val target = ManualTargetRouter.route(pc, listOf(device()))
+        val destination = ManualDestinationRouter.route(
+            ManualPc("192.168.1.99", 47840),
+            listOf(device()),
+        )
 
-        assertEquals(ManualTarget.Pairing(pc), target)
+        assertEquals(ManualDestination.Pairing, destination)
     }
 
     @Test
     fun `the same host on a different port is not the paired pc`() {
-        val target = ManualTargetRouter.route(
+        val destination = ManualDestinationRouter.route(
             ManualPc("192.168.1.20", 47841),
             listOf(device()),
         )
 
-        assertTrue(target is ManualTarget.Pairing)
+        assertTrue(destination == ManualDestination.Pairing)
     }
 }
