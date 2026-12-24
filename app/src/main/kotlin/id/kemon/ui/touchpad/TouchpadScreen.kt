@@ -1,5 +1,6 @@
 package id.kemon.ui.touchpad
 
+import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -51,6 +52,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import id.kemon.R
 import id.kemon.input.InputTransport
@@ -531,6 +534,16 @@ private fun KeyboardArea(
         }
     }
 
+    // Issue #21 AC5 fix: in landscape the portrait four rows of 48dp+ keys
+    // do not fit above the IME (only the first row stayed visible; the rest
+    // were clipped below the keyboard). Landscape therefore uses a compact
+    // arrangement — two wide rows (all special keys + modifiers) at reduced
+    // key height, with tighter vertical padding/gaps — so every key stays
+    // visible and reachable with the IME open. Portrait is unchanged.
+    val compact = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val keyHeight = if (compact) LANDSCAPE_KEY_HEIGHT else STANDARD_KEY_HEIGHT
+    val panelGap = if (compact) KemonDimens.GutterSm else KemonDimens.GutterMd
+
     Surface(
         modifier = modifier
             .clip(shape)
@@ -542,8 +555,11 @@ private fun KeyboardArea(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(KemonDimens.GutterXl),
-                verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+                .padding(
+                    horizontal = KemonDimens.GutterXl,
+                    vertical = if (compact) KemonDimens.GutterSm else KemonDimens.GutterXl,
+                ),
+                verticalArrangement = Arrangement.spacedBy(panelGap),
         ) {
             // Issue #21: the invisible keyboard area. It carries no visible
             // text at all (owner clarification: no readable text on this
@@ -693,36 +709,67 @@ private fun KeyboardArea(
                     ),
             )
             }
-            SpecialKeysPanel(
-                connected = connected,
-                onKeyDown = ::onSpecialKeyDown,
-                onKeyUp = { key ->
-                    if (connected) {
-                        transport?.specialKey(key, down = false)
-                        // The panel key's own lift ends the combination
-                        // (one-shots consumed, modifiers up) — see
-                        // onSpecialKeyDown.
-                        modifierKeys.endCombination()
+            if (compact) {
+                CompactKeysPanel(
+                    connected = connected,
+                    modifierStates = modifierStates,
+                    keyHeight = keyHeight,
+                    onSpecialKeyDown = { key ->
+                        onSpecialKeyDown(key)
+                    },
+                    onSpecialKeyUp = { key ->
+                        if (connected) {
+                            transport?.specialKey(key, down = false)
+                            // The panel key's own lift ends the combination
+                            // (one-shots consumed, modifiers up) — see
+                            // onSpecialKeyDown.
+                            modifierKeys.endCombination()
+                            onModifiersChanged()
+                        }
+                    },
+                    onModifierDown = { modifier ->
+                        modifierKeys.onDown(modifier)
                         onModifiersChanged()
-                    }
-                },
-            )
-            // FR-09: the modifier row (SPEC section 11) — bottom row, like
-            // a physical keyboard. Finger-hold is momentary, one tap arms,
-            // double-tap latches (UX-SPEC section 3, issue #20); active
-            // modifiers turn letters into key combinations.
-            ModifierKeysPanel(
-                enabled = connected,
-                modifierStates = modifierStates,
-                onDown = { modifier ->
-                    modifierKeys.onDown(modifier)
-                    onModifiersChanged()
-                },
-                onUp = { modifier ->
-                    modifierKeys.onUp(modifier)
-                    onModifiersChanged()
-                },
-            )
+                    },
+                    onModifierUp = { modifier ->
+                        modifierKeys.onUp(modifier)
+                        onModifiersChanged()
+                    },
+                )
+            } else {
+                SpecialKeysPanel(
+                    connected = connected,
+                    keyHeight = keyHeight,
+                    onKeyDown = ::onSpecialKeyDown,
+                    onKeyUp = { key ->
+                        if (connected) {
+                            transport?.specialKey(key, down = false)
+                            // The panel key's own lift ends the combination
+                            // (one-shots consumed, modifiers up) — see
+                            // onSpecialKeyDown.
+                            modifierKeys.endCombination()
+                            onModifiersChanged()
+                        }
+                    },
+                )
+                // FR-09: the modifier row (SPEC section 11) — bottom row, like
+                // a physical keyboard. Finger-hold is momentary, one tap arms,
+                // double-tap latches (UX-SPEC section 3, issue #20); active
+                // modifiers turn letters into key combinations.
+                ModifierKeysPanel(
+                    enabled = connected,
+                    modifierStates = modifierStates,
+                    keyHeight = keyHeight,
+                    onDown = { modifier ->
+                        modifierKeys.onDown(modifier)
+                        onModifiersChanged()
+                    },
+                    onUp = { modifier ->
+                        modifierKeys.onUp(modifier)
+                        onModifiersChanged()
+                    },
+                )
+            }
         }
     }
 }
@@ -736,6 +783,7 @@ private fun KeyboardArea(
 @Composable
 private fun SpecialKeysPanel(
     connected: Boolean,
+    keyHeight: Dp = STANDARD_KEY_HEIGHT,
     onKeyDown: (SpecialKey) -> Unit,
     onKeyUp: (SpecialKey) -> Unit,
 ) {
@@ -744,29 +792,29 @@ private fun SpecialKeysPanel(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
         ) {
-            SpecialKeyButton("Esc", stringResource(R.string.keyboard_key_escape), connected, Modifier.weight(1f), SpecialKey.Escape, onKeyDown, onKeyUp)
-            SpecialKeyButton("Tab", stringResource(R.string.keyboard_key_tab), connected, Modifier.weight(1f), SpecialKey.Tab, onKeyDown, onKeyUp)
-            SpecialKeyButton("Enter", stringResource(R.string.keyboard_key_enter), connected, Modifier.weight(1f), SpecialKey.Enter, onKeyDown, onKeyUp)
-            SpecialKeyButton("Bksp", stringResource(R.string.keyboard_key_backspace), connected, Modifier.weight(1f), SpecialKey.Backspace, onKeyDown, onKeyUp)
-            SpecialKeyButton("Del", stringResource(R.string.keyboard_key_delete), connected, Modifier.weight(1f), SpecialKey.Delete, onKeyDown, onKeyUp)
+            SpecialKeyButton("Esc", stringResource(R.string.keyboard_key_escape), connected, Modifier.weight(1f), keyHeight, SpecialKey.Escape, onKeyDown, onKeyUp)
+            SpecialKeyButton("Tab", stringResource(R.string.keyboard_key_tab), connected, Modifier.weight(1f), keyHeight, SpecialKey.Tab, onKeyDown, onKeyUp)
+            SpecialKeyButton("Enter", stringResource(R.string.keyboard_key_enter), connected, Modifier.weight(1f), keyHeight, SpecialKey.Enter, onKeyDown, onKeyUp)
+            SpecialKeyButton("Bksp", stringResource(R.string.keyboard_key_backspace), connected, Modifier.weight(1f), keyHeight, SpecialKey.Backspace, onKeyDown, onKeyUp)
+            SpecialKeyButton("Del", stringResource(R.string.keyboard_key_delete), connected, Modifier.weight(1f), keyHeight, SpecialKey.Delete, onKeyDown, onKeyUp)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
         ) {
-            SpecialKeyButton("Home", stringResource(R.string.keyboard_key_home), connected, Modifier.weight(1f), SpecialKey.Home, onKeyDown, onKeyUp)
-            SpecialKeyButton("End", stringResource(R.string.keyboard_key_end), connected, Modifier.weight(1f), SpecialKey.End, onKeyDown, onKeyUp)
-            SpecialKeyButton("PgUp", stringResource(R.string.keyboard_key_page_up), connected, Modifier.weight(1f), SpecialKey.PageUp, onKeyDown, onKeyUp)
-            SpecialKeyButton("PgDn", stringResource(R.string.keyboard_key_page_down), connected, Modifier.weight(1f), SpecialKey.PageDown, onKeyDown, onKeyUp)
+            SpecialKeyButton("Home", stringResource(R.string.keyboard_key_home), connected, Modifier.weight(1f), keyHeight, SpecialKey.Home, onKeyDown, onKeyUp)
+            SpecialKeyButton("End", stringResource(R.string.keyboard_key_end), connected, Modifier.weight(1f), keyHeight, SpecialKey.End, onKeyDown, onKeyUp)
+            SpecialKeyButton("PgUp", stringResource(R.string.keyboard_key_page_up), connected, Modifier.weight(1f), keyHeight, SpecialKey.PageUp, onKeyDown, onKeyUp)
+            SpecialKeyButton("PgDn", stringResource(R.string.keyboard_key_page_down), connected, Modifier.weight(1f), keyHeight, SpecialKey.PageDown, onKeyDown, onKeyUp)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
         ) {
-            SpecialKeyButton("\u2190", stringResource(R.string.keyboard_key_arrow_left), connected, Modifier.weight(1f), SpecialKey.ArrowLeft, onKeyDown, onKeyUp)
-            SpecialKeyButton("\u2191", stringResource(R.string.keyboard_key_arrow_up), connected, Modifier.weight(1f), SpecialKey.ArrowUp, onKeyDown, onKeyUp)
-            SpecialKeyButton("\u2193", stringResource(R.string.keyboard_key_arrow_down), connected, Modifier.weight(1f), SpecialKey.ArrowDown, onKeyDown, onKeyUp)
-            SpecialKeyButton("\u2192", stringResource(R.string.keyboard_key_arrow_right), connected, Modifier.weight(1f), SpecialKey.ArrowRight, onKeyDown, onKeyUp)
+            SpecialKeyButton("\u2190", stringResource(R.string.keyboard_key_arrow_left), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowLeft, onKeyDown, onKeyUp)
+            SpecialKeyButton("\u2191", stringResource(R.string.keyboard_key_arrow_up), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowUp, onKeyDown, onKeyUp)
+            SpecialKeyButton("\u2193", stringResource(R.string.keyboard_key_arrow_down), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowDown, onKeyDown, onKeyUp)
+            SpecialKeyButton("\u2192", stringResource(R.string.keyboard_key_arrow_right), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowRight, onKeyDown, onKeyUp)
         }
     }
 }
@@ -778,6 +826,7 @@ private fun SpecialKeyButton(
     description: String,
     enabled: Boolean,
     modifier: Modifier,
+    keyHeight: Dp = STANDARD_KEY_HEIGHT,
     specialKey: SpecialKey,
     onKeyDown: (SpecialKey) -> Unit,
     onKeyUp: (SpecialKey) -> Unit,
@@ -787,7 +836,7 @@ private fun SpecialKeyButton(
 
     Surface(
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = keyHeight)
             .semantics { contentDescription = description }
             .clip(shape)
             .border(1.dp, colors.outlineVariant, shape),
@@ -797,7 +846,7 @@ private fun SpecialKeyButton(
     ) {
         Box(
             modifier = Modifier
-                .heightIn(min = 48.dp)
+                .heightIn(min = keyHeight)
                 .pointerInput(enabled, specialKey) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -852,6 +901,7 @@ private class ModifierDescriptor(
 private fun ModifierKeysPanel(
     enabled: Boolean,
     modifierStates: Map<KeyboardModifier, ModifierState>,
+    keyHeight: Dp = STANDARD_KEY_HEIGHT,
     onDown: (KeyboardModifier) -> Unit,
     onUp: (KeyboardModifier) -> Unit,
 ) {
@@ -890,7 +940,7 @@ private fun ModifierKeysPanel(
         horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
     ) {
         for (descriptor in descriptors) {
-            ModifierButton(descriptor, enabled, Modifier.weight(1f), modifierStates, onDown, onUp)
+            ModifierButton(descriptor, enabled, Modifier.weight(1f), keyHeight, modifierStates, onDown, onUp)
         }
     }
 }
@@ -911,6 +961,7 @@ private fun ModifierButton(
     descriptor: ModifierDescriptor,
     enabled: Boolean,
     modifier: Modifier,
+    keyHeight: Dp = STANDARD_KEY_HEIGHT,
     modifierStates: Map<KeyboardModifier, ModifierState>,
     onDown: (KeyboardModifier) -> Unit,
     onUp: (KeyboardModifier) -> Unit,
@@ -936,7 +987,7 @@ private fun ModifierButton(
 
     Surface(
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = keyHeight)
             .semantics { contentDescription = talkBack }
             .clip(shape)
             .border(borderWidth, borderColor, shape),
@@ -946,7 +997,7 @@ private fun ModifierButton(
     ) {
         Box(
             modifier = Modifier
-                .heightIn(min = 48.dp)
+                .heightIn(min = keyHeight)
                 .pointerInput(enabled, key) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -1074,6 +1125,95 @@ private fun TouchpadButton(
         }
     }
 }
+
+/**
+ * Issue #21 AC5: the compact landscape arrangement — two wide rows using
+ * the landscape width (all 13 special keys, then the 4 modifiers) at
+ * reduced key height, so every key fits and stays reachable with the IME
+ * open in landscape. Same press/release behaviour and TalkBack labels as
+ * the portrait panels; only the layout differs.
+ */
+@Composable
+private fun CompactKeysPanel(
+    connected: Boolean,
+    modifierStates: Map<KeyboardModifier, ModifierState>,
+    keyHeight: Dp,
+    onSpecialKeyDown: (SpecialKey) -> Unit,
+    onSpecialKeyUp: (SpecialKey) -> Unit,
+    onModifierDown: (KeyboardModifier) -> Unit,
+    onModifierUp: (KeyboardModifier) -> Unit,
+) {
+    val descriptors = listOf(
+        ModifierDescriptor(
+            KeyboardModifier.Ctrl,
+            "Ctrl",
+            stringResource(R.string.keyboard_key_ctrl),
+            stringResource(R.string.keyboard_key_ctrl_armed),
+            stringResource(R.string.keyboard_key_ctrl_latched),
+        ),
+        ModifierDescriptor(
+            KeyboardModifier.Alt,
+            "Alt",
+            stringResource(R.string.keyboard_key_alt),
+            stringResource(R.string.keyboard_key_alt_armed),
+            stringResource(R.string.keyboard_key_alt_latched),
+        ),
+        ModifierDescriptor(
+            KeyboardModifier.Shift,
+            "Shift",
+            stringResource(R.string.keyboard_key_shift),
+            stringResource(R.string.keyboard_key_shift_armed),
+            stringResource(R.string.keyboard_key_shift_latched),
+        ),
+        ModifierDescriptor(
+            KeyboardModifier.Win,
+            "Win",
+            stringResource(R.string.keyboard_key_win),
+            stringResource(R.string.keyboard_key_win_armed),
+            stringResource(R.string.keyboard_key_win_latched),
+        ),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+        ) {
+            SpecialKeyButton("Esc", stringResource(R.string.keyboard_key_escape), connected, Modifier.weight(1f), keyHeight, SpecialKey.Escape, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("Tab", stringResource(R.string.keyboard_key_tab), connected, Modifier.weight(1f), keyHeight, SpecialKey.Tab, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("Enter", stringResource(R.string.keyboard_key_enter), connected, Modifier.weight(1f), keyHeight, SpecialKey.Enter, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("Bksp", stringResource(R.string.keyboard_key_backspace), connected, Modifier.weight(1f), keyHeight, SpecialKey.Backspace, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("Del", stringResource(R.string.keyboard_key_delete), connected, Modifier.weight(1f), keyHeight, SpecialKey.Delete, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("Home", stringResource(R.string.keyboard_key_home), connected, Modifier.weight(1f), keyHeight, SpecialKey.Home, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("End", stringResource(R.string.keyboard_key_end), connected, Modifier.weight(1f), keyHeight, SpecialKey.End, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("PgUp", stringResource(R.string.keyboard_key_page_up), connected, Modifier.weight(1f), keyHeight, SpecialKey.PageUp, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("PgDn", stringResource(R.string.keyboard_key_page_down), connected, Modifier.weight(1f), keyHeight, SpecialKey.PageDown, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("\u2190", stringResource(R.string.keyboard_key_arrow_left), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowLeft, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("\u2191", stringResource(R.string.keyboard_key_arrow_up), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowUp, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("\u2193", stringResource(R.string.keyboard_key_arrow_down), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowDown, onSpecialKeyDown, onSpecialKeyUp)
+            SpecialKeyButton("\u2192", stringResource(R.string.keyboard_key_arrow_right), connected, Modifier.weight(1f), keyHeight, SpecialKey.ArrowRight, onSpecialKeyDown, onSpecialKeyUp)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+        ) {
+            for (descriptor in descriptors) {
+                ModifierButton(descriptor, connected, Modifier.weight(1f), keyHeight, modifierStates, onModifierDown, onModifierUp)
+            }
+        }
+    }
+}
+
+/** Standard (portrait) key height: the SPEC section 10 48dp+ target. */
+private val STANDARD_KEY_HEIGHT = 48.dp
+
+/**
+ * Issue #21 AC5: reduced landscape key height — the only height at which
+ * two rows of keys fit in the space remaining above the IME in landscape.
+ * Deliberately below the portrait 48dp target; landscape reachability
+ * (AC5) takes precedence here because the alternative is keys clipped
+ * below the keyboard entirely.
+ */
+private val LANDSCAPE_KEY_HEIGHT = 36.dp
 
 /** How far a finger may travel while a gesture still counts as a tap. */
 private val TAP_SLOP_DP = 8.dp
