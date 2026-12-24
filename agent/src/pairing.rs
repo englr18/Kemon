@@ -241,6 +241,10 @@ pub struct PairingAttempt {
     wrong_codes: u8,
     pc_confirmed: bool,
     open: bool,
+    /// Issue #23 (Q10): the Phone's `hello` has been seen. The 120 s expiry
+    /// is re-anchored at hello so the agent clock matches the Phone
+    /// countdown; before hello the tray-open expiry still applies.
+    hello_seen: bool,
 }
 
 impl PairingAttempt {
@@ -253,7 +257,27 @@ impl PairingAttempt {
             wrong_codes: 0,
             pc_confirmed: false,
             open: true,
+            hello_seen: false,
         }
+    }
+
+    /// Issue #23 (Q10): anchor the 120 s expiry at the Phone's `hello`.
+    /// A second hello never extends the attempt further, and a hello on a
+    /// closed attempt changes nothing (the caller already rejects those).
+    pub fn note_hello(&mut self, now_ms: u128) {
+        if self.open && !self.hello_seen {
+            self.expires_at_ms = now_ms + ATTEMPT_TTL_MS;
+            self.hello_seen = true;
+        }
+    }
+
+    pub fn hello_seen(&self) -> bool {
+        self.hello_seen
+    }
+
+    /// The current expiry (issue #23; consumed by the D3 countdown in #25).
+    pub fn expires_at_ms(&self) -> u128 {
+        self.expires_at_ms
     }
 
     pub fn is_open(&self) -> bool {
@@ -487,6 +511,35 @@ mod tests {
         assert_eq!(
             attempt.submit(1_000 + ATTEMPT_TTL_MS, "868366", "868366"),
             SubmitOutcome::Expired,
+        );
+    }
+
+    #[test]
+    fn hello_reanchors_the_expiry_once_keeping_the_pre_hello_expiry() {
+        // Issue #23 (Q10): the 120 s clock runs from Phone hello; an attempt
+        // that never receives a hello still expires 2 minutes after opening.
+        let mut attempt = PairingAttempt::open(0, NONCE);
+        assert!(attempt.is_expired(ATTEMPT_TTL_MS));
+        attempt.note_hello(60_000);
+        assert!(!attempt.is_expired(60_000 + ATTEMPT_TTL_MS - 1));
+        assert!(attempt.is_expired(60_000 + ATTEMPT_TTL_MS));
+        // A second hello does not extend the attempt further.
+        attempt.note_hello(100_000);
+        assert!(attempt.is_expired(60_000 + ATTEMPT_TTL_MS));
+        assert_eq!(attempt.expires_at_ms(), 60_000 + ATTEMPT_TTL_MS);
+        assert!(attempt.hello_seen());
+    }
+
+    #[test]
+    fn a_value_submitted_past_the_pre_hello_expiry_is_accepted_once_hello_reanchored() {
+        let mut attempt = PairingAttempt::open(0, NONCE);
+        attempt.note_hello(60_000);
+        let expected = attempt.value(&fp(PC), &fp(PHONE));
+        // 150 s is past the original 120 s expiry but inside the
+        // hello-anchored one.
+        assert_eq!(
+            attempt.submit(150_000, &expected, &expected),
+            SubmitOutcome::Accepted,
         );
     }
 

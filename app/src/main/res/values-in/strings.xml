@@ -49,7 +49,7 @@
     <string name="pairing_connecting">Menghubungkan ke PC…</string>
     <string name="pairing_waiting_for_value">Terhubung. Menunggu kode atau QR dari PC…</string>
     <string name="pairing_success">Berhasil dipasangkan</string>
-    <string name="pairing_mismatch">Kode tidak cocok dengan sertifikat PC. Tutup dialog, buka pasangan kembali di PC, lalu coba lagi.</string>
+    <string name="pairing_mismatch">Kode itu tidak cocok dengan PC ini. Periksa kode di PC dan coba lagi.</string>
     <string name="pairing_wrong_code">Kode salah. Periksa PC dan coba lagi.</string>
     <string name="pairing_expired">Kode kedaluwarsa. Buka pasangan kembali di PC.</string>
     <string name="pairing_qr_mismatch">QR tidak cocok dengan PC ini. Pasangan gagal.</string>
@@ -59,6 +59,17 @@
     <string name="pairing_host">Alamat PC</string>
     <string name="pairing_port">Porta</string>
     <string name="pairing_back">Kembali</string>
+    <!-- Issue #23 (UX-SPEC A4/A5/A6, Q13-Q15): hitung mundur, pemulihan, menunggu, batal. -->
+    <string name="pairing_countdown">Kode kedaluwarsa dalam %1$s</string>
+    <string name="pairing_expired_now">Kode ini sudah kedaluwarsa.</string>
+    <string name="pairing_request_new_code">Minta kode baru</string>
+    <string name="pairing_camera_denied_fallback">Akses kamera ditolak. Masukkan kode sebagai gantinya.</string>
+    <string name="pairing_invalid_qr">Kode QR itu bukan kode pemasangan Kemon.</string>
+    <string name="pairing_waiting_confirm">Konfirmasi di PC Anda — tampilkan kode yang sama:</string>
+    <string name="pairing_cancel">Batal</string>
+    <string name="pairing_cancelled">Pemasangan dibatalkan.</string>
+    <string name="pairing_failure_dismiss">Tutup</string>
+    <string name="pairing_pc_name">%1$s</string>
 
     <!-- FR-02 Koneksi manual -->
     <string name="manual_add">Hubungkan manual</string>

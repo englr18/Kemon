@@ -5,6 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import id.kemon.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +22,8 @@ enum class PairingPhase {
     /** Value accepted; repeating `confirm` until the PC clicks Confirm. */
     WaitingForPc,
     Success,
+    /** Issue #23 (Q15): the entry-phase clock ran out; Request new code is shown. */
+    Expired,
     Error;
 
     /**
@@ -38,6 +42,10 @@ data class PairingUiState(
     val message: String? = null,
     val attemptsRemaining: Int? = null,
     val pairedDevice: PairedDevice? = null,
+    /** Issue #23 (Q15, review fix 7): hello-anchored expiry for the countdown. */
+    val deadlineMs: Long? = null,
+    /** Issue #23 (Q13): the Verification Value shown in the waiting phase. */
+    val verificationValue: String? = null,
 )
 
 /** Owns one pairing flow and persists Paired Devices across restarts. */
@@ -48,6 +56,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     private val _state = MutableStateFlow(PairingUiState())
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
     private var controller: PairingController? = null
+    private var expiryJob: Job? = null
 
     private fun pairedDevices(): List<PairedDevice> = store.all()
 
@@ -76,7 +85,20 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                 begin
             }
             when (result) {
-                is BeginResult.Started -> _state.value = PairingUiState(PairingPhase.WaitingForValue)
+                is BeginResult.Started -> {
+                    // Issue #23 (review fix 7): expose the hello-anchored
+                    // deadline + verification value to the UI and run the
+                    // countdown to expiry.
+                    val begun = PairingViewModelLogic.onBeginStarted(
+                        PairingUiState(
+                            phase = PairingPhase.WaitingForValue,
+                            deadlineMs = result.deadlineMs,
+                            verificationValue = result.expectedValue,
+                        ),
+                    )
+                    _state.value = begun
+                    scheduleExpiry(result.deadlineMs)
+                }
                 is BeginResult.Failure -> _state.value = PairingUiState(
                     phase = PairingPhase.Error,
                     message = messageFor(result.reason),
@@ -94,28 +116,37 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     private fun submit(value: String, nonce: ByteArray?, pcFp: ByteArray?) {
         val active = controller ?: return
         if (_state.value.phase != PairingPhase.WaitingForValue) return
-        _state.value = PairingUiState(PairingPhase.Verifying)
+        val before = _state.value
+        _state.value = before.copy(phase = PairingPhase.Verifying)
         viewModelScope.launch {
             val accepted = withContext(Dispatchers.IO) {
                 runCatching { active.submit(value, nonce, pcFp) }
                     .getOrElse { SubmitResult.Failure(it.message ?: "connection-failed") }
             }
             if (accepted is SubmitResult.Failure) {
-                controller = null
-                _state.value = PairingUiState(
-                    phase = PairingPhase.Error,
-                    message = messageFor(accepted.reason),
-                    attemptsRemaining = accepted.attemptsRemaining,
-                )
+                // Issue #23 (Q11): a local mismatch or PC rejection stays in
+                // the entry phase with the controller alive; exhaustion,
+                // expiry, and connection loss end in Error (devices+reason).
+                val next = PairingViewModelLogic.onSubmitFailure(before, accepted)
+                _state.value = if (next.phase == PairingPhase.Error) {
+                    next.copy(message = messageFor(accepted.reason))
+                } else {
+                    next.copy(message = messageFor(accepted.reason))
+                }
+                if (!PairingViewModelLogic.shouldKeepController(next.phase, accepted)) {
+                    controller = null
+                    cancelExpiry()
+                }
                 return@launch
             }
 
-            _state.value = PairingUiState(PairingPhase.WaitingForPc)
+            _state.value = before.copy(phase = PairingPhase.WaitingForPc, message = null)
             val result = withContext(Dispatchers.IO) {
                 runCatching { active.waitForConfirmation() }
                     .getOrElse { PairingResult.Failure(it.message ?: "connection-failed") }
             }
             controller = null
+            cancelExpiry()
             _state.value = when (result) {
                 is PairingResult.Success -> PairingUiState(
                     phase = PairingPhase.Success,
@@ -131,11 +162,57 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Issue #23 (Q13): Cancel in the waiting phase cancels the Pairing
+     * Attempt — the controller is cancelled (TLS closed) so the code is
+     * unusable afterwards — and lands on the terminal Error state the
+     * screen maps to Devices with the reason.
+     */
+    fun cancel() {
+        val cancelled = PairingViewModelLogic.onCancelled(_state.value)
+        _state.value = cancelled.copy(
+            message = app.getString(R.string.pairing_cancelled),
+        )
+        expiryJob?.cancel()
+        expiryJob = null
+        controller?.cancel()
+        controller = null
+    }
+
+    private fun scheduleExpiry(deadlineMs: Long) {
+        expiryJob?.cancel()
+        expiryJob = viewModelScope.launch {
+            delay((deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L))
+            if (_state.value.deadlineMs == deadlineMs) {
+                onAttemptExpired()
+            }
+        }
+    }
+
+    private fun onAttemptExpired() {
+        val next = PairingViewModelLogic.onExpiry(_state.value)
+        _state.value = if (next.phase == PairingPhase.Error) {
+            next.copy(message = app.getString(R.string.pairing_expired))
+        } else {
+            next
+        }
+        controller?.cancel()
+        controller = null
+        expiryJob?.cancel()
+        expiryJob = null
+    }
+
+    private fun cancelExpiry() {
+        expiryJob?.cancel()
+        expiryJob = null
+    }
+
     fun revoke(deviceId: ByteArray) {
         store.revoke(deviceId)
     }
 
     override fun onCleared() {
+        cancelExpiry()
         controller?.cancel()
         controller = null
         super.onCleared()

@@ -132,6 +132,10 @@ class MainActivity : ComponentActivity() {
                     // Saved at this level: rotation/process death on either
                     // screen restores the mode (Q1).
                     var keyboardMode by rememberSaveable { mutableStateOf(false) }
+                    // Issue #23 (Q13): a terminal pairing failure returns to
+                    // Devices with the reason; hoisted beside the screen
+                    // stack so it survives the Pairing → Devices switch.
+                    var pairingFailure by rememberSaveable { mutableStateOf<String?>(null) }
                     val deviceListViewModel: DeviceListViewModel = viewModel()
 
                     // FR-09 / UX-SPEC section 3 (issue #20, Q37): the modifier
@@ -169,7 +173,10 @@ class MainActivity : ComponentActivity() {
 
                     when (val current = screen) {
                         Screen.Devices -> DeviceListScreen(
+                            pairingFailureMessage = pairingFailure,
+                            onDismissPairingFailure = { pairingFailure = null },
                             onPair = { pc: DiscoveredPc ->
+                                pairingFailure = null
                                 screen = Screen.Pairing(pc.host, pc.port, pc.name)
                             },
                             onAddManual = { screen = Screen.Manual },
@@ -221,12 +228,17 @@ class MainActivity : ComponentActivity() {
                         }
 
                         is Screen.Pairing -> {
-                            BackHandler { screen = Screen.Devices }
+                            // PairingScreen owns its BackHandler (cancel +
+                            // leave, issue #23 Q13); no second handler here.
                             PairingScreen(
                                 host = current.host,
                                 port = current.port,
                                 pcName = current.pcName,
                                 onBack = { screen = Screen.Devices },
+                                onFailed = { reason ->
+                                    pairingFailure = reason
+                                    screen = Screen.Devices
+                                },
                                 onPaired = {
                                     // Pairing success advances to the Touchpad
                                     // (UX-SPEC section 5) as an explicit Connect.

@@ -82,6 +82,9 @@ fun DeviceListScreen(
     /** UX-SPEC review fix 11: the Devices-card Connect is a Session start too. */
     onSessionConnect: () -> Unit = {},
     onOpenPcDetails: (PairedDevice) -> Unit = {},
+    /** Issue #23 (Q13): the pairing-failure reason shown on return. */
+    pairingFailureMessage: String? = null,
+    onDismissPairingFailure: () -> Unit = {},
     viewModel: DeviceListViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -120,6 +123,11 @@ fun DeviceListScreen(
             verticalArrangement = Arrangement.spacedBy(KemonDimens.Section),
         ) {
             DeviceListHeader()
+            // Issue #23 (Q13): reject/timeout/expiry/cancel return to
+            // Devices with the reason; shown until dismissed.
+            pairingFailureMessage?.let { reason ->
+                PairingFailureLine(reason = reason, onDismiss = onDismissPairingFailure)
+            }
             SessionStatusCard(onConnect = onSessionConnect)
             if (batteryNeeded) {
                 BatteryBanner()
@@ -281,6 +289,29 @@ private fun SessionStatusCard(onConnect: () -> Unit = {}) {
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+}
+
+/** Issue #23 (Q13): the pairing failure reason on return to Devices. */
+@Composable
+private fun PairingFailureLine(reason: String, onDismiss: () -> Unit) {
+    val colors = KemonTheme.colors
+    val type = KemonTheme.typography
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+    ) {
+        Text(
+            text = reason,
+            style = type.bodyMedium,
+            color = colors.error,
+        )
+        KemonButton(
+            text = stringResource(R.string.pairing_failure_dismiss),
+            onClick = onDismiss,
+            variant = KemonButtonVariant.Secondary,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

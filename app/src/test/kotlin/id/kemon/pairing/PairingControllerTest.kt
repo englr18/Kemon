@@ -90,6 +90,31 @@ class PairingControllerTest {
     }
 
     @Test
+    fun `a pc rejection leaves the controller alive for the next try`() {
+        // Issue #23 AC3: after a PC-rejected wrong code the entry phase
+        // stays usable — a second submit on the same controller succeeds.
+        val store = InMemoryPairedDeviceStore()
+        val channel = FakeChannel(
+            pcCert,
+            listOf(
+                offer(),
+                ControlMessage.SubmitResult(1, false, 4, "wrong-value"),
+                accepted(),
+                success(),
+            ),
+        )
+        val controller = PairingController(channel, identity, store)
+
+        controller.begin("host", 47840)
+        assertEquals(SubmitResult.Failure("wrong-value", 4), controller.submit(expected))
+        assertTrue(store.all().isEmpty())
+
+        assertEquals(SubmitResult.Accepted, controller.submit(expected))
+        assertTrue(controller.waitForConfirmation() is PairingResult.Success)
+        assertEquals(1, store.all().size)
+    }
+
+    @Test
     fun `a mismatch fails at submit without creating a paired device`() {
         val store = InMemoryPairedDeviceStore()
         val channel = FakeChannel(pcCert, listOf(offer()))
@@ -254,6 +279,17 @@ class PairingControllerTest {
 
         assertEquals(PairingResult.Failure("attempt-expired"), controller.waitForConfirmation())
         assertTrue(store.all().isEmpty())
+    }
+
+    @Test
+    fun `begin started carries the hello anchored deadline`() {
+        // Issue #23 (review fix 7): the UI countdown reads this deadline.
+        val channel = FakeChannel(pcCert, listOf(offer()))
+        val begun = PairingController(
+            channel, identity, InMemoryPairedDeviceStore(), clock = { 1_000L },
+        ).begin("host", 47840) as BeginResult.Started
+
+        assertEquals(1_000L + PairingAttempt.TTL_MS, begun.deadlineMs)
     }
 
     @Test

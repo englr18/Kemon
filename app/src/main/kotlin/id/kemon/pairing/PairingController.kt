@@ -21,8 +21,10 @@ sealed class BeginResult {
     data class Started(
         val nonce: ByteArray,
         val pcFp: ByteArray,
-        /** Kept internal for the Phone's local check; never shown to the user. */
+        /** The SAS the Phone checks entries against; shown in the waiting phase (Q13). */
         val expectedValue: String,
+        /** Issue #23 (review fix 7): the hello-anchored expiry, for the Phone countdown. */
+        val deadlineMs: Long,
     ) : BeginResult()
     data class Failure(val reason: String) : BeginResult()
 }
@@ -97,13 +99,14 @@ class PairingController(
 
             val pcFp = VerificationValue.fingerprint(channel.peerCertificateDer())
             val expected = VerificationValue.derive(pcFp, identity.fingerprint, nonce)
+            val deadlineMs = clock() + PairingAttempt.TTL_MS
             session = LiveSession(
                 nonce = nonce,
                 pcFp = pcFp,
                 expected = expected,
-                deadlineMs = clock() + PairingAttempt.TTL_MS,
+                deadlineMs = deadlineMs,
             )
-            return BeginResult.Started(nonce, pcFp, expected)
+            return BeginResult.Started(nonce, pcFp, expected, deadlineMs)
         } catch (error: Exception) {
             return beginFailure(error.message ?: "connection-failed")
         }
@@ -122,6 +125,10 @@ class PairingController(
             return SubmitResult.Failure("qr-certificate-mismatch")
         }
         // The Phone never trusts the displayed value alone.
+        if (clock() >= active.deadlineMs) {
+            finish()
+            return SubmitResult.Failure("attempt-expired")
+        }
         if (!value.contentEquals(active.expected)) {
             return SubmitResult.Failure("verification-value-mismatch")
         }
@@ -131,12 +138,21 @@ class PairingController(
                 is ControlMessage.SubmitResult -> if (reply.accepted) {
                     SubmitResult.Accepted
                 } else {
+                    // Issue #23 (Q11): a PC rejection consumes one try but
+                    // the attempt (and this controller) stays alive so the
+                    // remaining tries are usable.
                     SubmitResult.Failure("wrong-value", reply.attemptsRemaining)
                 }
-                is ControlMessage.Error -> SubmitResult.Failure(reply.reason)
+                is ControlMessage.Error -> {
+                    if (reply.reason == "attempt-expired" || reply.reason == "too-many-attempts") {
+                        finish()
+                    }
+                    SubmitResult.Failure(reply.reason)
+                }
                 else -> SubmitResult.Failure("unexpected-reply")
             }
         } catch (error: Exception) {
+            finish()
             SubmitResult.Failure(error.message ?: "connection-failed")
         }
     }

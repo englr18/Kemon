@@ -825,10 +825,15 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             };
             let phone_fp = fingerprint(&cert_der);
             let (expected, nonce) = {
-                let attempt_guard = shared.attempt.lock().unwrap();
-                let Some(attempt) = attempt_guard.as_ref() else {
+                let mut attempt_guard = shared.attempt.lock().unwrap();
+                let Some(attempt) = attempt_guard.as_mut() else {
                     return error("no-open-attempt");
                 };
+                // Issue #23 (Q10): the 120 s clock starts at Phone hello,
+                // so the agent expiry matches the Phone countdown. The
+                // pre-hello expiry above still rejects a hello that arrives
+                // after it (AC6); a second hello never extends the attempt.
+                attempt.note_hello(now_ms);
                 (attempt.value(&shared.pc_fp, &phone_fp), attempt.nonce())
             };
             let dialog = PairingDialog {
@@ -2034,6 +2039,49 @@ mod tests {
         let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
         assert_eq!(
             handle_message(&shared, &mut session, 1_000, &hello(&cert)),
+            error("no-open-attempt"),
+        );
+    }
+
+    #[test]
+    fn hello_reanchors_the_attempt_expiry() {
+        // Issue #23 (Q10): the agent clock starts at Phone hello, matching
+        // the Phone countdown, not at tray-open.
+        let shared = new_shared();
+        shared.open_attempt(0, nonce());
+        let mut session = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        handle_message(&shared, &mut session, 60_000, &hello(&cert));
+        let phone_fp = fingerprint(b"phone cert");
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        // 150 s is past the tray-open expiry but inside the hello-anchored one.
+        assert_eq!(
+            handle_message(&shared, &mut session, 150_000, &submit(&expected)),
+            vec![Outbound::SubmitResult {
+                v: PROTOCOL_VERSION,
+                accepted: true,
+                attempts_remaining: MAX_WRONG_CODES,
+                reason: None,
+            }],
+        );
+    }
+
+    #[test]
+    fn hello_after_the_pre_hello_expiry_is_rejected() {
+        // Issue #23 AC6: an attempt left waiting >2 minutes before the Phone
+        // connects is expired pre-hello.
+        let shared = new_shared();
+        shared.open_attempt(0, nonce());
+        let mut session = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        assert_eq!(
+            handle_message(&shared, &mut session, ATTEMPT_TTL_MS, &hello(&cert)),
             error("no-open-attempt"),
         );
     }

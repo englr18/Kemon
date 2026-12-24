@@ -2,6 +2,7 @@ package id.kemon.ui.pairing
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -46,9 +47,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import id.kemon.R
+import id.kemon.pairing.PairingCountdown
 import id.kemon.pairing.PairingPhase
+import id.kemon.pairing.PairingQrOutcome
 import id.kemon.pairing.PairingViewModel
-import id.kemon.pairing.QrPayload
+import id.kemon.pairing.PairingViewModelLogic
 import id.kemon.ui.components.KemonButton
 import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonIconButton
@@ -67,12 +70,19 @@ fun PairingScreen(
     pcName: String? = null,
     onBack: () -> Unit,
     onPaired: () -> Unit = {},
+    /** Issue #23 (Q13): terminal failures return here with the reason. */
+    onFailed: (String) -> Unit = { onBack() },
     viewModel: PairingViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var useQr by remember { mutableStateOf(true) }
     var code by remember { mutableStateOf("") }
     var pairedNotified by remember { mutableStateOf(false) }
+    // Issue #23 (Q14): the inline explanations for the recovery paths.
+    var cameraDenied by remember { mutableStateOf(false) }
+    var invalidQr by remember { mutableStateOf(false) }
+    // Issue #23 (review fix 7): the live countdown tick.
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
     // Open the TLS connection and say `hello` immediately, so the PC can show
     // its dialog before the user has a code or QR to enter.
@@ -86,7 +96,33 @@ fun PairingScreen(
         }
     }
 
+    // Issue #23 (review fix 7): tick the countdown every second while the
+    // attempt is live; the ViewModel owns the expiry transition itself.
+    LaunchedEffect(state.deadlineMs, state.phase.isFlowInFlight) {
+        if (state.deadlineMs != null && state.phase.isFlowInFlight) {
+            while (true) {
+                kotlinx.coroutines.delay(500L)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    // Issue #23 (Q14): camera denial falls back to code entry automatically.
+    LaunchedEffect(cameraDenied) {
+        if (PairingViewModelLogic.shouldFallbackToCodeEntry(cameraDenied)) {
+            useQr = false
+        }
+    }
+
     val canEnter = state.phase == PairingPhase.WaitingForValue || state.phase == PairingPhase.Verifying
+    val cancelAndLeave = {
+        viewModel.cancel()
+        onBack()
+    }
+
+    // Issue #23 (Q13): system Back also cancels the attempt instead of
+    // leaving the TLS/attempt to linger.
+    BackHandler { cancelAndLeave() }
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
@@ -99,16 +135,37 @@ fun PairingScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 KemonIconButton(icon = {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.pairing_back))
-                }, onClick = onBack)
+                }, onClick = cancelAndLeave)
                 Column(modifier = Modifier.padding(start = KemonDimens.GutterMd)) {
                     Text(
                         text = stringResource(R.string.pairing_title),
                         style = KemonTheme.typography.headlineMedium,
                         color = KemonTheme.colors.onSurface,
                     )
+                    // Issue #23: the PC name, when known, names the screen.
+                    val pcLabel = pcName?.takeIf { it.isNotBlank() } ?: host
+                    Text(
+                        text = stringResource(R.string.pairing_pc_name, pcLabel),
+                        style = KemonTheme.typography.titleMedium,
+                        color = KemonTheme.colors.onSurfaceVariant,
+                    )
                     Text(
                         text = stringResource(R.string.pairing_subtitle),
                         style = KemonTheme.typography.bodyMedium,
+                        color = KemonTheme.colors.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Issue #23 (review fix 7): the live expiry countdown.
+            state.deadlineMs?.let { deadline ->
+                if (state.phase.isFlowInFlight) {
+                    Text(
+                        text = stringResource(
+                            R.string.pairing_countdown,
+                            PairingCountdown.format(deadline - nowMs),
+                        ),
+                        style = KemonTheme.typography.labelMedium,
                         color = KemonTheme.colors.onSurfaceVariant,
                     )
                 }
@@ -120,17 +177,55 @@ fun PairingScreen(
                     style = KemonTheme.typography.bodyMedium,
                     color = KemonTheme.colors.onSurfaceVariant,
                 )
-                PairingPhase.WaitingForPc -> Text(
-                    text = stringResource(R.string.pairing_waiting),
-                    style = KemonTheme.typography.bodyMedium,
-                    color = KemonTheme.colors.onSurfaceVariant,
-                )
+                PairingPhase.WaitingForPc -> {
+                    // Issue #23 (Q13, A6): the Verification Value for
+                    // comparison with the PC, plus a real Cancel that
+                    // cancels the Pairing Attempt (always available here).
+                    Text(
+                        text = stringResource(R.string.pairing_waiting_confirm),
+                        style = KemonTheme.typography.bodyMedium,
+                        color = KemonTheme.colors.onSurfaceVariant,
+                    )
+                    state.verificationValue?.let { value ->
+                        Text(
+                            text = value,
+                            style = KemonTheme.typography.monoLarge,
+                            color = KemonTheme.colors.onSurface,
+                        )
+                    }
+                    KemonButton(
+                        text = stringResource(R.string.pairing_cancel),
+                        onClick = cancelAndLeave,
+                        variant = KemonButtonVariant.Secondary,
+                    )
+                }
                 PairingPhase.Success -> Text(
                     text = state.message ?: stringResource(R.string.pairing_success),
                     style = KemonTheme.typography.titleMedium,
                     color = KemonTheme.statusColors.connected,
                 )
+                PairingPhase.Expired -> {
+                    // Issue #23 (Q15): expired in the entry phase — Request
+                    // new code prompts the PC; a fresh attempt opens only
+                    // via the agent's New code (D3 ticket #25). No silent
+                    // re-open.
+                    Text(
+                        text = stringResource(R.string.pairing_expired_now),
+                        style = KemonTheme.typography.bodyMedium,
+                        color = KemonTheme.colors.error,
+                    )
+                    KemonButton(
+                        text = stringResource(R.string.pairing_request_new_code),
+                        onClick = cancelAndLeave,
+                        variant = KemonButtonVariant.Secondary,
+                    )
+                }
                 PairingPhase.Error -> {
+                    // Issue #23 (Q13): reject/timeout/expiry/cancel return to
+                    // Devices with the reason as soon as this terminal state
+                    // is observed; the message renders on Devices.
+                    val errorText = state.message ?: stringResource(R.string.pairing_error, "unknown")
+                    LaunchedEffect(errorText) { onFailed(errorText) }
                     Text(
                         text = state.message ?: stringResource(R.string.pairing_error, "unknown"),
                         style = KemonTheme.typography.bodyMedium,
@@ -145,6 +240,25 @@ fun PairingScreen(
                     }
                 }
                 PairingPhase.Idle, PairingPhase.Verifying, PairingPhase.WaitingForValue -> Unit
+            }
+
+            // Issue #23 (Q11): a retryable rejection message stays visible
+            // above the entry field while the phase remains WaitingForValue.
+            if (state.phase == PairingPhase.WaitingForValue) {
+                state.message?.let { message ->
+                    Text(
+                        text = message,
+                        style = KemonTheme.typography.bodyMedium,
+                        color = KemonTheme.colors.error,
+                    )
+                }
+                state.attemptsRemaining?.let { remaining ->
+                    Text(
+                        text = stringResource(R.string.pairing_attempts_remaining, remaining),
+                        style = KemonTheme.typography.labelMedium,
+                        color = KemonTheme.colors.onSurfaceVariant,
+                    )
+                }
             }
 
             if (canEnter) {
@@ -162,10 +276,36 @@ fun PairingScreen(
                 }
 
                 if (useQr) {
-                    QrScanner { raw ->
-                        QrPayload.decode(raw)?.let(viewModel::submitQr)
+                    // Issue #23 (Q14): invalid/unknown QR → inline error,
+                    // scanning continues; camera denial → code entry below.
+                    if (invalidQr) {
+                        Text(
+                            text = stringResource(R.string.pairing_invalid_qr),
+                            style = KemonTheme.typography.bodyMedium,
+                            color = KemonTheme.colors.error,
+                        )
+                    }
+                    QrScanner(
+                        onDenied = { cameraDenied = true },
+                    ) { raw ->
+                        when (val outcome = PairingQrOutcome.forRaw(raw)) {
+                            is PairingQrOutcome.Valid -> {
+                                invalidQr = false
+                                viewModel.submitQr(outcome.payload)
+                            }
+                            PairingQrOutcome.InvalidQr -> invalidQr = true
+                        }
                     }
                 } else {
+                    // Issue #23 (Q14): the explanation line rides the
+                    // automatic fallback to code entry.
+                    if (cameraDenied) {
+                        Text(
+                            text = stringResource(R.string.pairing_camera_denied_fallback),
+                            style = KemonTheme.typography.bodyMedium,
+                            color = KemonTheme.colors.onSurfaceVariant,
+                        )
+                    }
                     OutlinedTextField(
                         value = code,
                         onValueChange = { input -> code = input.filter(Char::isDigit).take(6) },
@@ -191,7 +331,10 @@ fun PairingScreen(
 
 /** CameraX preview + ML Kit barcode analysis, released with the composable. */
 @Composable
-private fun QrScanner(onDetected: (String) -> Unit) {
+private fun QrScanner(
+    onDenied: () -> Unit = {},
+    onDetected: (String) -> Unit,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var granted by remember {
@@ -208,8 +351,12 @@ private fun QrScanner(onDetected: (String) -> Unit) {
     }
 
     if (!granted) {
+        // Issue #23 (Q14): notify the caller immediately so the screen
+        // falls back to code entry with the explanation line — no manual
+        // tab tap, no dead-end text.
+        LaunchedEffect(Unit) { onDenied() }
         Text(
-            text = stringResource(R.string.pairing_camera_denied),
+            text = stringResource(R.string.pairing_camera_denied_fallback),
             style = KemonTheme.typography.bodyMedium,
             color = KemonTheme.colors.error,
         )
