@@ -25,15 +25,57 @@ class DeviceListStateTest {
         assertEquals("New name", state.devices().single().pc.name)
     }
 
+    // Issue #19 manual-testing fix: only a Paired row may survive offline.
+    // A lost unpaired discovered row leaves the list (Discovered shows PCs
+    // that are actually discovered, UX-SPEC A2), so the full
+    // causes-plus-Retry empty state can appear (AC5). Re-advertisement
+    // re-adds it online.
+
     @Test
-    fun `a lost service stays in the list as offline and becomes online again on upsert`() {
+    fun `a lost unpaired discovered row disappears and the empty state condition holds`() {
         val lost = DeviceListState().upsert(pc("id-1", "PC")).markLost("id-1")
 
-        assertEquals(1, lost.devices().size)
-        assertFalse(lost.devices().single().isOnline)
+        assertTrue(lost.devices().isEmpty())
+        assertTrue(lost.discovered().isEmpty())
+        assertTrue(lost.paired().isEmpty())
+    }
 
+    @Test
+    fun `a lost paired row stays and flips offline`() {
+        val state = DeviceListState()
+            .upsert(pc("id-1", "Advertised PC"))
+            .applyPaired(listOf(pairedDevice("Stored PC")))
+            .markLost("id-1")
+
+        val paired = state.paired()
+        assertEquals(1, paired.size)
+        assertFalse(paired.single().isOnline)
+        assertTrue(state.discovered().isEmpty())
+    }
+
+    @Test
+    fun `re-advertisement after loss re-adds the discovered row online`() {
+        val lost = DeviceListState().upsert(pc("id-1", "PC")).markLost("id-1")
         val found = lost.upsert(pc("id-1", "PC"))
+
+        assertEquals(1, found.devices().size)
         assertTrue(found.devices().single().isOnline)
+        assertEquals(1, found.discovered().size)
+    }
+
+    @Test
+    fun `a lost manual row stays by explicit user action`() {
+        // Rule: a typed PC stays — the user added it on purpose and mDNS
+        // never watches it, so a lost event for its instance id must not
+        // silently drop it. (A live advertisement for the same address
+        // still supersedes it; see upsert.)
+        val state = DeviceListState()
+            .upsertManual("192.168.1.20", 47840)
+            .markLost("manual:192.168.1.20:47840")
+
+        assertEquals(1, state.devices().size)
+        assertFalse(state.devices().single().isOnline)
+        assertEquals(1, state.discovered().size)
     }
 
     @Test

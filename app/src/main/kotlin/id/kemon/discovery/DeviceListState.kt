@@ -91,10 +91,28 @@ data class DeviceListState(
         }
     }
 
-    /** A lost service stays in the list as an offline row. */
+    /**
+     * A lost service, by origin (issue #19 manual-testing fix; UX-SPEC A2):
+     *
+     * - **Paired** rows (pairedDevice != null, incl. store-synthesized ones)
+     *   stay and flip offline — Paired lists every Paired Device including
+     *   offline ones.
+     * - **Discovered** unpaired rows are removed: Discovered shows PCs that
+     *   are actually discovered. A lingering offline row blocked the
+     *   causes-plus-Retry empty state (AC5 could not be exercised after the
+     *   agent quit). Re-advertisement re-adds the row online via [upsert].
+     * - **Manual** rows stay and flip offline: the user typed the PC on
+     *   purpose and mDNS never watches it, so a lost event for its instance
+     *   id must not silently drop an explicitly added row.
+     */
     fun markLost(instanceId: String): DeviceListState {
         val entry = entries[instanceId] ?: return this
-        return copy(entries = entries + (instanceId to entry.copy(isOnline = false)))
+        return when {
+            entry.isPaired || entry.origin == DeviceListOrigin.Manual ->
+                copy(entries = entries + (instanceId to entry.copy(isOnline = false)))
+            else ->
+                copy(entries = entries - instanceId)
+        }
     }
 
     fun withError(message: String?): DeviceListState = copy(discoveryError = message)

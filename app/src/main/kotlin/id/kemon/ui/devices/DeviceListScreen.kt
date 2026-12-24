@@ -475,10 +475,14 @@ private fun DiscoveredDeviceRow(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
+                // Issue #19 screenshot review: ONE presence indicator (the
+                // leading dot), single-line address — same cleanup as the
+                // Paired row; the badge duplicated the dot.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
                 ) {
+                    KemonPresenceDot(status = status, contentDescription = statusLabel)
                     Text(
                         text = entry.pc.name,
                         style = type.titleMedium,
@@ -486,15 +490,15 @@ private fun DiscoveredDeviceRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    KemonPresenceDot(status = status, contentDescription = statusLabel)
                 }
                 Text(
                     text = "${entry.pc.host}:${entry.pc.port} · v${entry.pc.protocolVersion}",
                     style = type.monoSmall,
                     color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            KemonStatusBadge(status = status, label = statusLabel)
         }
         KemonButton(
             text = stringResource(R.string.pair_device),
