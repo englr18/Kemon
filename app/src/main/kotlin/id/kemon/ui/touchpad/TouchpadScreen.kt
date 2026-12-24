@@ -594,15 +594,23 @@ private fun ScrollStrip(
 private val SCROLL_STRIP_WIDTH = 56.dp
 
 /**
- * Issue #22 (SPEC section 11): the one light tick every click gets — pad
- * taps, tap-hold drag start, and the Left/Right buttons. Named once so the
- * haptic choice stays in one place.
+ * Issue #22 (SPEC section 11): the one tick every click gets — pad taps,
+ * tap-hold drag start, and the Left/Right buttons. Named once so the haptic
+ * choice stays in one place.
+ *
+ * Manual testing on the owner's Samsung (#22 follow-up): TextHandleMove was
+ * imperceptible even with system touch vibration at maximum — it maps to
+ * the faintest text-handle tick. LongPress is a single firm press tick
+ * (same one-shot effect, considerably stronger amplitude/duration), still
+ * one tick per click and still gated to clicks/drag-start only by the
+ * callers (never movement, never while inert). Confirm was rejected: it is
+ * reserved for successful completion and can land as a double tick.
  */
 @Composable
 private fun rememberClickHaptics(): () -> Unit {
     val haptic = LocalHapticFeedback.current
     return remember(haptic) {
-        { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+        { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
     }
 }
 

@@ -226,6 +226,14 @@ private fun SessionStatusCard(onConnect: () -> Unit = {}) {
             KemonConnectionStatus.Disconnected to stringResource(R.string.session_status_disconnected)
     }
 
+    // Layout (issue #22 manual-testing fix): the Connect button used to sit
+    // inside the weighted title column while Disconnected, squeezing the
+    // title into the button and letting the 48dp pill overlap the title
+    // area with the badge floating at the right. Title, subtitle (host
+    // while Connected), and badge now share one clean top row in every
+    // state; the Connect action drops full-width below them with a gap, so
+    // nothing can squeeze or overlap in Connected, Reconnecting, or
+    // Disconnected.
     KemonCard(variant = KemonCardVariant.Elevated) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -243,27 +251,35 @@ private fun SessionStatusCard(onConnect: () -> Unit = {}) {
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = label, style = type.titleMedium, color = colors.onSurface)
+                Text(
+                    text = label,
+                    style = type.titleMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 val host = connectedHost
                 if (status == SessionStatus.Connected && !host.isNullOrBlank()) {
                     Text(
                         text = host,
                         style = type.monoSmall,
                         color = colors.onSurfaceVariant,
-                    )
-                }
-                if (status == SessionStatus.Disconnected) {
-                    KemonButton(
-                        text = stringResource(R.string.session_action_connect),
-                        onClick = {
-                            SessionService.connect(context)
-                            onConnect()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             KemonStatusBadge(status = ui, label = label)
+        }
+        if (status == SessionStatus.Disconnected) {
+            KemonButton(
+                text = stringResource(R.string.session_action_connect),
+                onClick = {
+                    SessionService.connect(context)
+                    onConnect()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
