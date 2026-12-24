@@ -125,6 +125,13 @@ class MainActivity : ComponentActivity() {
                         stateSaver = ScreenSaver.Saver,
                         init = { mutableStateOf(initialScreen) },
                     )
+                    // Issue #22 (UX-SPEC section 4.1, Q23 as corrected):
+                    // keyboard mode is hoisted beside the screen stack so
+                    // Settings Back (overflow → Settings → Back) returns to
+                    // the originating mode instead of resetting to Touchpad.
+                    // Saved at this level: rotation/process death on either
+                    // screen restores the mode (Q1).
+                    var keyboardMode by rememberSaveable { mutableStateOf(false) }
                     val deviceListViewModel: DeviceListViewModel = viewModel()
 
                     // FR-09 / UX-SPEC section 3 (issue #20, Q37): the modifier
@@ -247,7 +254,19 @@ class MainActivity : ComponentActivity() {
                                     refreshModifiers()
                                     screen = Screen.Devices
                                 },
-                                onOpenSettings = { screen = Screen.Settings(returnToTouchpad = true) },
+                                onOpenSettings = {
+                                    screen = Screen.Settings(returnToKeyboard = keyboardMode)
+                                },
+                                onExplicitConnect = {
+                                    // Issue #22 (UX-SPEC section 2, review fix 1):
+                                    // the overflow Connect is an explicit Connect —
+                                    // clears suppression (incl. preemption) via the
+                                    // state ticket's service API and never auto-retakes.
+                                    SessionService.connect(this@MainActivity)
+                                    promptNotificationsOnce()
+                                },
+                                keyboardMode = keyboardMode,
+                                onKeyboardModeChange = { keyboardMode = it },
                                 modifierKeys = modifierKeys,
                                 modifierStates = modifierStates,
                                 onModifiersChanged = refreshModifiers,
@@ -255,8 +274,13 @@ class MainActivity : ComponentActivity() {
                         }
 
                         is Screen.Settings -> {
+                            // Issue #22 (UX-SPEC section 4.1): Back returns to
+                            // the mode Settings was entered from — Keyboard
+                            // mode is restored from the hoisted saved state,
+                            // so IME/panels resume as they were left (Q39).
                             val back = {
-                                screen = if (current.returnToTouchpad) Screen.Touchpad else Screen.Devices
+                                keyboardMode = current.returnToKeyboard
+                                screen = Screen.Touchpad
                             }
                             BackHandler(onBack = back)
                             SettingsScreen(onBack = back)

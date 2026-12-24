@@ -94,6 +94,9 @@
     <string name="touchpad_left_click">Left click</string>
     <string name="touchpad_right_click">Right click</string>
     <string name="touchpad_hold_to_drag">Hold: drag</string>
+    <!-- Issue #22 (UX-SPEC A7): edge scroll strip + header overflow. -->
+    <string name="touchpad_scroll_strip_label">Scroll strip — drag to scroll</string>
+    <string name="header_overflow_label">More options</string>
 
     <!-- FR-07 Keyboard -->
     <string name="keyboard_switch_to_keyboard">Show keyboard</string>

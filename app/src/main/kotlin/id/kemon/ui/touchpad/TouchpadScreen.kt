@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -22,8 +24,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Mouse
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -35,7 +41,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,8 +56,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -75,9 +83,12 @@ import id.kemon.input.ModifierCombos
 import id.kemon.input.ModifierKeys
 import id.kemon.input.ModifierState
 import id.kemon.input.MouseButton
+import id.kemon.input.ScrollStripGestures
 import id.kemon.input.SpecialKey
 import id.kemon.input.TextEdits
 import id.kemon.input.TouchpadGestures
+import id.kemon.session.HeaderOverflow
+import id.kemon.session.HeaderOverflowAction
 import id.kemon.session.SessionService
 import id.kemon.session.SessionStatus
 import id.kemon.ui.components.KemonIconButton
@@ -106,6 +117,9 @@ import kotlin.math.roundToInt
 fun TouchpadScreen(
     onBack: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onExplicitConnect: () -> Unit = {},
+    keyboardMode: Boolean = false,
+    onKeyboardModeChange: (Boolean) -> Unit = {},
     modifierKeys: ModifierKeys,
     modifierStates: Map<KeyboardModifier, ModifierState>,
     onModifiersChanged: () -> Unit,
@@ -113,9 +127,10 @@ fun TouchpadScreen(
     val status by SessionService.status.collectAsState()
     val host by SessionService.connectedHost.collectAsState()
     val transport by SessionService.input.collectAsState()
-    // UX-SPEC section 1 (Q1): rotation/process death restores the mode the
-    // user was in — A8 (Keyboard) is a distinct screen from A7 (Touchpad).
-    var keyboardMode by rememberSaveable { mutableStateOf(false) }
+    // UX-SPEC section 1 (Q1) + issue #22 (section 4.1): the mode is hoisted
+    // in MainActivity (rememberSaveable there) so rotation/process death
+    // restores it (A8 is a distinct screen from A7) and Settings Back
+    // returns to the mode Settings was entered from.
 
     // FR-09 / UX-SPEC section 3 (issue #20, Q37): the modifier state is owned
     // by the caller (MainActivity) so it survives Back to Devices within the
@@ -155,9 +170,10 @@ fun TouchpadScreen(
                 status = status,
                 host = host,
                 keyboardMode = keyboardMode,
-                onToggleKeyboard = { keyboardMode = !keyboardMode },
+                onToggleKeyboard = { onKeyboardModeChange(!keyboardMode) },
                 onBack = onBack,
                 onOpenSettings = onOpenSettings,
+                onExplicitConnect = onExplicitConnect,
             )
             // UX-SPEC section 2 (Q5): while not Connected the input surface
             // is visibly dimmed and inert (input is already not buffered and
@@ -179,13 +195,28 @@ fun TouchpadScreen(
                         .then(inputModifier),
                 )
             } else {
-                MovementArea(
-                    transport = transport,
+                // Issue #22 (UX-SPEC A7, review fix 4): the edge scroll strip
+                // sits on the pad's edge, beside the movement area, in both
+                // orientations — one-finger drag on it scrolls. The pad keeps
+                // every existing gesture in its remaining width.
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .then(inputModifier),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterSm),
+                ) {
+                    MovementArea(
+                        transport = transport,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    ScrollStrip(
+                        transport = transport,
+                        connected = status == SessionStatus.Connected,
+                    )
+                }
                 ButtonRow(
                     transport = transport,
                     connected = status == SessionStatus.Connected,
@@ -204,7 +235,10 @@ private fun TouchpadHeader(
     onToggleKeyboard: () -> Unit,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onExplicitConnect: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    var overflowOpen by remember { mutableStateOf(false) }
     val (ui, label) = when (status) {
         SessionStatus.Connected ->
             KemonConnectionStatus.Connected to stringResource(R.string.session_status_connected)
@@ -261,15 +295,51 @@ private fun TouchpadHeader(
             },
             onClick = onToggleKeyboard,
         )
-        KemonIconButton(
-            icon = {
-                Icon(
-                    Icons.Filled.Settings,
-                    contentDescription = stringResource(R.string.settings_title),
+        // Issue #22 (UX-SPEC section 2, Q23 as corrected): the overflow
+        // replaces the Settings gear. It holds Disconnect (or Connect while
+        // Disconnected) and Settings, and stays reachable in both modes and
+        // while Reconnecting (Q5). Disconnect ≡ notification Stop via
+        // SessionService.disconnect; Connect clears suppression via the
+        // explicit-connect callback (MainActivity → SessionService.connect).
+        Box {
+            KemonIconButton(
+                icon = {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = stringResource(R.string.header_overflow_label),
+                    )
+                },
+                onClick = { overflowOpen = true },
+            )
+            DropdownMenu(
+                expanded = overflowOpen,
+                onDismissRequest = { overflowOpen = false },
+            ) {
+                when (HeaderOverflow.actionFor(status)) {
+                    HeaderOverflowAction.Connect -> DropdownMenuItem(
+                        text = { Text(stringResource(R.string.session_action_connect)) },
+                        onClick = {
+                            overflowOpen = false
+                            onExplicitConnect()
+                        },
+                    )
+                    HeaderOverflowAction.Disconnect -> DropdownMenuItem(
+                        text = { Text(stringResource(R.string.session_action_disconnect)) },
+                        onClick = {
+                            overflowOpen = false
+                            SessionService.disconnect(context)
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.settings_title)) },
+                    onClick = {
+                        overflowOpen = false
+                        onOpenSettings()
+                    },
                 )
-            },
-            onClick = onOpenSettings,
-        )
+            }
+        }
     }
 }
 
@@ -288,6 +358,10 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
     val tapSlopPx = with(density) { TAP_SLOP_DP.toPx() }
     val scrollActivationSlopPx = with(density) { SCROLL_ACTIVATION_SLOP_DP.toPx() }
 
+    // Issue #22 (SPEC section 11): a light haptic tick on tap clicks only —
+    // movement never buzzes.
+    val haptic = LocalHapticFeedback.current
+
     // Fresh gesture tracking per transport: a reconnect mid-gesture must not
     // leak pointer state into the new Session's movement.
     val gestures = remember(transport) {
@@ -299,10 +373,12 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
             dragHoldTimeoutMs = DRAG_HOLD_TIMEOUT_MS,
             onMove = { dx, dy -> transport?.move(dx.roundToInt(), dy.roundToInt()) },
             onTapLeft = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 transport?.mouseButton(MouseButton.Left, true)
                 transport?.mouseButton(MouseButton.Left, false)
             },
             onTapRight = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 transport?.mouseButton(MouseButton.Right, true)
                 transport?.mouseButton(MouseButton.Right, false)
             },
@@ -402,6 +478,107 @@ private fun MovementArea(transport: InputTransport?, modifier: Modifier = Modifi
         }
     }
 }
+
+/**
+ * Issue #22 (UX-SPEC A7, review fix 4): the edge scroll strip on the pad's
+ * edge — a 48dp+ vertical strip beside the movement area, present in
+ * landscape too. One-finger drag scrolls through the same
+ * `transport.scroll()` path as two-finger scroll, so the Settings invert
+ * toggle applies here exactly as there. Evaluation is reshuffled only by
+ * region: the main pad keeps every existing gesture (see [MovementArea]);
+ * this strip owns only its own down/move/up stream.
+ */
+@Composable
+private fun ScrollStrip(
+    transport: InputTransport?,
+    connected: Boolean,
+) {
+    val colors = KemonTheme.colors
+    val shape = RoundedCornerShape(KemonDimens.CardCorner)
+    // Fresh tracking per transport: a reconnect mid-drag must not leak
+    // pointer state into the new Session (same rule as the pad).
+    val strip = remember(transport) {
+        ScrollStripGestures(
+            onScroll = { dY -> transport?.scroll(dY.roundToInt()) },
+        )
+    }
+    val stripLabel = stringResource(R.string.touchpad_scroll_strip_label)
+
+    Surface(
+        modifier = Modifier
+            .width(SCROLL_STRIP_WIDTH)
+            .fillMaxHeight()
+            .semantics(mergeDescendants = true) {
+                contentDescription = stripLabel
+                role = Role.Button
+            }
+            .clip(shape)
+            .border(1.dp, colors.outlineVariant, shape)
+            .pointerInput(transport, connected) {
+                try {
+                    awaitEachGesture {
+                        strip.reset()
+                        val first = awaitFirstDown(requireUnconsumed = false)
+                        strip.onDown(
+                            first.id.value.toInt(),
+                            first.position.x,
+                            first.position.y,
+                        )
+                        var pressed = setOf(first.id.value.toInt())
+                        while (pressed.isNotEmpty()) {
+                            val event = awaitPointerEvent()
+                            for (change in event.changes) {
+                                val id = change.id.value.toInt()
+                                when {
+                                    change.pressed && id !in pressed -> {
+                                        pressed += id
+                                        strip.onDown(id, change.position.x, change.position.y)
+                                    }
+                                    !change.pressed && id in pressed -> {
+                                        pressed -= id
+                                        strip.onUp(id)
+                                    }
+                                    change.pressed -> {
+                                        strip.onMove(id, change.position.x, change.position.y)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    strip.reset()
+                }
+            },
+        shape = shape,
+        color = colors.surfaceContainerHigh.copy(alpha = if (connected) 1f else 0.6f),
+        contentColor = colors.onSurfaceVariant,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowUp,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+            Icon(
+                imageVector = Icons.Filled.Mouse,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/** Issue #22: the scroll strip width — a 48dp+ target (UX-SPEC convention). */
+private val SCROLL_STRIP_WIDTH = 56.dp
 
 /**
  * FR-07 keyboard (UX-SPEC A8, issue #21): the screen shows only the header,
@@ -1061,19 +1238,28 @@ private fun ButtonRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
     ) {
+        // Issue #22 (SPEC section 11): a light haptic tick on each button
+        // press (down only — a drag hold must not buzz on lift).
+        val haptic = LocalHapticFeedback.current
         TouchpadButton(
             text = stringResource(R.string.touchpad_left_click),
             badge = stringResource(R.string.touchpad_hold_to_drag),
             enabled = connected,
             modifier = Modifier.weight(1f),
-            onPress = { down -> transport?.mouseButton(MouseButton.Left, down) },
+            onPress = { down ->
+                if (down) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                transport?.mouseButton(MouseButton.Left, down)
+            },
         )
         TouchpadButton(
             text = stringResource(R.string.touchpad_right_click),
             badge = null,
             enabled = connected,
             modifier = Modifier.weight(1f),
-            onPress = { down -> transport?.mouseButton(MouseButton.Right, down) },
+            onPress = { down ->
+                if (down) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                transport?.mouseButton(MouseButton.Right, down)
+            },
         )
     }
 }

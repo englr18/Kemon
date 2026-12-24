@@ -8,7 +8,14 @@ internal sealed interface Screen {
     data object Manual : Screen
     data class Pairing(val host: String, val port: Int, val pcName: String? = null) : Screen
     data object Touchpad : Screen
-    data class Settings(val returnToTouchpad: Boolean = false) : Screen
+    /**
+     * Settings (UX-SPEC section 4.1), reached only from the A7/A8 header
+     * overflow. [returnToKeyboard] records the originating mode (issue #22,
+     * Q23 as corrected): Back returns to Keyboard when entered from there,
+     * Touchpad otherwise — the old boolean only remembered Touchpad, so
+     * Keyboard mode was lost across the navigation.
+     */
+    data class Settings(val returnToKeyboard: Boolean = false) : Screen
 
     /** A9 PC details (issue #19): keyed by the Paired Device identity hex. */
     data class PcDetails(val deviceIdHex: String) : Screen
@@ -34,7 +41,7 @@ internal object ScreenSaver {
         Screen.Manual -> listOf(TAG_MANUAL)
         is Screen.Pairing -> listOf(TAG_PAIRING, screen.host, screen.port, screen.pcName)
         Screen.Touchpad -> listOf(TAG_TOUCHPAD)
-        is Screen.Settings -> listOf(TAG_SETTINGS, screen.returnToTouchpad)
+        is Screen.Settings -> listOf(TAG_SETTINGS, screen.returnToKeyboard)
         is Screen.PcDetails -> listOf(TAG_PC_DETAILS, screen.deviceIdHex)
     }
 
@@ -49,7 +56,7 @@ internal object ScreenSaver {
             if (host != null && port != null) Screen.Pairing(host, port, pcName) else Screen.Devices
         }
         TAG_SETTINGS -> Screen.Settings(
-            returnToTouchpad = saved.getOrNull(1) as? Boolean ?: false,
+            returnToKeyboard = saved.getOrNull(1) as? Boolean ?: false,
         )
         TAG_PC_DETAILS -> {
             val deviceIdHex = saved.getOrNull(1) as? String

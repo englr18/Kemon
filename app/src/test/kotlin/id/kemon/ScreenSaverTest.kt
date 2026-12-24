@@ -18,8 +18,8 @@ class ScreenSaverTest {
             Screen.Manual,
             Screen.Pairing(host = "192.168.1.20", port = 47840),
             Screen.Touchpad,
-            Screen.Settings(returnToTouchpad = true),
-            Screen.Settings(returnToTouchpad = false),
+            Screen.Settings(returnToKeyboard = true),
+            Screen.Settings(returnToKeyboard = false),
             Screen.PcDetails(deviceIdHex = "ab12cd"),
         )
         screens.forEach { screen ->

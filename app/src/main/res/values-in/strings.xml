@@ -94,6 +94,9 @@
     <string name="touchpad_left_click">Klik kiri</string>
     <string name="touchpad_right_click">Klik kanan</string>
     <string name="touchpad_hold_to_drag">Tahan: seret</string>
+    <!-- Issue #22 (UX-SPEC A7): strip gulir tepi + overflow header. -->
+    <string name="touchpad_scroll_strip_label">Strip gulir — seret untuk menggulir</string>
+    <string name="header_overflow_label">Opsi lainnya</string>
 
     <!-- FR-07 Papan ketik -->
     <string name="keyboard_switch_to_keyboard">Tampilkan papan ketik</string>
