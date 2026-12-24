@@ -677,13 +677,18 @@ private fun KeyboardArea(
                     keyboardType = KeyboardType.Text,
                     // Q36: the IME's own Enter (including its editor-action
                     // form) is the FR-08 Enter key code — see onImeEnter.
-                    imeAction = ImeAction.Done,
+                    // ImeAction.Send (labelled with the return/Enter
+                    // affordance) rather than ImeAction.Done: the key sends
+                    // Enter, so a "Done" label would mislead.
+                    imeAction = ImeAction.Send,
                 ),
                 // Q36: both Enter paths — the hardware/editor-action key
                 // (.onKeyEvent) and the IME's own action button
-                // (keyboardActions) — send the FR-08 Enter code.
+                // (keyboardActions) — send the FR-08 Enter code with armed
+                // modifiers applied and one-shots consumed, never a literal
+                // newline.
                 keyboardActions = KeyboardActions(
-                    onDone = { if (connected) onImeEnter() },
+                    onSend = { if (connected) onImeEnter() },
                 ),
                 modifier = Modifier
                     .onKeyEvent { event ->
