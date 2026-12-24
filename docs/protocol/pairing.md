@@ -110,11 +110,15 @@ Base64 values are standard base64 (with padding); hex values are lowercase.
 | PC → Phone | `heartbeat_result` | `v` |
 | Phone → PC | `revoke` | `v` |
 | PC → Phone | `revoke_result` | `v`, `reason` (optional; absent on success) |
+| Phone → PC | `cancel` | `v` |
 
 The `resume`/`heartbeat` rows are the FR-04 Session messages, added before
 the first release: additive message types on the same version; no existing
 constant or byte order changed, so no existing Paired Device is invalidated.
-The `revoke` rows are FR-11, same additive rule.
+The `revoke` rows are FR-11, same additive rule. The `cancel` row (issue
+#23, Q13) lets the Phone abort a Pairing Attempt from the waiting phase on
+the same connection that said `hello`; the PC clears the attempt and
+replies nothing — the Phone closes the connection itself.
 
 Ordering:
 

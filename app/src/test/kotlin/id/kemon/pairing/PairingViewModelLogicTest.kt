@@ -13,20 +13,6 @@ import org.junit.Test
  */
 class PairingViewModelLogicTest {
 
-    @Test
-    fun `begin started exposes the deadline and the verification value`() {
-        val state = PairingViewModelLogic.onBeginStarted(
-            begunState = PairingUiState(
-                phase = PairingPhase.WaitingForValue,
-                deadlineMs = 121_000L,
-                verificationValue = "868366",
-            ),
-        )
-
-        assertEquals(PairingPhase.WaitingForValue, state.phase)
-        assertEquals(121_000L, state.deadlineMs)
-        assertEquals("868366", state.verificationValue)
-    }
 
     @Test
     fun `pc rejection stays in the entry phase with attempts left and the controller alive`() {
@@ -59,13 +45,24 @@ class PairingViewModelLogicTest {
     }
 
     @Test
-    fun `exhausted expired and connection failures still go to the error phase`() {
+    fun `exhausted and connection failures still go to the error phase`() {
         val before = PairingUiState(phase = PairingPhase.WaitingForValue)
-        listOf("too-many-attempts", "attempt-expired", "connection-failed").forEach { reason ->
+        listOf("too-many-attempts", "connection-failed").forEach { reason ->
             val failure = SubmitResult.Failure(reason)
             val state = PairingViewModelLogic.onSubmitFailure(before, failure)
             assertEquals(PairingPhase.Error, state.phase)
             assertFalse(PairingViewModelLogic.shouldKeepController(state.phase, failure))
+        }
+    }
+
+    @Test
+    fun `an expiry discovered at submit shows the expired state not devices`() {
+        // Issue #23 (Q15, review fix): the entry-phase expired state is the
+        // same whether the countdown timer or a late submit found it.
+        val before = PairingUiState(phase = PairingPhase.WaitingForValue, deadlineMs = 1_000L)
+        listOf("attempt-expired", "no-open-attempt").forEach { reason ->
+            val state = PairingViewModelLogic.onSubmitFailure(before, SubmitResult.Failure(reason))
+            assertEquals(PairingPhase.Expired, state.phase)
         }
     }
 
@@ -76,9 +73,6 @@ class PairingViewModelLogicTest {
 
         assertEquals(PairingPhase.Expired, PairingViewModelLogic.onExpiry(entry).phase)
         assertEquals(PairingPhase.Error, PairingViewModelLogic.onExpiry(waiting).phase)
-
-        // The waiting expiry reaches Devices with the reason via the mapping.
-        assertEquals("attempt-expired", PairingViewModelLogic.errorReasonFor(PairingPhase.Error))
     }
 
     @Test
@@ -91,21 +85,16 @@ class PairingViewModelLogicTest {
     }
 
     @Test
-    fun `invalid qr is an inline error and camera denial falls back to code entry`() {
+    fun `invalid qr is an inline error and scanning continues`() {
         // Q14: unknown QR → inline error, scanning continues (stays in QR phase).
         assertEquals(PairingQrOutcome.InvalidQr, PairingQrOutcome.forRaw("https://example.com"))
         assertEquals(PairingQrOutcome.InvalidQr, PairingQrOutcome.forRaw("kemon://pair?v=x"))
-
-        // Camera denied → automatic fallback to code entry (the screen flips
-        // useQr off; the explanation line renders from this decision).
-        assertTrue(PairingViewModelLogic.shouldFallbackToCodeEntry(cameraDenied = true))
-        assertFalse(PairingViewModelLogic.shouldFallbackToCodeEntry(cameraDenied = false))
     }
 
     @Test
     fun `cancel keeps the deadline out of the state and ends the flow`() {
-        val waiting = PairingUiState(phase = PairingPhase.WaitingForPc, deadlineMs = 1_000L)
-        assertNull(PairingViewModelLogic.onCancelled(waiting).deadlineMs)
-        assertFalse(PairingViewModelLogic.onCancelled(waiting).phase.isFlowInFlight)
+        val cancelled = PairingViewModelLogic.onCancelled()
+        assertNull(cancelled.deadlineMs)
+        assertFalse(cancelled.phase.isFlowInFlight)
     }
 }

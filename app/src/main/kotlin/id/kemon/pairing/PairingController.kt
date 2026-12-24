@@ -208,8 +208,18 @@ class PairingController(
         }
     }
 
-    /** Abandon an in-progress pairing (e.g. the user leaves the screen). */
+    /**
+     * Abandon an in-progress pairing (the user leaves the screen).
+     * Issue #23 (Q13, AC4): sends `cancel` first so the PC aborts the
+     * Pairing Attempt for good — the code is unusable afterwards — then
+     * closes the channel. Best-effort: a dead channel still closes.
+     */
     fun cancel() {
+        if (session != null) {
+            runCatching {
+                channel.send(ControlMessage.Cancel(ControlMessage.PROTOCOL_VERSION))
+            }
+        }
         finish()
     }
 

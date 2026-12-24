@@ -17,7 +17,8 @@ object PairingViewModelLogic {
         "wrong-value",
     )
 
-    fun onBeginStarted(begunState: PairingUiState): PairingUiState = begunState
+    /** Expiry failures land in the entry-phase expired state (Q15), not Error. */
+    private val EXPIRED_REASONS = setOf("attempt-expired", "no-open-attempt")
 
     /**
      * A failed submission: a local mismatch or a PC rejection stays in the
@@ -26,14 +27,19 @@ object PairingViewModelLogic {
      * still land in Error with the controller finished.
      */
     fun onSubmitFailure(before: PairingUiState, failure: SubmitResult.Failure): PairingUiState =
-        if (failure.reason in RETRYABLE_REASONS) {
-            before.copy(
+        when {
+            failure.reason in RETRYABLE_REASONS -> before.copy(
                 phase = PairingPhase.WaitingForValue,
                 attemptsRemaining = failure.attemptsRemaining,
                 message = null,
             )
-        } else {
-            PairingUiState(
+            // Issue #23 (Q15): a submit that discovers expiry shows the same
+            // expired state as the countdown, wherever the expiry was seen.
+            failure.reason in EXPIRED_REASONS -> before.copy(
+                phase = PairingPhase.Expired,
+                attemptsRemaining = failure.attemptsRemaining,
+            )
+            else -> PairingUiState(
                 phase = PairingPhase.Error,
                 message = null,
                 attemptsRemaining = failure.attemptsRemaining,
@@ -56,17 +62,7 @@ object PairingViewModelLogic {
     }
 
     /** The user cancelled (Cancel button or Back leave): no live deadline remains. */
-    fun onCancelled(state: PairingUiState): PairingUiState =
-        PairingUiState(phase = PairingPhase.Error)
-
-    /** Wire reason the Devices-return path reports for a terminal phase. */
-    fun errorReasonFor(phase: PairingPhase): String? = when (phase) {
-        PairingPhase.Error -> "attempt-expired"
-        else -> null
-    }
-
-    /** Q14: camera denial falls back to code entry automatically. */
-    fun shouldFallbackToCodeEntry(cameraDenied: Boolean): Boolean = cameraDenied
+    fun onCancelled(): PairingUiState = PairingUiState(phase = PairingPhase.Error)
 }
 
 /** Issue #23 (review fix 7): the Phone-side expiry countdown text. */

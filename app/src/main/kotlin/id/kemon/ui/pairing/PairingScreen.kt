@@ -51,7 +51,6 @@ import id.kemon.pairing.PairingCountdown
 import id.kemon.pairing.PairingPhase
 import id.kemon.pairing.PairingQrOutcome
 import id.kemon.pairing.PairingViewModel
-import id.kemon.pairing.PairingViewModelLogic
 import id.kemon.ui.components.KemonButton
 import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonIconButton
@@ -109,20 +108,19 @@ fun PairingScreen(
 
     // Issue #23 (Q14): camera denial falls back to code entry automatically.
     LaunchedEffect(cameraDenied) {
-        if (PairingViewModelLogic.shouldFallbackToCodeEntry(cameraDenied)) {
-            useQr = false
-        }
+        if (cameraDenied) useQr = false
     }
 
     val canEnter = state.phase == PairingPhase.WaitingForValue || state.phase == PairingPhase.Verifying
-    val cancelAndLeave = {
-        viewModel.cancel()
-        onBack()
-    }
+    // Issue #23 (Q13): cancel sets the terminal Error state; the Error
+    // branch's effect returns to Devices with the reason. Do NOT navigate
+    // here in the same handler — the screen switch would uncompose before
+    // the effect runs and the reason would be lost.
+    val cancelAttempt = { viewModel.cancel() }
 
     // Issue #23 (Q13): system Back also cancels the attempt instead of
     // leaving the TLS/attempt to linger.
-    BackHandler { cancelAndLeave() }
+    BackHandler { cancelAttempt() }
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
         Column(
@@ -135,7 +133,7 @@ fun PairingScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 KemonIconButton(icon = {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.pairing_back))
-                }, onClick = cancelAndLeave)
+                }, onClick = cancelAttempt)
                 Column(modifier = Modifier.padding(start = KemonDimens.GutterMd)) {
                     Text(
                         text = stringResource(R.string.pairing_title),
@@ -143,12 +141,21 @@ fun PairingScreen(
                         color = KemonTheme.colors.onSurface,
                     )
                     // Issue #23: the PC name, when known, names the screen.
-                    val pcLabel = pcName?.takeIf { it.isNotBlank() } ?: host
-                    Text(
-                        text = stringResource(R.string.pairing_pc_name, pcLabel),
-                        style = KemonTheme.typography.titleMedium,
-                        color = KemonTheme.colors.onSurfaceVariant,
-                    )
+                    // Manual addresses have none — the host:port names it.
+                    val pcNameText = pcName?.takeIf { it.isNotBlank() }
+                    if (pcNameText != null) {
+                        Text(
+                            text = pcNameText,
+                            style = KemonTheme.typography.titleMedium,
+                            color = KemonTheme.colors.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.pairing_pc_address, host, port),
+                            style = KemonTheme.typography.titleMedium,
+                            color = KemonTheme.colors.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.pairing_subtitle),
                         style = KemonTheme.typography.bodyMedium,
@@ -195,7 +202,7 @@ fun PairingScreen(
                     }
                     KemonButton(
                         text = stringResource(R.string.pairing_cancel),
-                        onClick = cancelAndLeave,
+                        onClick = cancelAttempt,
                         variant = KemonButtonVariant.Secondary,
                     )
                 }
@@ -205,10 +212,12 @@ fun PairingScreen(
                     color = KemonTheme.statusColors.connected,
                 )
                 PairingPhase.Expired -> {
-                    // Issue #23 (Q15): expired in the entry phase — Request
-                    // new code prompts the PC; a fresh attempt opens only
-                    // via the agent's New code (D3 ticket #25). No silent
-                    // re-open.
+                    // Issue #23 (Q15): expired in the entry phase. Request
+                    // new code navigates cleanly to Devices (the PC prompts
+                    // there); a fresh attempt opens only via the agent's
+                    // New code (D3 ticket #25) — this Phone never silently
+                    // re-opens one, and the label makes no promise it
+                    // cannot keep at this ticket.
                     Text(
                         text = stringResource(R.string.pairing_expired_now),
                         style = KemonTheme.typography.bodyMedium,
@@ -216,7 +225,7 @@ fun PairingScreen(
                     )
                     KemonButton(
                         text = stringResource(R.string.pairing_request_new_code),
-                        onClick = cancelAndLeave,
+                        onClick = onBack,
                         variant = KemonButtonVariant.Secondary,
                     )
                 }
@@ -227,7 +236,7 @@ fun PairingScreen(
                     val errorText = state.message ?: stringResource(R.string.pairing_error, "unknown")
                     LaunchedEffect(errorText) { onFailed(errorText) }
                     Text(
-                        text = state.message ?: stringResource(R.string.pairing_error, "unknown"),
+                        text = errorText,
                         style = KemonTheme.typography.bodyMedium,
                         color = KemonTheme.colors.error,
                     )
@@ -343,23 +352,24 @@ private fun QrScanner(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        granted = it
+    // Issue #23 (Q14, review fix): distinguish "request in flight" from
+    // "denied" — the fallback must fire only on an actual denial, never
+    // while the permission dialog is still up.
+    var requested by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { result ->
+        granted = result
+        if (!result) onDenied()
     }
     LaunchedEffect(Unit) {
-        if (!granted) launcher.launch(Manifest.permission.CAMERA)
+        if (!granted && !requested) {
+            requested = true
+            launcher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     if (!granted) {
-        // Issue #23 (Q14): notify the caller immediately so the screen
-        // falls back to code entry with the explanation line — no manual
-        // tab tap, no dead-end text.
-        LaunchedEffect(Unit) { onDenied() }
-        Text(
-            text = stringResource(R.string.pairing_camera_denied_fallback),
-            style = KemonTheme.typography.bodyMedium,
-            color = KemonTheme.colors.error,
-        )
+        // Request in flight (or just denied): the parent flips to code
+        // entry on denial, so nothing renders here — no dead-end text.
         return
     }
 

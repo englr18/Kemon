@@ -55,7 +55,7 @@
     <string name="pairing_qr_mismatch">The QR code does not match this PC. Pairing failed.</string>
     <string name="pairing_error">Pairing failed (%1$s). Check that the agent is running on the same Wi-Fi, then try again.</string>
     <string name="pairing_attempts_remaining">%1$d attempts remaining</string>
-    <string name="pairing_camera_denied">Camera permission is needed to scan a QR code.</string>
+    <!-- Issue #23 (Q14): orphaned by the code-entry fallback; removed in review fix. -->
     <string name="pairing_host">PC address</string>
     <string name="pairing_port">Port</string>
     <string name="pairing_back">Back</string>
@@ -69,7 +69,7 @@
     <string name="pairing_cancel">Cancel</string>
     <string name="pairing_cancelled">Pairing cancelled.</string>
     <string name="pairing_failure_dismiss">Close</string>
-    <string name="pairing_pc_name">%1$s</string>
+    <string name="pairing_pc_address">%1$s:%2$d</string>
 
     <!-- FR-02 Manual connection -->
     <string name="manual_add">Connect manually</string>

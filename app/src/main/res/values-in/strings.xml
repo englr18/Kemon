@@ -55,7 +55,7 @@
     <string name="pairing_qr_mismatch">QR tidak cocok dengan PC ini. Pasangan gagal.</string>
     <string name="pairing_error">Pasangan gagal (%1$s). Pastikan agen berjalan di Wi-Fi yang sama, lalu coba lagi.</string>
     <string name="pairing_attempts_remaining">%1$d percobaan tersisa</string>
-    <string name="pairing_camera_denied">Izin kamera diperlukan untuk memindai QR.</string>
+    <!-- Issue #23 (Q14): yatim oleh fallback entri kode; dihapus di review fix. -->
     <string name="pairing_host">Alamat PC</string>
     <string name="pairing_port">Porta</string>
     <string name="pairing_back">Kembali</string>
@@ -69,7 +69,7 @@
     <string name="pairing_cancel">Batal</string>
     <string name="pairing_cancelled">Pemasangan dibatalkan.</string>
     <string name="pairing_failure_dismiss">Tutup</string>
-    <string name="pairing_pc_name">%1$s</string>
+    <string name="pairing_pc_address">%1$s:%2$d</string>
 
     <!-- FR-02 Koneksi manual -->
     <string name="manual_add">Hubungkan manual</string>

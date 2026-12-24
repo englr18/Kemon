@@ -57,6 +57,8 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
     private var controller: PairingController? = null
     private var expiryJob: Job? = null
+    /** Issue #23 (review fix): a cancel during `begin()` must stop the zombie. */
+    private var cancelledDuringBegin = false
 
     private fun pairedDevices(): List<PairedDevice> = store.all()
 
@@ -70,6 +72,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         if (_state.value.phase.isFlowInFlight) return
         controller?.cancel()
         controller = null
+        cancelledDuringBegin = false
         _state.value = PairingUiState(PairingPhase.Connecting)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -84,19 +87,23 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                 if (begin is BeginResult.Started) controller = active
                 begin
             }
+            if (cancelledDuringBegin) {
+                // The user already left during Connecting: kill the just-
+                // assigned controller instead of resurrecting the flow.
+                controller?.cancel()
+                controller = null
+                return@launch
+            }
             when (result) {
                 is BeginResult.Started -> {
                     // Issue #23 (review fix 7): expose the hello-anchored
                     // deadline + verification value to the UI and run the
                     // countdown to expiry.
-                    val begun = PairingViewModelLogic.onBeginStarted(
-                        PairingUiState(
-                            phase = PairingPhase.WaitingForValue,
-                            deadlineMs = result.deadlineMs,
-                            verificationValue = result.expectedValue,
-                        ),
+                    _state.value = PairingUiState(
+                        phase = PairingPhase.WaitingForValue,
+                        deadlineMs = result.deadlineMs,
+                        verificationValue = result.expectedValue,
                     )
-                    _state.value = begun
                     scheduleExpiry(result.deadlineMs)
                 }
                 is BeginResult.Failure -> _state.value = PairingUiState(
@@ -128,11 +135,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                 // the entry phase with the controller alive; exhaustion,
                 // expiry, and connection loss end in Error (devices+reason).
                 val next = PairingViewModelLogic.onSubmitFailure(before, accepted)
-                _state.value = if (next.phase == PairingPhase.Error) {
-                    next.copy(message = messageFor(accepted.reason))
-                } else {
-                    next.copy(message = messageFor(accepted.reason))
-                }
+                _state.value = next.copy(message = messageFor(accepted.reason))
                 if (!PairingViewModelLogic.shouldKeepController(next.phase, accepted)) {
                     controller = null
                     cancelExpiry()
@@ -164,19 +167,22 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
 
     /**
      * Issue #23 (Q13): Cancel in the waiting phase cancels the Pairing
-     * Attempt — the controller is cancelled (TLS closed) so the code is
-     * unusable afterwards — and lands on the terminal Error state the
-     * screen maps to Devices with the reason.
+     * Attempt on the wire (`cancel` + close) so the code is unusable
+     * afterwards, and lands on the terminal Error state the screen maps to
+     * Devices with the reason. During Connecting there is no controller
+     * yet: remember the cancel so the in-flight begin is killed, not
+     * resurrected.
      */
     fun cancel() {
-        val cancelled = PairingViewModelLogic.onCancelled(_state.value)
-        _state.value = cancelled.copy(
+        cancelledDuringBegin = true
+        _state.value = PairingViewModelLogic.onCancelled().copy(
             message = app.getString(R.string.pairing_cancelled),
         )
-        expiryJob?.cancel()
-        expiryJob = null
-        controller?.cancel()
+        cancelExpiry()
+        // Wire cancel is a best-effort send; keep it off the main thread.
+        val active = controller
         controller = null
+        viewModelScope.launch(Dispatchers.IO) { active?.cancel() }
     }
 
     private fun scheduleExpiry(deadlineMs: Long) {
@@ -198,8 +204,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
         }
         controller?.cancel()
         controller = null
-        expiryJob?.cancel()
-        expiryJob = null
+        cancelExpiry()
     }
 
     private fun cancelExpiry() {

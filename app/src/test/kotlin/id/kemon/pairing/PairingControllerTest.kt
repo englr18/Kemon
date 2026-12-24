@@ -115,6 +115,23 @@ class PairingControllerTest {
     }
 
     @Test
+    fun `cancel sends the wire cancel so the attempt is unusable afterwards`() {
+        // Issue #23 (Q13, AC4): cancel is not just a local close — the PC
+        // aborts the attempt (see agent test) so the code cannot be reused.
+        val store = InMemoryPairedDeviceStore()
+        val channel = FakeChannel(pcCert, listOf(offer(), accepted()))
+        val controller = PairingController(channel, identity, store)
+
+        controller.begin("host", 47840)
+        assertEquals(SubmitResult.Accepted, controller.submit(expected))
+        controller.cancel()
+
+        assertTrue(channel.sent.any { it is ControlMessage.Cancel })
+        assertTrue(channel.closed)
+        assertTrue(store.all().isEmpty())
+    }
+
+    @Test
     fun `a mismatch fails at submit without creating a paired device`() {
         val store = InMemoryPairedDeviceStore()
         val channel = FakeChannel(pcCert, listOf(offer()))

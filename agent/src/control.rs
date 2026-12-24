@@ -96,6 +96,10 @@ pub enum Inbound {
     /// PC-side revocation); the Phone may pair again later with a fresh code.
     #[serde(rename = "revoke")]
     Revoke { v: u8 },
+    /// Issue #23 (Q13): the Phone cancels the Pairing Attempt from the
+    /// waiting phase. Additive message type (same rule as `revoke`).
+    #[serde(rename = "cancel")]
+    Cancel { v: u8 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -793,7 +797,8 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
         | Inbound::Input { v, .. }
         | Inbound::Resume { v }
         | Inbound::Heartbeat { v }
-        | Inbound::Revoke { v } => *v != PROTOCOL_VERSION,
+        | Inbound::Revoke { v }
+        | Inbound::Cancel { v } => *v != PROTOCOL_VERSION,
     } {
         return error("unsupported-version");
     }
@@ -1039,6 +1044,17 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 v: PROTOCOL_VERSION,
                 reason: None,
             }]
+        }
+        Inbound::Cancel { .. } => {
+            // Issue #23 (Q13, AC4): a Phone cancel aborts the Pairing
+            // Attempt for good — the code is unusable afterwards even on a
+            // fresh hello, and a pending tray confirmation cannot succeed.
+            // Only the connection that said hello may cancel its attempt.
+            if session.phone_fp.is_none() {
+                return error("hello-required");
+            }
+            *shared.attempt.lock().unwrap() = None;
+            vec![]
         }
         Inbound::Input { payload, .. } => {
             // FR-10 Pause: input stops while paused, even inside a live
@@ -2039,6 +2055,36 @@ mod tests {
         let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
         assert_eq!(
             handle_message(&shared, &mut session, 1_000, &hello(&cert)),
+            error("no-open-attempt"),
+        );
+    }
+
+    #[test]
+    fn a_phone_cancel_aborts_the_attempt_for_good() {
+        // Issue #23 (Q13, AC4): after a Phone cancel the code is unusable —
+        // a fresh hello is rejected and the tray confirmation is gone.
+        let (shared, now) = setup();
+        let mut session = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        handle_message(&shared, &mut session, now, &hello(&cert));
+        let phone_fp = fingerprint(b"phone cert");
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        handle_message(&shared, &mut session, now, &submit(&expected));
+
+        let cancel = serde_json::to_string(&Inbound::Cancel { v: PROTOCOL_VERSION }).unwrap();
+        assert_eq!(handle_message(&shared, &mut session, now + 1, &cancel), vec![]);
+        assert!(shared.attempt.lock().unwrap().is_none());
+        assert!(!shared.pc_confirm(now + 2));
+
+        let mut fresh = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        assert_eq!(
+            handle_message(&shared, &mut fresh, now + 3, &hello(&cert)),
             error("no-open-attempt"),
         );
     }

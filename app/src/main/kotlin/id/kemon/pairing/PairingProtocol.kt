@@ -29,6 +29,8 @@ sealed class ControlMessage {
      */
     data class Revoke(val v: Int) : ControlMessage()
     data class RevokeResult(val v: Int, val reason: String? = null) : ControlMessage()
+    /** Issue #23 (Q13): the Phone cancels its Pairing Attempt (same rule as `revoke`). */
+    data class Cancel(val v: Int) : ControlMessage()
     data class Offer(val v: Int, val nonce: String) : ControlMessage()
     data class SubmitResult(
         val v: Int,
@@ -52,6 +54,7 @@ sealed class ControlMessage {
         is Heartbeat -> obj("heartbeat")
         is HeartbeatResult -> obj("heartbeat_result")
         is Revoke -> obj("revoke")
+        is Cancel -> obj("cancel")
         is RevokeResult -> obj("revoke_result") {
             reason?.let { put("reason", it) }
         }
@@ -89,6 +92,7 @@ sealed class ControlMessage {
                 "heartbeat" -> Heartbeat(v)
                 "heartbeat_result" -> HeartbeatResult(v)
                 "revoke" -> Revoke(v)
+                "cancel" -> Cancel(v)
                 "revoke_result" -> RevokeResult(
                     v,
                     json.optString("reason").takeIf { it.isNotEmpty() },
