@@ -29,7 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,9 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import id.kemon.R
 import id.kemon.discovery.DeviceListEntry
@@ -86,14 +89,22 @@ fun DeviceListScreen(
     val discovered = state.discovered()
     var batteryNeeded by remember { mutableStateOf(false) }
 
-    // FR-04: refresh pairing marks on EVERY (re)entry — LaunchedEffect(Unit)
-    // does not re-run when this screen instance is merely recomposed after
-    // returning from A9 (issue #19 manual-testing defect 1: the removed PC
-    // stayed in Paired offline). Keying on the entry count catches the
-    // return; the effect is idempotent, so a spurious re-run is harmless.
-    LaunchedEffect(state.entries.size) {
-        viewModel.refreshPairedDevices()
-        batteryNeeded = viewModel.batteryOptimizationNeeded()
+    // FR-04: refresh pairing marks whenever Devices becomes visible again
+    // (ON_RESUME after returning from A9/pairing) — the store is the truth
+    // and this screen's retained state goes stale while it is covered
+    // (issue #19 manual-testing defect 1). The trigger depends only on the
+    // lifecycle, never on state the refresh mutates; the battery-banner
+    // check rides along. Removing the observer on dispose ends it cleanly.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (DevicesReturnRefresh.shouldRefreshOn(event)) {
+                viewModel.refreshPairedDevices()
+                batteryNeeded = viewModel.batteryOptimizationNeeded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Scaffold(containerColor = KemonTheme.colors.surface) { padding ->
