@@ -148,6 +148,19 @@
     <string name="keyboard_key_shift_latched">Shift terkunci</string>
     <string name="keyboard_key_win_latched">Win terkunci</string>
 
+    <!-- Issue #26 (UX-SPEC A1, Q25/Q26): onboarding pertama kali jalan. -->
+    <string name="onboarding_step_install_title">Pasang aplikasi di PC Anda</string>
+    <string name="onboarding_step_install_body">Unduh Kemon untuk Windows atau Linux dari GitHub Releases dan jalankan — aplikasi ini berjalan di baki sistem.</string>
+    <string name="onboarding_step_connect_title">Hubungkan di Wi-Fi yang sama</string>
+    <string name="onboarding_step_connect_body">Buka aplikasi ini di HP Anda pada jaringan yang sama dengan PC. PC Anda akan muncul di daftar.</string>
+    <string name="onboarding_step_use_title">Gunakan HP sebagai keyboard dan mouse</string>
+    <string name="onboarding_step_use_body">Pasangkan sekali, lalu touchpad dan keyboard langsung bisa digunakan.</string>
+    <string name="onboarding_continue">Lanjutkan</string>
+    <string name="onboarding_skip">Lewati</string>
+    <string name="onboarding_open_downloads">Buka unduhan</string>
+    <string name="onboarding_qr_label">Pindai untuk membuka halaman unduhan</string>
+    <string name="onboarding_step_indicator">Langkah %1$d dari %2$d</string>
+
     <!-- Pengaturan (subset 1.0: FR-05 balik arah saja, issue #19/Q22) -->
     <string name="settings_title">Pengaturan</string>
     <string name="settings_touchpad_section">Papan sentuh &amp; kursor</string>

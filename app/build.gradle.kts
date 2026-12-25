@@ -52,6 +52,8 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.barcode.scanning)
+    // Issue #26: A1 onboarding QR for the agent-download link (ZXing encode).
+    implementation(libs.zxing.core)
     implementation(libs.bouncycastle.prov)
     implementation(libs.bouncycastle.pkix)
     // TLS 1.3 on API 26-28, where the platform stack has no TLS 1.3.

@@ -1,5 +1,6 @@
 package id.kemon
 
+import id.kemon.onboarding.OnboardingStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +22,11 @@ class ScreenSaverTest {
             Screen.Settings(returnToKeyboard = true),
             Screen.Settings(returnToKeyboard = false),
             Screen.PcDetails(deviceIdHex = "ab12cd"),
+            // Issue #26 (UX-SPEC A1, Q25): mid-onboarding rotation/process
+            // death restores the same step, never resets to Devices.
+            Screen.Onboarding(step = OnboardingStep.Install),
+            Screen.Onboarding(step = OnboardingStep.Connect),
+            Screen.Onboarding(step = OnboardingStep.Use),
         )
         screens.forEach { screen ->
             assertEquals(screen, ScreenSaver.decode(ScreenSaver.encode(screen)))
@@ -33,6 +39,18 @@ class ScreenSaverTest {
         // List<*>; the saver must never emit arbitrary objects.
         val encoded = ScreenSaver.encode(Screen.Pairing(host = "192.168.1.20", port = 47840))
         assertTrue(encoded.all { it == null || it is String || it is Int || it is Boolean })
+    }
+
+    @Test
+    fun `an onboarding encoding without a step name falls back to the first step`() {
+        assertEquals(
+            Screen.Onboarding(step = OnboardingStep.Install),
+            ScreenSaver.decode(listOf("onboarding")),
+        )
+        assertEquals(
+            Screen.Onboarding(step = OnboardingStep.Install),
+            ScreenSaver.decode(listOf("onboarding", "mystery")),
+        )
     }
 
     @Test

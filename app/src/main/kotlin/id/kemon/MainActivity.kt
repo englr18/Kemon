@@ -31,6 +31,8 @@ import id.kemon.input.ModifierKeys
 import id.kemon.input.ModifierState
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.pairing.idHexString
+import id.kemon.onboarding.OnboardingPlanner
+import id.kemon.onboarding.OnboardingStore
 import id.kemon.session.NotificationPermissionPrompt
 import id.kemon.session.RevokedPairingRoute
 import id.kemon.session.SessionLaunchPlanner
@@ -40,6 +42,7 @@ import id.kemon.ui.devices.DeviceListScreen
 import id.kemon.ui.devices.DeviceListViewModel
 import id.kemon.ui.devices.ManualConnectionScreen
 import id.kemon.ui.devices.PcDetailsScreen
+import id.kemon.ui.onboarding.OnboardingScreen
 import id.kemon.ui.pairing.PairingScreen
 import id.kemon.ui.settings.SettingsScreen
 import id.kemon.ui.theme.KemonTheme
@@ -98,11 +101,21 @@ class MainActivity : ComponentActivity() {
         // Reconnecting until Connected; otherwise it lands on Devices.
         val pairedStore = SharedPreferencesPairedDeviceStore(this)
         val suppression = SharedPreferencesSessionSuppression(this)
+        val hasPairedDevice = pairedStore.all().isNotEmpty()
         val launchPlan = SessionLaunchPlanner.plan(
-            hasPairedDevice = pairedStore.all().isNotEmpty(),
+            hasPairedDevice = hasPairedDevice,
             isExplicitlyDisconnected = suppression.isExplicitlyDisconnected,
             notificationPermissionPromptedBefore =
                 NotificationPermissionPrompt.hasBeenPrompted(this),
+        )
+        // Issue #26 (UX-SPEC A1, Q25, review fix 3): first launch shows A1
+        // onboarding before Devices only when onboarding was never completed
+        // or skipped AND no Paired Device exists; an update over a paired
+        // install never sees it. A restored saved screen (rotation/process
+        // death mid-onboarding) takes precedence inside setContent below.
+        val showOnboarding = OnboardingPlanner.shouldShow(
+            onboardingCompleted = OnboardingStore.isCompleted(this),
+            hasPairedDevice = hasPairedDevice,
         )
         if (launchPlan.startSessionService) {
             startSession()
@@ -130,10 +143,10 @@ class MainActivity : ComponentActivity() {
                     // UX-SPEC section 1 (Q1): rotation/process death restores
                     // the current screen instead of resetting to Devices. A
                     // fresh launch starts on the planner's screen.
-                    val initialScreen = if (launchPlan.screen == SessionLaunchPlanner.LaunchScreen.Touchpad) {
-                        Screen.Touchpad
-                    } else {
-                        Screen.Devices
+                    val initialScreen = when {
+                        showOnboarding -> Screen.Onboarding()
+                        launchPlan.screen == SessionLaunchPlanner.LaunchScreen.Touchpad -> Screen.Touchpad
+                        else -> Screen.Devices
                     }
                     var screen by rememberSaveable(
                         stateSaver = ScreenSaver.Saver,
@@ -186,6 +199,21 @@ class MainActivity : ComponentActivity() {
                     }
 
                     when (val current = screen) {
+                        is Screen.Onboarding -> {
+                            // Issue #26 (UX-SPEC A1): Skip at any step and
+                            // completion both persist the done flag and exit
+                            // to Devices; the step itself rides ScreenSaver
+                            // so rotation/process death restores it (Q25).
+                            OnboardingScreen(
+                                step = current.step,
+                                onStepChange = { next -> screen = Screen.Onboarding(next) },
+                                onFinished = {
+                                    OnboardingStore.markCompleted(this@MainActivity)
+                                    screen = Screen.Devices
+                                },
+                            )
+                        }
+
                         Screen.Devices -> DeviceListScreen(
                             pairingFailureMessage = pairingFailure,
                             onDismissPairingFailure = { pairingFailure = null },

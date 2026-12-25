@@ -1,6 +1,7 @@
 package id.kemon
 
 import androidx.compose.runtime.saveable.Saver
+import id.kemon.onboarding.OnboardingStep
 
 /** The screen stack; a manual entry and a discovered row end in the same Pairing flow. */
 internal sealed interface Screen {
@@ -19,6 +20,13 @@ internal sealed interface Screen {
 
     /** A9 PC details (issue #19): keyed by the Paired Device identity hex. */
     data class PcDetails(val deviceIdHex: String) : Screen
+
+    /**
+     * A1 onboarding (issue #26, UX-SPEC A1/Q25): first run only, before
+     * Devices. [step] is saved with the screen so rotation/process death
+     * mid-onboarding restores the same step.
+     */
+    data class Onboarding(val step: OnboardingStep = OnboardingStep.Install) : Screen
 }
 
 /**
@@ -34,6 +42,7 @@ internal object ScreenSaver {
     private const val TAG_TOUCHPAD = "touchpad"
     private const val TAG_SETTINGS = "settings"
     private const val TAG_PC_DETAILS = "pc-details"
+    private const val TAG_ONBOARDING = "onboarding"
 
     /** Encodes [screen] to Bundle-safe saved-state primitives. */
     fun encode(screen: Screen): List<Any?> = when (screen) {
@@ -43,6 +52,7 @@ internal object ScreenSaver {
         Screen.Touchpad -> listOf(TAG_TOUCHPAD)
         is Screen.Settings -> listOf(TAG_SETTINGS, screen.returnToKeyboard)
         is Screen.PcDetails -> listOf(TAG_PC_DETAILS, screen.deviceIdHex)
+        is Screen.Onboarding -> listOf(TAG_ONBOARDING, screen.step.name)
     }
 
     /** Decodes saved state from [encode]; unknown encodings fall back to Devices. */
@@ -62,6 +72,9 @@ internal object ScreenSaver {
             val deviceIdHex = saved.getOrNull(1) as? String
             if (deviceIdHex != null) Screen.PcDetails(deviceIdHex) else Screen.Devices
         }
+        TAG_ONBOARDING -> Screen.Onboarding(
+            step = OnboardingStep.fromName(saved.getOrNull(1) as? String),
+        )
         else -> Screen.Devices
     }
 
