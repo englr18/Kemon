@@ -48,4 +48,28 @@ class SessionEndPlannerTest {
         assertTrue(decision.removeEntry)
         assertFalse(decision.suppressAutoReconnect)
     }
+
+    @Test
+    fun `the offline refusal reaches the same removed end state`() {
+        // Issue #24 AC2: connected and offline paths are identical.
+        val decision = SessionEndPlanner.planRefusal(refusedNotPaired = true)
+
+        assertEquals(SessionEndPlan.Removed, decision.plan)
+        assertEquals(DisconnectedReason.Revoked, decision.reason)
+        assertTrue(decision.removeEntry)
+    }
+
+    @Test
+    fun `a relaunched preempted phone keeps its reason on devices`() {
+        // Issue #24 AC4: cold relaunch never starts the service, so the
+        // persisted reason is what Devices shows — still suppressed.
+        assertEquals(
+            DisconnectedReason.Preempted,
+            SessionEndPlanner.coldReason(DisconnectedReason.Preempted, suppressed = true),
+        )
+        assertEquals(
+            null,
+            SessionEndPlanner.coldReason(DisconnectedReason.Preempted, suppressed = false),
+        )
+    }
 }

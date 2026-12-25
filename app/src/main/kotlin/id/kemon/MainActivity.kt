@@ -45,6 +45,19 @@ import id.kemon.ui.settings.SettingsScreen
 import id.kemon.ui.theme.KemonTheme
 import id.kemon.ui.touchpad.TouchpadScreen
 
+/**
+ * Issue #24 (Q21): Pair again enters the Pairing flow for that PC; the
+ * entry stays deleted. Via-discovery (no cached address) lands on Devices
+ * where the PC appears in Discovered and its row starts Pairing.
+ */
+private fun pairAgain(route: RevokedPairingRoute, navigate: (Screen) -> Unit) {
+    SessionService.consumeRevokedPairingRoute()
+    when (route) {
+        is RevokedPairingRoute.Direct -> navigate(Screen.Pairing(route.host, route.port, route.pcName))
+        RevokedPairingRoute.PairAgainViaDiscovery -> navigate(Screen.Devices)
+    }
+}
+
 class MainActivity : ComponentActivity() {
     /**
      * UX-SPEC review fix 11: the POST_NOTIFICATIONS permission is requested
@@ -190,17 +203,7 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Touchpad
                             },
                             onSessionConnect = { promptNotificationsOnce() },
-                            onPairAgain = { route ->
-                                // Issue #24 (Q21): Pair again enters the Pairing
-                                // flow for that PC; the entry stays deleted.
-                                SessionService.consumeRevokedPairingRoute()
-                                when (route) {
-                                    is RevokedPairingRoute.Direct ->
-                                        screen = Screen.Pairing(route.host, route.port, route.pcName)
-                                    RevokedPairingRoute.PairAgainViaDiscovery ->
-                                        screen = Screen.Devices
-                                }
-                            },
+                            onPairAgain = { route -> pairAgain(route) { screen = it } },
                             onOpenPcDetails = { device ->
                                 screen = Screen.PcDetails(device.deviceId.idHexString())
                             },
@@ -303,17 +306,7 @@ class MainActivity : ComponentActivity() {
                                     // notification Stop via the state ticket's API.
                                     SessionService.disconnect(this@MainActivity)
                                 },
-                                onPairAgain = { route ->
-                                    // Issue #24 (Q21): Pair again from the revoked
-                                    // Touchpad surface enters Pairing for that PC.
-                                    SessionService.consumeRevokedPairingRoute()
-                                    when (route) {
-                                        is RevokedPairingRoute.Direct ->
-                                            screen = Screen.Pairing(route.host, route.port, route.pcName)
-                                        RevokedPairingRoute.PairAgainViaDiscovery ->
-                                            screen = Screen.Devices
-                                    }
-                                },
+                                onPairAgain = { route -> pairAgain(route) { screen = it } },
                                 keyboardMode = keyboardMode,
                                 onKeyboardModeChange = { keyboardMode = it },
                                 modifierKeys = modifierKeys,

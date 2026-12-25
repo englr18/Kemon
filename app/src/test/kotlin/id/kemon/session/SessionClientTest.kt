@@ -64,6 +64,17 @@ class SessionClientTest {
     }
 
     @Test
+    fun `a reasonless refusal is not treated as an explicit not-paired`() {
+        // Issue #24 (Q21): removal is strictly on an EXPLICIT not-paired
+        // refusal — a missing reason must not qualify (it retries instead).
+        val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = false, reason = null)))
+        assertEquals(
+            OpenOutcome.Rejected(HeartbeatOutcome.REASON_UNKNOWN),
+            SessionClient(pcFp).resume(channel),
+        )
+    }
+
+    @Test
     fun `a closed channel is a rejection, not a session`() {
         val channel = FakeChannel(pcCert, replies = emptyList())
         assertEquals(OpenOutcome.Rejected("connection-closed"), SessionClient(pcFp).resume(channel))

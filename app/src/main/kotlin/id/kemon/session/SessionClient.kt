@@ -57,7 +57,9 @@ class SessionClient(private val pairedPcFp: ByteArray) {
                     OpenOutcome.Connected(ControlSession(channel, reply.epoch))
                 } else {
                     channel.close()
-                    OpenOutcome.Rejected(reply.reason ?: "not-paired")
+                    // Issue #24 (Q21): only an EXPLICIT not-paired refusal
+                    // removes the entry — a missing reason is not one.
+                    OpenOutcome.Rejected(reply.reason ?: HeartbeatOutcome.REASON_UNKNOWN)
                 }
                 is ControlMessage.Error -> {
                     channel.close()
@@ -188,5 +190,7 @@ sealed interface HeartbeatOutcome {
         /** The same wire reasons [SessionClient.resume] surfaces: `not-paired` is the refusal. */
         const val REASON_NOT_PAIRED = "not-paired"
         const val REASON_PREEMPTED = "preempted"
+        /** A refusal with no reason is explicitly NOT the not-paired refusal. */
+        const val REASON_UNKNOWN = "unknown"
     }
 }

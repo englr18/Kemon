@@ -168,8 +168,9 @@ Ordering:
      channel section — and opens the Session. Opening a Session
      **preempts** the running Session, if any
      (ADR-0004): the old Session ends, its held keys and mouse buttons are
-     released, and its connection's subsequent `input` and `heartbeat`
-     messages are rejected with `error{reason:"no-session"}`.
+     released, and its connection's subsequent `input` is rejected with
+     `error{reason:"no-session"}` and its `heartbeat` with
+     `error{reason:"preempted"}` (step 5).
    - No match: `resume_result{accepted:false, reason:"not-paired"}`; no
      Session opens. This is the only pairing-free gate on the channel.
 3. `input` is only accepted within the open Session bound to that same
@@ -184,7 +185,11 @@ Ordering:
    cause (issue #24): `preempted` when another Paired Device's Session
    replaced this one, `not-paired` when this Phone's Paired Device was
    revoked — the Phone acts on those without probing with a `resume`
-   (which would steal the Session back). Symmetrically, the agent ends a Session
+   (which would steal the Session back). The agent also pushes an
+   unsolicited `error{reason:"preempted"}` on the preempted connection at
+   its next poll, so the Phone learns of the preemption before its next
+   heartbeat; a superseded connection of the same Phone gets no push.
+   Symmetrically, the agent ends a Session
    when nothing arrives from the Phone for ten seconds (five missed
    heartbeats), so a held button is released even if the Phone vanishes
    without closing its socket. Held keys and mouse buttons are released

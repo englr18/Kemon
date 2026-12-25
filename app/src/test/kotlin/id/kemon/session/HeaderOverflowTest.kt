@@ -31,4 +31,25 @@ class HeaderOverflowTest {
             HeaderOverflow.actionFor(SessionStatus.Reconnecting),
         )
     }
+
+    @Test
+    fun `revoked shows Pair again instead of plain Connect`() {
+        // Issue #24 (UX-SPEC section 2, Q21): revoked shows Pairing
+        // removed + Pair again INSTEAD OF plain Connect — the overflow
+        // must not offer a Connect that silently destroys that surface.
+        assertEquals(
+            HeaderOverflowAction.PairAgain,
+            HeaderOverflow.actionFor(SessionStatus.Disconnected, DisconnectedReason.Revoked),
+        )
+    }
+
+    @Test
+    fun `preempted disconnected still shows Connect to retake`() {
+        // Issue #24 AC3: the preempted Phone retakes only explicitly —
+        // the overflow Connect (or the Paired-row tap) is that action.
+        assertEquals(
+            HeaderOverflowAction.Connect,
+            HeaderOverflow.actionFor(SessionStatus.Disconnected, DisconnectedReason.Preempted),
+        )
+    }
 }

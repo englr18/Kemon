@@ -54,11 +54,14 @@ import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.session.BatteryOptimizations
 import id.kemon.session.DisconnectedReason
 import id.kemon.session.RevokedPairingRoute
+import id.kemon.session.SessionEndPlanner
 import id.kemon.session.SessionService
 import id.kemon.session.SessionStatus
+import id.kemon.session.SharedPreferencesSessionSuppression
 import id.kemon.ui.components.KemonButton
 import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonCard
+import id.kemon.ui.components.KemonDisconnectedDetail
 import id.kemon.ui.components.KemonCardVariant
 import id.kemon.ui.components.KemonConnectionStatus
 import id.kemon.ui.components.KemonIconButton
@@ -234,12 +237,22 @@ private fun SessionStatusCard(
     onPairAgain: (RevokedPairingRoute) -> Unit = {},
 ) {
     val status by SessionService.status.collectAsState()
-    val disconnectedReason by SessionService.disconnectedReason.collectAsState()
+    val liveReason by SessionService.disconnectedReason.collectAsState()
     val revokedRoute by SessionService.revokedPairingRoute.collectAsState()
     val connectedHost by SessionService.connectedHost.collectAsState()
     val context = LocalContext.current
-    val storeTick = SessionService.status.collectAsState().value
-    val hasPaired = remember(storeTick) {
+    // Issue #24 AC4: a cold relaunched preempted Phone never starts the
+    // service, so Devices reads the persisted reason at composition — the
+    // in-memory flow above is null on that path.
+    val persisted = remember(status, liveReason) {
+        val suppression = SharedPreferencesSessionSuppression(context)
+        SessionEndPlanner.coldReason(
+            suppression.disconnectedReason,
+            suppressed = suppression.isExplicitlyDisconnected,
+        )
+    }
+    val disconnectedReason = liveReason ?: persisted
+    val hasPaired = remember(status) {
         SharedPreferencesPairedDeviceStore(context).all().isNotEmpty()
     }
     // No Paired Device: the Disconnected entry condition with nothing to
@@ -321,20 +334,11 @@ private fun SessionStatusCard(
         // instead of plain Connect; preempted keeps Connect (the explicit
         // retake — the Paired-row tap is the same action, AC3).
         if (status == SessionStatus.Disconnected && disconnectedReason == DisconnectedReason.Revoked) {
-            Text(
-                text = stringResource(R.string.session_pairing_removed),
-                style = type.titleMedium,
-                color = colors.error,
+            KemonDisconnectedDetail(
+                reason = DisconnectedReason.Revoked,
+                revokedRoute = revokedRoute,
+                onPairAgain = onPairAgain,
             )
-            val route = revokedRoute
-            if (route != null) {
-                KemonButton(
-                    text = stringResource(R.string.session_pair_again),
-                    onClick = { onPairAgain(route) },
-                    variant = KemonButtonVariant.Secondary,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
         } else if (status == SessionStatus.Disconnected) {
             KemonButton(
                 text = stringResource(R.string.session_action_connect),

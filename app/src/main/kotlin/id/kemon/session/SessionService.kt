@@ -96,13 +96,9 @@ class SessionService : Service() {
             // one. Absent (launch, header overflow), the loop keeps FR-04.
             explicitTargetIdHex = intent.getStringExtra(EXTRA_TARGET_ID_HEX)
             // Issue #24: seed the in-memory reason from the persisted
-            // suppression once, so a relaunched preempted Phone still shows
-            // its reason; the gate below still blocks a start that was not
-            // itself the explicit Connect clearing it.
-            if (!reasonSeeded) {
-                reasonSeeded = true
-                _disconnectedReason.value = suppression.disconnectedReason
-            }
+            // suppression (cold relaunch never starts this service, so
+            // Devices reads the persisted reason at composition instead).
+            _disconnectedReason.value = suppression.disconnectedReason
             // Every start path funnels here (launch, explicit Connect, the
             // header overflow / Paired-row tickets). A start must never run
             // while suppressed unless it is itself the explicit Connect that
@@ -361,16 +357,8 @@ class SessionService : Service() {
      * pairing is not a preemption, and the entry is already gone.
      */
     private fun handleRevokedRefusal(device: id.kemon.pairing.PairedDevice) {
-        val remaining = store.all().filterNot { it.deviceId.contentEquals(device.deviceId) }
-        val plan = SessionRemovalPlanner.plan(
-            outcome = SessionRemovalOutcome.NotPaired,
-            device = device,
-            remainingDevices = remaining,
-        )
         store.revoke(device.deviceId)
-        if (plan.pairAgainRoute != null) {
-            _revokedPairingRoute.value = plan.pairAgainRoute
-        }
+        _revokedPairingRoute.value = RevokedPairingRoute.forDevice(device)
         _disconnectedReason.value = DisconnectedReason.Revoked
         suppression.disconnectedReason = null
         setStatus(SessionStatus.Disconnected)
@@ -437,8 +425,6 @@ class SessionService : Service() {
 
         private val _status = MutableStateFlow(SessionStatus.Disconnected)
         private val _disconnectedReason = MutableStateFlow<DisconnectedReason?>(null)
-        /** Set once per service start, so a relaunch re-reads the persisted reason. */
-        @Volatile internal var reasonSeeded: Boolean = false
         private val _revokedPairingRoute = MutableStateFlow<RevokedPairingRoute?>(null)
         private val _connectedHost = MutableStateFlow<String?>(null)
         private val _input = MutableStateFlow<InputTransport?>(null)
@@ -485,8 +471,7 @@ class SessionService : Service() {
          * explicit Connect (or launch) starts cleanly for what remains.
          */
         fun stopAfterRemoval(context: Context) {
-            _disconnectedReason.value = null
-            _revokedPairingRoute.value = null
+            resetDisconnectedState()
             context.startService(
                 Intent(context, SessionService::class.java).setAction(ACTION_STOP_INTERNAL),
             )
@@ -494,6 +479,15 @@ class SessionService : Service() {
 
         /** Issue #24: the Pair-again route was consumed (Pairing entered). */
         fun consumeRevokedPairingRoute() {
+            _revokedPairingRoute.value = null
+        }
+
+        /**
+         * Issue #24: every start/stop path funnels here so clearing the
+         * in-memory disconnected detail can never drift (reason + route).
+         */
+        private fun resetDisconnectedState() {
+            _disconnectedReason.value = null
             _revokedPairingRoute.value = null
         }
 
@@ -512,8 +506,7 @@ class SessionService : Service() {
          */
         fun startForDevice(context: Context, device: id.kemon.pairing.PairedDevice) {
             SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected = false
-            _disconnectedReason.value = null
-            _revokedPairingRoute.value = null
+            resetDisconnectedState()
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, SessionService::class.java)
@@ -529,7 +522,7 @@ class SessionService : Service() {
          * to the notification Stop.
          */
         fun disconnect(context: Context) {
-            _disconnectedReason.value = null
+            resetDisconnectedState()
             context.startService(
                 Intent(context, SessionService::class.java).setAction(ACTION_STOP),
             )
@@ -543,8 +536,7 @@ class SessionService : Service() {
          */
         fun connect(context: Context) {
             SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected = false
-            _disconnectedReason.value = null
-            _revokedPairingRoute.value = null
+            resetDisconnectedState()
             start(context)
         }
 

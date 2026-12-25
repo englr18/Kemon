@@ -597,6 +597,21 @@ impl Shared {
         token
     }
 
+    /// Issue #24: the device whose Session this connection's token lost to,
+    /// if another device's Session now runs (ADR-0004 preemption). The
+    /// serving loop pushes `preempted` on it proactively so the preempted
+    /// Phone learns why before its next heartbeat — no probe resume, no
+    /// steal-back. A superseded connection of the SAME device is not a
+    /// preemption by another device: its next heartbeat gets `preempted`
+    /// (harmless, defunct instance) but no push is owed.
+    pub fn session_preempted_by_other(&self, token: SessionToken, device_id: &[u8; 32]) -> bool {
+        let session = self.session.lock().unwrap();
+        match session.active() {
+            Some(active) => active.token != token && &active.device_id != device_id,
+            None => false,
+        }
+    }
+
     /// End the Session opened with `token`, if it still runs; a preempted
     /// connection ends nothing. The released held inputs are injected as
     /// button releases (SPEC section 8: released on loss, not only goodbye).
@@ -1016,15 +1031,23 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 // removes its entry, exactly like the offline `not-paired`
                 // resume refusal. A connection that never opened a Session
                 // keeps the generic reason.
+                //
+                // Session-gone is judged by the token, not by whether this
+                // device still owns the active Session: the same Phone
+                // reconnecting after a Wi-Fi drop supersedes its own stale
+                // connection (ADR-0004) — that old connection is likewise
+                // gone, still paired, `preempted`. Harmless: the old
+                // instance is defunct; if it somehow resumed it would only
+                // preempt itself.
                 None => {
                     let paired = phone_fingerprint(session)
                         .is_some_and(|fp| shared.is_paired(&fp));
-                    if !paired && session.token.is_some() {
-                        error("not-paired")
-                    } else if paired && session.token.is_some() {
+                    if session.token.is_none() {
+                        error("no-session")
+                    } else if paired {
                         error("preempted")
                     } else {
-                        error("no-session")
+                        error("not-paired")
                     }
                 }
             }
@@ -1532,6 +1555,9 @@ fn serve_connection(
 
     let mut pending = Vec::new();
     let mut scratch = [0u8; 4096];
+    // Issue #24: pushed once, the first poll after this connection's
+    // Session was preempted by another device.
+    let mut preempted_notified = false;
     // Last time this connection heard from the Phone; a live Session silent
     // past SESSION_IDLE_TIMEOUT_MS ends here and the drop guard above
     // releases its held input (§8) — a clean TCP drop never has to arrive.
@@ -1553,6 +1579,31 @@ fn serve_connection(
                         break;
                     }
                     if session.token.is_some() {
+                        // Issue #24: preemption push — tell this Phone its
+                        // Session was taken by another device BEFORE its
+                        // next heartbeat, so a lost/raced heartbeat reply
+                        // can never look like an ordinary drop and steal
+                        // the Session back via a fresh resume. Best-effort:
+                        // a failed push still leaves the heartbeat answer
+                        // (`preempted`) as the backstop.
+                        if !preempted_notified {
+                            if let (Some(token), Some(fp)) = (session.token, session.phone_fp) {
+                                if shared.session_preempted_by_other(token, &fp) {
+                                    preempted_notified = true;
+                                    let notice = Outbound::Error {
+                                        v: PROTOCOL_VERSION,
+                                        reason: "preempted".into(),
+                                    };
+                                    let mut encoded =
+                                        serde_json::to_vec(&notice).unwrap_or_default();
+                                    encoded.push(b'\n');
+                                    let _ = conn.writer().write_all(&encoded);
+                                    while conn.wants_write() {
+                                        let _ = conn.write_tls(&mut stream);
+                                    }
+                                }
+                            }
+                        }
                         continue;
                     }
                     // Human pause between offer and submit: keep the session
@@ -3655,5 +3706,11 @@ mod tests {
         // B's Session is untouched by A's heartbeat.
         let active = shared.session.lock().unwrap().active().cloned().expect("session");
         assert_eq!(active.device_id, other_fp);
+        // Issue #24: the preemption predicate the serving loop pushes on —
+        // A's old token lost to a DIFFERENT device; B's token did not.
+        let token_a = session_a.token.expect("session a token");
+        let token_b = session_b.token.expect("session b token");
+        assert!(shared.session_preempted_by_other(token_a, &fingerprint(b"phone cert")));
+        assert!(!shared.session_preempted_by_other(token_b, &other_fp));
     }
 }
