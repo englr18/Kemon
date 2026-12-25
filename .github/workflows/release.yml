@@ -22,13 +22,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # ubuntu:22.04 pinned by digest (amd64 manifest digest), updated
-  # deliberately - never moved by tag alone. W2 builds the Linux asset in
-  # this same image; the Linux cargo test gate below runs in it too, so the
-  # gate tests what ships.
-  LINUX_CONTAINER: ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
-
 jobs:
   # Fail-fast version/notes gate. No environment, no secrets: this job never
   # touches the signing secrets (only the Android build job declares the
@@ -85,7 +78,13 @@ jobs:
     name: Agent tests (Linux, pinned container)
     needs: [verify, android-signing-probe]
     runs-on: ubuntu-latest
-    container: ${{ env.LINUX_CONTAINER }}
+    # ubuntu:22.04 pinned by digest (amd64 manifest digest), updated
+    # deliberately - never moved by tag alone. Inlined because `container`
+    # is evaluated server-side, where the `env` context is not available
+    # (GitHub rejected ${{ env.LINUX_CONTAINER }} at startup, issue #32).
+    # W2 must use this identical digest for the Linux asset build, so the
+    # gate tests what ships.
+    container: ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     permissions:
       contents: read
     defaults:
@@ -121,8 +120,12 @@ jobs:
         working-directory: agent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # No explicit toolchain input: the pin in agent/rust-toolchain.toml
-      # governs, exactly as on Linux, so the version lives in one place.
+      # The action's default for its `toolchain` input is the ref itself
+      # (branch 1.100.1 below): that is what selects 1.100.1 here, not a
+      # `with:` block, and rustup then also honors agent/rust-toolchain.toml
+      # for any later cargo call in this directory. The pin lives in
+      # rust-toolchain.toml; keep the branch ref in step with it (verified
+      # against the action's action.yml default: env toolchain: 1.100.1).
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       - name: Test the agent
         run: cargo test --locked
