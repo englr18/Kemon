@@ -211,13 +211,14 @@ pub fn render_pairing(
             }
         }
     }
-    // Cancel (explicit button cancels; the tab-close beacon is best-effort,
-    // the 120 s expiry is the backstop — Q33). The beacon carries the CSRF
-    // token so it is the same authenticated action as the button, and it
-    // fires only on a genuine close: performance-navigation `type` is
-    // `reload` for location.reload() and `navigate` for the 303 after
-    // New code — both must NOT cancel the (possibly fresh) attempt.
-    // Polling ticks the countdown element and reloads on phase change
+    // Cancel (explicit button cancels; the 120 s expiry is the backstop —
+    // Q33). There is deliberately NO tab-close beacon: `pagehide` fires on
+    // every poll-triggered reload and on the 303 after New code too, and
+    // the navigation-type distinguishing a genuine close from those does
+    // not exist for the *first* load's reload — a beacon there cancelled
+    // the live attempt on every phase transition, pinning D3 at waiting
+    // forever after hello (the #25 AC4 manual failure). Polling ticks the
+    // countdown element and reloads on phase change
     // (waiting → hello details → awaiting → done/expired), so the page
     // follows the attempt without manual refresh (AC4).
     let phase_name = match view.phase {
@@ -238,12 +239,6 @@ pub fn render_pairing(
          var el=document.getElementById('cd'); if (el) el.textContent=s.countdown; \
          var el2=document.getElementById('cd-id'); if (el2) el2.textContent=s.countdown; \
          }}).catch(function(){{}}); }}, 1000);\
-         window.addEventListener('pagehide', function(e){{ \
-         var nav=(window.performance && performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || null; \
-         if (nav && nav.type && nav.type!=='navigate') return; \
-         if (window.__kemonNavigating) return; \
-         try {{ navigator.sendBeacon('/pairing-cancel-beacon', new URLSearchParams([['{TOKEN_FIELD}','{csrf_token}']]).toString()); }} catch(err) {{}} }});\
-         document.querySelectorAll('form').forEach(function(f){{ f.addEventListener('submit', function(){{ window.__kemonNavigating=true; }}); }});\
          </script>\
          </body></html>"
     ));
@@ -839,13 +834,9 @@ fn handle_connection(
             // Pairing actions land back on the page the user came from.
             (code, "text/plain; charset=utf-8", String::new())
         }
-        ("POST", "/pairing-cancel-beacon") => {
-            // Best-effort tab-close beacon (Q33): same CSRF gate as the
-            // button. Kept tiny — the browser fires it during unload.
-            let form = form_body(&text);
-            let code = apply_action(shared, csrf_token, "pairing-cancel", &form);
-            (code, "text/plain; charset=utf-8", String::new())
-        }
+        // No `/pairing-cancel-beacon` route (#25 AC4): a tab-close beacon
+        // cannot distinguish a genuine close from the poll's reloads, so
+        // it cancelled live attempts. Cancel is the explicit button only.
         _ => (404, "text/plain; charset=utf-8", "Not found".into()),
     };
     let reason = http_reason(status);
@@ -1414,6 +1405,160 @@ mod tests {
                 body.len()
             ),
         )
+    }
+
+    // Regression (#25 AC4 manual failure): D3 never left the waiting
+    // phase after hello, and never showed Expired after pre-hello
+    // expiry. These drive a real attempt through the control seam
+    // (`handle_message` hello) and assert what the *page* renders —
+    // the exact symptom (waiting forever) must stay fixed at this seam,
+    // not only in `pairing_state` unit tests.
+    #[test]
+    fn d3_page_renders_hello_details_after_the_phone_says_hello() {
+        use crate::control::{handle_message, ConnectionState, Inbound, PROTOCOL_VERSION};
+        use crate::pairing::{fingerprint, verification_value, ATTEMPT_TTL_MS};
+
+        let (shared, dir) = shared_with(vec![]);
+        let shared = Arc::new(shared);
+        let server = AdminServer::start(0, shared.clone()).expect("admin server");
+        let authority = format!("127.0.0.1:{}", server.port());
+        let get_pairing = |shared: &Arc<Shared>| {
+            let _ = shared;
+            http(
+                server.port(),
+                &format!("GET /pairing HTTP/1.1\r\nHost: {authority}\r\n\r\n"),
+            )
+        };
+
+        // Tray "Show pairing code": attempt opens, D3 waits.
+        let nonce = [3u8; 16];
+        shared.open_attempt(crate::control::now_ms(), nonce);
+        let page = get_pairing(&shared);
+        assert!(
+            page.contains("Waiting for a Phone to connect"),
+            "pre-hello waiting: {page:.300}"
+        );
+
+        // Phone hello (the cert the TLS layer captured + JSON hello).
+        let mut session = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        use base64::Engine as _;
+        let hello = serde_json::to_string(&Inbound::Hello {
+            v: PROTOCOL_VERSION,
+            display_name: "Pixel 8".into(),
+            phone_cert: base64::engine::general_purpose::STANDARD.encode(b"phone cert"),
+        })
+        .unwrap();
+        let now = crate::control::now_ms();
+        let replies = handle_message(&shared, &mut session, now, &hello);
+        assert!(
+            replies.iter().any(|r| matches!(r, crate::control::Outbound::Offer { .. })),
+            "hello must be answered with an offer: {replies:?}"
+        );
+        let expected = verification_value(&shared.pc_fp, &fingerprint(b"phone cert"), &nonce);
+        let _ = ATTEMPT_TTL_MS;
+
+        // A fresh page load (manual refresh) must render the details —
+        // this is the exact AC4 symptom that was stuck at waiting.
+        let page = get_pairing(&shared);
+        assert!(page.contains("Pixel 8"), "name after hello: {page:.400}");
+        assert!(page.contains(&expected), "code after hello: {page:.400}");
+        assert!(page.contains("Expires in"), "countdown after hello: {page:.400}");
+        assert!(page.contains("<img"), "QR after hello: {page:.400}");
+        assert!(
+            !page.contains("Waiting for a Phone to connect"),
+            "must not stay in waiting after hello: {page:.400}"
+        );
+
+        // And /pairing-state agrees (the poll the page uses).
+        let state = http(
+            server.port(),
+            &format!("GET /pairing-state HTTP/1.1\r\nHost: {authority}\r\n\r\n"),
+        );
+        assert!(
+            state.contains("\"phase\":\"awaiting-submission\""),
+            "state after hello: {state}"
+        );
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn d3_page_renders_expired_with_new_code_after_pre_hello_expiry() {
+        use crate::control::now_ms;
+        use crate::pairing::ATTEMPT_TTL_MS;
+
+        let (shared, dir) = shared_with(vec![]);
+        let shared = Arc::new(shared);
+        let server = AdminServer::start(0, shared.clone()).expect("admin server");
+        let authority = format!("127.0.0.1:{}", server.port());
+
+        // An attempt opened two minutes ago that never got a hello:
+        // open it through the real seam, then read the state at
+        // open+TTL+1 (the pre-hello expiry, AC4's second observation).
+        let now = now_ms();
+        shared.open_attempt(now, [4u8; 16]);
+        let view = shared.pairing_state(now + ATTEMPT_TTL_MS + 1);
+        assert_eq!(
+            view.phase,
+            crate::control::PairingPhase::Expired,
+            "pre-hello expiry must render Expired, not waiting"
+        );
+
+        // The served page at that instant shows Expired + New code.
+        // (Render through the pure path: pairing_state is the input.)
+        let html = super::render_pairing(
+            &view,
+            "192.168.1.20",
+            47840,
+            "PC",
+            &shared.pc_fp,
+            TEST_TOKEN,
+        );
+        assert!(html.contains("Expired"), "expired copy: {html:.300}");
+        assert!(
+            html.contains("action=\"/pairing-new\"") && html.contains("New code"),
+            "New code offered: {html:.300}"
+        );
+        assert!(
+            !html.contains("Waiting for a Phone to connect"),
+            "expired page must not render waiting: {html:.300}"
+        );
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = authority;
+    }
+
+    #[test]
+    fn d3_page_carries_no_close_beacon_that_cancels_on_reload() {
+        // The pagehide beacon cancelled the attempt on every
+        // poll-triggered reload (the AC4 root cause) and on the 303
+        // after New code. D3 must not ship a beacon at all: Cancel is
+        // the explicit button, the 120 s expiry is the backstop (Q33).
+        let view = crate::control::PairingView {
+            phase: crate::control::PairingPhase::WaitingForPhone,
+            display_name: None,
+            value: None,
+            expires_in_ms: Some(119_000),
+            nonce: None,
+        };
+        let html = super::render_pairing(&view, "192.168.1.20", 47840, "PC", &[7u8; 32], TEST_TOKEN);
+        assert!(
+            !html.contains("pairing-cancel-beacon"),
+            "no tab-close beacon may cancel the attempt: {html:.400}"
+        );
+        assert!(
+            !html.contains("sendBeacon"),
+            "no sendBeacon on D3: {html:.400}"
+        );
+        assert!(
+            html.contains("action=\"/pairing-cancel\""),
+            "explicit Cancel button stays: {html:.400}"
+        );
     }
 
     #[test]
