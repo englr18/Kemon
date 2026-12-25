@@ -95,6 +95,10 @@
     <string name="session_status_disconnected">Disconnected</string>
     <string name="session_action_connect">Connect</string>
     <string name="session_action_disconnect">Disconnect</string>
+    <!-- Issue #24 (UX-SPEC A2/A7, Q3/Q21): revocation + preemption surfaces. -->
+    <string name="session_pairing_removed">Pairing removed</string>
+    <string name="session_pair_again">Pair again</string>
+    <string name="session_reason_preempted">Another device connected to this PC</string>
     <string name="battery_banner_title">Keep the session reconnecting in the background</string>
     <string name="battery_banner_text">Wi-Fi drops and screen-off are handled by an automatic reconnect. Exclude Kemon from battery optimization so the session can come back on its own.</string>
     <string name="battery_banner_button">Open setting</string>

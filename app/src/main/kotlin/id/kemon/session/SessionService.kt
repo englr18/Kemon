@@ -95,6 +95,14 @@ class SessionService : Service() {
             // its PC; the loop then targets that device, not the last-used
             // one. Absent (launch, header overflow), the loop keeps FR-04.
             explicitTargetIdHex = intent.getStringExtra(EXTRA_TARGET_ID_HEX)
+            // Issue #24: seed the in-memory reason from the persisted
+            // suppression once, so a relaunched preempted Phone still shows
+            // its reason; the gate below still blocks a start that was not
+            // itself the explicit Connect clearing it.
+            if (!reasonSeeded) {
+                reasonSeeded = true
+                _disconnectedReason.value = suppression.disconnectedReason
+            }
             // Every start path funnels here (launch, explicit Connect, the
             // header overflow / Paired-row tickets). A start must never run
             // while suppressed unless it is itself the explicit Connect that
@@ -234,10 +242,21 @@ class SessionService : Service() {
                         }
 
                         // Liveness: a heartbeat that stops answering ends the
-                        // Session and drops to the reconnect path above.
+                        // Session. Issue #24: the outcome names how it
+                        // ended — preemption suppresses (never steals
+                        // back), revocation removes the entry; an ordinary
+                        // drop loops back to Reconnecting above.
+                        var endOutcome: HeartbeatOutcome = HeartbeatOutcome.Dead
                         try {
-                            while (scope?.isActive == true && result.session.heartbeat()) {
-                                delay(HEARTBEAT_PERIOD_MS)
+                            var alive = true
+                            while (scope?.isActive == true && alive) {
+                                when (val outcome = result.session.heartbeat()) {
+                                    HeartbeatOutcome.Alive -> delay(HEARTBEAT_PERIOD_MS)
+                                    else -> {
+                                        endOutcome = outcome
+                                        alive = false
+                                    }
+                                }
                             }
                         } finally {
                             flush.cancel()
@@ -247,7 +266,19 @@ class SessionService : Service() {
                             _connectedDevice.value = null
                             result.session.close()
                         }
-                        // Loop back to Reconnecting on the next iteration.
+                        val decision = SessionEndPlanner.plan(endOutcome)
+                        if (decision.plan != SessionEndPlan.Retry) {
+                            handleSessionEnded(device, decision)
+                            return
+                        }
+                        // Ordinary drop: loop back to Reconnecting.
+                    }
+                    ReconnectResult.Revoked -> {
+                        // Issue #24 (Q21): the expected PC itself refused —
+                        // remove the entry, stop auto-reconnect for it, and
+                        // surface Pairing removed (connected/offline alike).
+                        handleRevokedRefusal(device)
+                        return
                     }
                     is ReconnectResult.Failed -> {
                         // Stay Reconnecting and retry indefinitely (UX-SPEC
@@ -300,6 +331,53 @@ class SessionService : Service() {
     }
 
     /**
+     * Issue #24: a live Session ended by preemption or revocation. The
+     * decision comes from [SessionEndPlanner] (shared with the offline
+     * refusal path): preemption suppresses auto-reconnect/auto-open until
+     * an explicit Connect (entry untouched); revocation removes the entry
+     * exactly like the offline refusal and stops the loop when nothing
+     * remains. Either way the loop exits — a preempted/revoked Phone never
+     * auto-reconnects (review fix 1).
+     */
+    private fun handleSessionEnded(device: id.kemon.pairing.PairedDevice, decision: SessionEndDecision) {
+        when (decision.plan) {
+            SessionEndPlan.Suppressed -> {
+                suppression.disconnectedReason = DisconnectedReason.Preempted
+                suppression.isExplicitlyDisconnected = true
+                _disconnectedReason.value = DisconnectedReason.Preempted
+                setStatus(SessionStatus.Disconnected)
+                stopSelf()
+            }
+            SessionEndPlan.Removed -> handleRevokedRefusal(device)
+            SessionEndPlan.Retry -> Unit
+        }
+    }
+
+    /**
+     * Issue #24 (Q21, review fix 2): the expected PC refused this Phone or
+     * its live Session was revoked — remove the entry, publish the
+     * transient Pair-again route, and stop the loop (another entry, if any,
+     * reconnects on the next explicit Connect). Never suppresses: a revoked
+     * pairing is not a preemption, and the entry is already gone.
+     */
+    private fun handleRevokedRefusal(device: id.kemon.pairing.PairedDevice) {
+        val remaining = store.all().filterNot { it.deviceId.contentEquals(device.deviceId) }
+        val plan = SessionRemovalPlanner.plan(
+            outcome = SessionRemovalOutcome.NotPaired,
+            device = device,
+            remainingDevices = remaining,
+        )
+        store.revoke(device.deviceId)
+        if (plan.pairAgainRoute != null) {
+            _revokedPairingRoute.value = plan.pairAgainRoute
+        }
+        _disconnectedReason.value = DisconnectedReason.Revoked
+        suppression.disconnectedReason = null
+        setStatus(SessionStatus.Disconnected)
+        stopSelf()
+    }
+
+    /**
      * Stops the Session. [suppressed] persists the explicit-Disconnect flag
      * so no auto-reconnect and no launch auto-open happens until an explicit
      * Connect; revocation of the last device stops without suppression (there
@@ -307,6 +385,7 @@ class SessionService : Service() {
      */
     private fun stopSession(suppressed: Boolean) {
         if (suppressed) {
+            suppression.disconnectedReason = null
             suppression.isExplicitlyDisconnected = true
         }
         scope?.cancel()
@@ -357,6 +436,10 @@ class SessionService : Service() {
         const val MOVEMENT_TICK_MS = 10L
 
         private val _status = MutableStateFlow(SessionStatus.Disconnected)
+        private val _disconnectedReason = MutableStateFlow<DisconnectedReason?>(null)
+        /** Set once per service start, so a relaunch re-reads the persisted reason. */
+        @Volatile internal var reasonSeeded: Boolean = false
+        private val _revokedPairingRoute = MutableStateFlow<RevokedPairingRoute?>(null)
         private val _connectedHost = MutableStateFlow<String?>(null)
         private val _input = MutableStateFlow<InputTransport?>(null)
 
@@ -365,6 +448,20 @@ class SessionService : Service() {
 
         /** The Session state for the UI; driven by this service. */
         val status: StateFlow<SessionStatus> = _status.asStateFlow()
+
+        /**
+         * Issue #24: why the Phone is Disconnected (preempted / revoked),
+         * null otherwise. The badge stays the short "Disconnected" label;
+         * this detail lives outside it (UX-SPEC section 2).
+         */
+        val disconnectedReason: StateFlow<DisconnectedReason?> = _disconnectedReason.asStateFlow()
+
+        /**
+         * Issue #24: the transient Pair-again route kept after a revocation
+         * removed the entry (host/port/name for Pairing, or via-discovery).
+         * Cleared when consumed; never keeps a Paired entry.
+         */
+        val revokedPairingRoute: StateFlow<RevokedPairingRoute?> = _revokedPairingRoute.asStateFlow()
 
         /** The host the current Session runs against, when connected. */
         val connectedHost: StateFlow<String?> = _connectedHost.asStateFlow()
@@ -388,9 +485,16 @@ class SessionService : Service() {
          * explicit Connect (or launch) starts cleanly for what remains.
          */
         fun stopAfterRemoval(context: Context) {
+            _disconnectedReason.value = null
+            _revokedPairingRoute.value = null
             context.startService(
                 Intent(context, SessionService::class.java).setAction(ACTION_STOP_INTERNAL),
             )
+        }
+
+        /** Issue #24: the Pair-again route was consumed (Pairing entered). */
+        fun consumeRevokedPairingRoute() {
+            _revokedPairingRoute.value = null
         }
 
         /** Start the reconnect loop for the last-used Paired Device (launch auto-open path). */
@@ -408,6 +512,8 @@ class SessionService : Service() {
          */
         fun startForDevice(context: Context, device: id.kemon.pairing.PairedDevice) {
             SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected = false
+            _disconnectedReason.value = null
+            _revokedPairingRoute.value = null
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, SessionService::class.java)
@@ -423,6 +529,7 @@ class SessionService : Service() {
          * to the notification Stop.
          */
         fun disconnect(context: Context) {
+            _disconnectedReason.value = null
             context.startService(
                 Intent(context, SessionService::class.java).setAction(ACTION_STOP),
             )
@@ -436,6 +543,8 @@ class SessionService : Service() {
          */
         fun connect(context: Context) {
             SharedPreferencesSessionSuppression(context).isExplicitlyDisconnected = false
+            _disconnectedReason.value = null
+            _revokedPairingRoute.value = null
             start(context)
         }
 

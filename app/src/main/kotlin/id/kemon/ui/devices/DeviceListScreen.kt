@@ -30,6 +30,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,8 @@ import id.kemon.discovery.DiscoveredPc
 import id.kemon.pairing.PairedDevice
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.session.BatteryOptimizations
+import id.kemon.session.DisconnectedReason
+import id.kemon.session.RevokedPairingRoute
 import id.kemon.session.SessionService
 import id.kemon.session.SessionStatus
 import id.kemon.ui.components.KemonButton
@@ -81,6 +84,8 @@ fun DeviceListScreen(
     onOpenTouchpad: (PairedDevice) -> Unit = {},
     /** UX-SPEC review fix 11: the Devices-card Connect is a Session start too. */
     onSessionConnect: () -> Unit = {},
+    /** Issue #24: Pair again from the revoked Devices surface. */
+    onPairAgain: (RevokedPairingRoute) -> Unit = {},
     onOpenPcDetails: (PairedDevice) -> Unit = {},
     /** Issue #23 (Q13): the pairing-failure reason shown on return. */
     pairingFailureMessage: String? = null,
@@ -88,8 +93,18 @@ fun DeviceListScreen(
     viewModel: DeviceListViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    val sessionStatus by SessionService.status.collectAsState()
     val paired = state.paired()
     val discovered = state.discovered()
+    // Issue #24: a revocation may have deleted the entry while Devices was
+    // covered; refresh the Paired marks when the Session lands Disconnected
+    // so the row leaves the list immediately (review fix 2). ON_RESUME
+    // remains the other refresh trigger.
+    LaunchedEffect(sessionStatus) {
+        if (sessionStatus == SessionStatus.Disconnected) {
+            viewModel.refreshPairedDevices()
+        }
+    }
     var batteryNeeded by remember { mutableStateOf(false) }
 
     // FR-04: refresh pairing marks whenever Devices becomes visible again
@@ -128,7 +143,7 @@ fun DeviceListScreen(
             pairingFailureMessage?.let { reason ->
                 PairingFailureLine(reason = reason, onDismiss = onDismissPairingFailure)
             }
-            SessionStatusCard(onConnect = onSessionConnect)
+            SessionStatusCard(onConnect = onSessionConnect, onPairAgain = onPairAgain)
             if (batteryNeeded) {
                 BatteryBanner()
             }
@@ -214,15 +229,26 @@ fun DeviceListScreen(
 
 /** The reconnect service's state, always visible while a Session may run. */
 @Composable
-private fun SessionStatusCard(onConnect: () -> Unit = {}) {
+private fun SessionStatusCard(
+    onConnect: () -> Unit = {},
+    onPairAgain: (RevokedPairingRoute) -> Unit = {},
+) {
     val status by SessionService.status.collectAsState()
+    val disconnectedReason by SessionService.disconnectedReason.collectAsState()
+    val revokedRoute by SessionService.revokedPairingRoute.collectAsState()
     val connectedHost by SessionService.connectedHost.collectAsState()
     val context = LocalContext.current
-    val hasPaired = remember { SharedPreferencesPairedDeviceStore(context).all().isNotEmpty() }
+    val storeTick = SessionService.status.collectAsState().value
+    val hasPaired = remember(storeTick) {
+        SharedPreferencesPairedDeviceStore(context).all().isNotEmpty()
+    }
     // No Paired Device: the Disconnected entry condition with nothing to
     // connect (UX-SPEC section 2) — the card hides. While suppressed (explicit
     // Disconnect) the red Disconnected badge + Connect stays, per section 2.
-    if (!hasPaired) return
+    // Issue #24: a revoked pairing keeps the card (Pairing removed + Pair
+    // again) even though its entry is gone — that surface replaces Connect.
+    val revoked = disconnectedReason == DisconnectedReason.Revoked
+    if (!hasPaired && !revoked) return
     val colors = KemonTheme.colors
     val type = KemonTheme.typography
     val (ui, label) = when (status) {
@@ -276,10 +302,40 @@ private fun SessionStatusCard(onConnect: () -> Unit = {}) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // Issue #24 (UX-SPEC section 2): the preempted reason names
+                // that another device connected, outside the badge. The
+                // badge above stays the short "Disconnected" label.
+                if (status == SessionStatus.Disconnected &&
+                    disconnectedReason == DisconnectedReason.Preempted
+                ) {
+                    Text(
+                        text = stringResource(R.string.session_reason_preempted),
+                        style = type.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
             }
             KemonStatusBadge(status = ui, label = label)
         }
-        if (status == SessionStatus.Disconnected) {
+        // Issue #24 (Q21): revoked shows Pairing removed + Pair again
+        // instead of plain Connect; preempted keeps Connect (the explicit
+        // retake — the Paired-row tap is the same action, AC3).
+        if (status == SessionStatus.Disconnected && disconnectedReason == DisconnectedReason.Revoked) {
+            Text(
+                text = stringResource(R.string.session_pairing_removed),
+                style = type.titleMedium,
+                color = colors.error,
+            )
+            val route = revokedRoute
+            if (route != null) {
+                KemonButton(
+                    text = stringResource(R.string.session_pair_again),
+                    onClick = { onPairAgain(route) },
+                    variant = KemonButtonVariant.Secondary,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else if (status == SessionStatus.Disconnected) {
             KemonButton(
                 text = stringResource(R.string.session_action_connect),
                 onClick = {

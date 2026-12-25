@@ -14,6 +14,14 @@ sealed interface ReconnectResult {
 
     /** Machine-readable reasons: unreachable, wrong-pc, rejected:<reason>, budget-exhausted. */
     data class Failed(val reason: String) : ReconnectResult
+
+    /**
+     * Issue #24 (Q21): the expected PC itself refused with `not-paired` —
+     * this Phone's Paired Device was revoked there. The round aborts
+     * immediately (no further candidate can rescue the entry) and the caller
+     * removes the entry, stopping auto-reconnect for it.
+     */
+    data object Revoked : ReconnectResult
 }
 
 /**
@@ -44,6 +52,7 @@ class Reconnector(
         if (host != null && port != null) {
             when (val result = attempt(host, port, deadline)) {
                 is ReconnectResult.Connected -> return result
+                ReconnectResult.Revoked -> return ReconnectResult.Revoked
                 is ReconnectResult.Failed -> lastReason = result.reason
             }
         }
@@ -55,6 +64,7 @@ class Reconnector(
             if (clock() >= deadline) return ReconnectResult.Failed(lastReason ?: "budget-exhausted")
             when (val result = attempt(pc.host, pc.port, deadline)) {
                 is ReconnectResult.Connected -> return result
+                ReconnectResult.Revoked -> return ReconnectResult.Revoked
                 is ReconnectResult.Failed -> lastReason = result.reason
             }
         }
@@ -69,7 +79,15 @@ class Reconnector(
             is OpenOutcome.Connected ->
                 ReconnectResult.Connected(outcome.session, host, port)
             OpenOutcome.WrongPc -> ReconnectResult.Failed("wrong-pc")
-            is OpenOutcome.Rejected -> ReconnectResult.Failed("rejected:${outcome.reason}")
+            // Issue #24 (Q21): only the explicit refusal matched to the
+            // expected PC fingerprint (SessionClient already gated it)
+            // aborts the round; every other rejection keeps retrying.
+            is OpenOutcome.Rejected ->
+                if (outcome.reason == HeartbeatOutcome.REASON_NOT_PAIRED) {
+                    ReconnectResult.Revoked
+                } else {
+                    ReconnectResult.Failed("rejected:${outcome.reason}")
+                }
             OpenOutcome.Unreachable -> ReconnectResult.Failed("unreachable")
         }
     }

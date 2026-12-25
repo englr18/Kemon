@@ -95,6 +95,10 @@
     <string name="session_status_disconnected">Terputus</string>
     <string name="session_action_connect">Hubungkan</string>
     <string name="session_action_disconnect">Putuskan</string>
+    <!-- Issue #24 (UX-SPEC A2/A7, Q3/Q21): revocation + preemption surfaces. -->
+    <string name="session_pairing_removed">Pemasangan dihapus</string>
+    <string name="session_pair_again">Pasangkan lagi</string>
+    <string name="session_reason_preempted">Perangkat lain terhubung ke PC ini</string>
     <string name="battery_banner_title">Pertahankan sesi yang menyambung ulang di latar belakang</string>
     <string name="battery_banner_text">Jaringan terputus dan layar mati ditangani penyambungan ulang otomatis. Keluarkan Kemon dari pengoptimalan baterai agar sesi bisa kembali sendiri.</string>
     <string name="battery_banner_button">Buka pengaturan</string>

@@ -145,7 +145,10 @@ class ReconnectorTest {
 
     @Test
     fun `every failure reports the last candidate's reason`() = runBlocking {
-        val script = OpenScript { _, _ -> OpenOutcome.Rejected("not-paired") }
+        // Issue #24: a not-paired refusal no longer surfaces as a generic
+        // failure — it is the Revoked outcome (see the dedicated tests).
+        // Other rejections keep reporting their reason.
+        val script = OpenScript { _, _ -> OpenOutcome.Rejected("paused") }
         val reconnector = Reconnector(
             resolve = { listOf(pc("10.0.0.9")) },
             open = { host, port, _ -> script.calls.add(host to port); script.perCall(host, port) },
@@ -154,6 +157,68 @@ class ReconnectorTest {
 
         val result = reconnector.reconnect(device())
 
-        assertEquals(ReconnectResult.Failed("rejected:not-paired"), result)
+        assertEquals(ReconnectResult.Failed("rejected:paused"), result)
+    }
+
+    @Test
+    fun `a not-paired refusal aborts the round without trying further candidates`() = runBlocking {
+        // Issue #24 (Q21): the refusal names the expected PC's fingerprint
+        // (SessionClient already gated it), so another candidate cannot
+        // rescue this entry — retrying it would loop in Waiting forever.
+        val script = OpenScript { _, _ -> OpenOutcome.Rejected("not-paired") }
+        val reconnector = Reconnector(
+            resolve = { listOf(pc("10.0.0.5"), pc("10.0.0.6")) },
+            open = { host, port, _ -> script.calls.add(host to port); script.perCall(host, port) },
+            clock = { 0L },
+        )
+
+        val result = reconnector.reconnect(device())
+
+        assertEquals(ReconnectResult.Revoked, result)
+        assertEquals(
+            "only the first candidate may be tried once the PC itself refused",
+            listOf("10.0.0.5" to 47840),
+            script.calls,
+        )
+    }
+
+    @Test
+    fun `a not-paired refusal from the cached address skips mdns entirely`() = runBlocking {
+        var resolved = false
+        val script = OpenScript { _, _ -> OpenOutcome.Rejected("not-paired") }
+        val reconnector = Reconnector(
+            resolve = { resolved = true; listOf(pc("10.0.0.7")) },
+            open = { host, port, _ -> script.calls.add(host to port); script.perCall(host, port) },
+            clock = { 0L },
+        )
+
+        val result = reconnector.reconnect(device("192.168.1.20", 47840))
+
+        assertEquals(ReconnectResult.Revoked, result)
+        assertEquals(listOf("192.168.1.20" to 47840), script.calls)
+        assertTrue("mDNS must not run after an explicit refusal", !resolved)
+    }
+
+    @Test
+    fun `an unreachable pc never aborts the round`() = runBlocking {
+        // Issue #24 (Q21) counter-case: a merely unreachable PC (agent
+        // stopped, Wi-Fi off) keeps the entry intact in Reconnecting — only
+        // an explicit not-paired refusal from the expected PC aborts.
+        val script = OpenScript { host, _ ->
+            if (host == "192.168.1.20") OpenOutcome.Unreachable else OpenOutcome.WrongPc
+        }
+        val reconnector = Reconnector(
+            resolve = { listOf(pc("10.0.0.8")) },
+            open = { host, port, _ -> script.calls.add(host to port); script.perCall(host, port) },
+            clock = { 0L },
+        )
+
+        val result = reconnector.reconnect(device("192.168.1.20", 47840))
+
+        assertEquals(ReconnectResult.Failed("wrong-pc"), result)
+        assertEquals(
+            listOf("192.168.1.20" to 47840, "10.0.0.8" to 47840),
+            script.calls,
+        )
     }
 }

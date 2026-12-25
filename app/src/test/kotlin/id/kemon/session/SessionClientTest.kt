@@ -79,16 +79,41 @@ class SessionClientTest {
     }
 
     @Test
-    fun `heartbeat is true while the pc answers and false once it stops`() {
+    fun `heartbeat is alive while the pc answers and dead once it stops`() {
         val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = true)))
         val session = (SessionClient(pcFp).resume(channel) as OpenOutcome.Connected).session
 
         channel.remaining += ControlMessage.HeartbeatResult(1)
-        assertTrue(session.heartbeat())
+        assertEquals(HeartbeatOutcome.Alive, session.heartbeat())
 
         channel.remaining += ControlMessage.Error(1, "no-session")
-        assertFalse(session.heartbeat())
-        assertFalse("a dead channel is a dead session", session.heartbeat())
+        assertEquals(HeartbeatOutcome.Dead, session.heartbeat())
+        assertEquals("a dead channel is a dead session", HeartbeatOutcome.Dead, session.heartbeat())
+    }
+
+    @Test
+    fun `a preempted heartbeat outcome names the other device connected`() {
+        // Issue #24 (review fix 1): after Phone B preempts Phone A, A's
+        // heartbeat is rejected with reason "preempted" — distinct from an
+        // ordinary drop, so A suppresses auto-reconnect instead of looping.
+        val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = true)))
+        val session = (SessionClient(pcFp).resume(channel) as OpenOutcome.Connected).session
+
+        channel.remaining += ControlMessage.Error(1, "preempted")
+        assertEquals(HeartbeatOutcome.Preempted, session.heartbeat())
+    }
+
+    @Test
+    fun `a revoked heartbeat outcome names the pairing removal`() {
+        // Issue #24 (review fix 2): revocation while connected ends the
+        // Session the same way as the offline refusal — the agent rejects
+        // the heartbeat with "not-paired" once this Phone's Paired Device
+        // is gone, so the Phone removes its entry instead of looping.
+        val channel = FakeChannel(pcCert, listOf(resumeResult(accepted = true)))
+        val session = (SessionClient(pcFp).resume(channel) as OpenOutcome.Connected).session
+
+        channel.remaining += ControlMessage.Error(1, "not-paired")
+        assertEquals(HeartbeatOutcome.Revoked, session.heartbeat())
     }
 
     @Test

@@ -87,8 +87,14 @@ import id.kemon.input.TextEdits
 import id.kemon.input.TouchpadGestures
 import id.kemon.session.HeaderOverflow
 import id.kemon.session.HeaderOverflowAction
+import id.kemon.session.DisconnectedReason
+import id.kemon.session.RevokedPairingRoute
 import id.kemon.session.SessionService
 import id.kemon.session.SessionStatus
+import id.kemon.ui.components.KemonButton
+import id.kemon.ui.components.KemonButtonVariant
+import id.kemon.ui.components.KemonCard
+import id.kemon.ui.components.KemonCardVariant
 import id.kemon.ui.components.KemonIconButton
 import id.kemon.ui.components.KemonConnectionStatus
 import id.kemon.ui.components.KemonStatusBadge
@@ -117,6 +123,8 @@ fun TouchpadScreen(
     onOpenSettings: () -> Unit = {},
     onExplicitConnect: () -> Unit = {},
     onExplicitDisconnect: () -> Unit = {},
+    /** Issue #24: Pair again from the revoked (Pairing removed) surface. */
+    onPairAgain: (RevokedPairingRoute) -> Unit = {},
     keyboardMode: Boolean = false,
     onKeyboardModeChange: (Boolean) -> Unit = {},
     modifierKeys: ModifierKeys,
@@ -124,6 +132,8 @@ fun TouchpadScreen(
     onModifiersChanged: () -> Unit,
 ) {
     val status by SessionService.status.collectAsState()
+    val disconnectedReason by SessionService.disconnectedReason.collectAsState()
+    val revokedRoute by SessionService.revokedPairingRoute.collectAsState()
     val host by SessionService.connectedHost.collectAsState()
     val transport by SessionService.input.collectAsState()
     // The hidden IME editor's mirror (FR-07): hoisted here, above the
@@ -182,6 +192,24 @@ fun TouchpadScreen(
                 onExplicitConnect = onExplicitConnect,
                 onExplicitDisconnect = onExplicitDisconnect,
             )
+            // Issue #24 (UX-SPEC section 2, review fixes 1+2): the
+            // Disconnected detail names why — outside the badge, so the
+            // badge label stays short/single-line. Revoked shows Pairing
+            // removed + Pair again instead of plain Connect (Q21);
+            // preempted shows its reason with the overflow/Paired-row
+            // Connect as the only retake path (never auto-reconnect).
+            if (status == SessionStatus.Disconnected) {
+                when (disconnectedReason) {
+                    DisconnectedReason.Preempted -> DisconnectedReasonLine(
+                        text = stringResource(R.string.session_reason_preempted),
+                    )
+                    DisconnectedReason.Revoked -> PairingRemovedCard(
+                        route = revokedRoute,
+                        onPairAgain = onPairAgain,
+                    )
+                    null -> Unit
+                }
+            }
             // UX-SPEC section 2 (Q5): while not Connected the input surface
             // is visibly dimmed and inert (input is already not buffered and
             // held state is cleared — transport is null). Navigation (Back,
@@ -344,6 +372,50 @@ private fun TouchpadHeader(
                         overflowOpen = false
                         onOpenSettings()
                     },
+                )
+            }
+        }
+    }
+}
+
+/** Issue #24: the preempted reason line — detail outside the badge (section 2). */
+@Composable
+private fun DisconnectedReasonLine(text: String) {
+    KemonCard(variant = KemonCardVariant.Elevated) {
+        Text(
+            text = text,
+            style = KemonTheme.typography.bodyMedium,
+            color = KemonTheme.colors.onSurface,
+        )
+    }
+}
+
+/**
+ * Issue #24 (Q21, A7): revocation while connected or on the next refused
+ * connect ends here — Pairing removed + Pair again instead of plain
+ * Connect. Pair again enters the Pairing flow for that PC (the service
+ * keeps host/port/name transiently after deleting the entry).
+ */
+@Composable
+private fun PairingRemovedCard(
+    route: RevokedPairingRoute?,
+    onPairAgain: (RevokedPairingRoute) -> Unit,
+) {
+    KemonCard(variant = KemonCardVariant.Elevated) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(KemonDimens.GutterMd),
+        ) {
+            Text(
+                text = stringResource(R.string.session_pairing_removed),
+                style = KemonTheme.typography.titleMedium,
+                color = KemonTheme.colors.error,
+            )
+            if (route != null) {
+                KemonButton(
+                    text = stringResource(R.string.session_pair_again),
+                    onClick = { onPairAgain(route) },
+                    variant = KemonButtonVariant.Secondary,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

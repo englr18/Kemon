@@ -32,6 +32,7 @@ import id.kemon.input.ModifierState
 import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.pairing.idHexString
 import id.kemon.session.NotificationPermissionPrompt
+import id.kemon.session.RevokedPairingRoute
 import id.kemon.session.SessionLaunchPlanner
 import id.kemon.session.SessionService
 import id.kemon.session.SharedPreferencesSessionSuppression
@@ -189,6 +190,17 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Touchpad
                             },
                             onSessionConnect = { promptNotificationsOnce() },
+                            onPairAgain = { route ->
+                                // Issue #24 (Q21): Pair again enters the Pairing
+                                // flow for that PC; the entry stays deleted.
+                                SessionService.consumeRevokedPairingRoute()
+                                when (route) {
+                                    is RevokedPairingRoute.Direct ->
+                                        screen = Screen.Pairing(route.host, route.port, route.pcName)
+                                    RevokedPairingRoute.PairAgainViaDiscovery ->
+                                        screen = Screen.Devices
+                                }
+                            },
                             onOpenPcDetails = { device ->
                                 screen = Screen.PcDetails(device.deviceId.idHexString())
                             },
@@ -290,6 +302,17 @@ class MainActivity : ComponentActivity() {
                                     // Disconnect has identical semantics to the
                                     // notification Stop via the state ticket's API.
                                     SessionService.disconnect(this@MainActivity)
+                                },
+                                onPairAgain = { route ->
+                                    // Issue #24 (Q21): Pair again from the revoked
+                                    // Touchpad surface enters Pairing for that PC.
+                                    SessionService.consumeRevokedPairingRoute()
+                                    when (route) {
+                                        is RevokedPairingRoute.Direct ->
+                                            screen = Screen.Pairing(route.host, route.port, route.pcName)
+                                        RevokedPairingRoute.PairAgainViaDiscovery ->
+                                            screen = Screen.Devices
+                                    }
                                 },
                                 keyboardMode = keyboardMode,
                                 onKeyboardModeChange = { keyboardMode = it },

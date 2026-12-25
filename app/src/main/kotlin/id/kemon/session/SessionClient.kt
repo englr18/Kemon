@@ -98,16 +98,17 @@ class ControlSession internal constructor(
 ) {
     private val sendLock = Any()
 
-    fun heartbeat(): Boolean = try {
+    fun heartbeat(): HeartbeatOutcome = try {
         synchronized(sendLock) {
             channel.send(ControlMessage.Heartbeat(ControlMessage.PROTOCOL_VERSION))
         }
-        when (channel.receive()) {
-            is ControlMessage.HeartbeatResult -> true
-            else -> false
+        when (val reply = channel.receive()) {
+            is ControlMessage.HeartbeatResult -> HeartbeatOutcome.Alive
+            is ControlMessage.Error -> HeartbeatOutcome.fromReason(reply.reason)
+            else -> HeartbeatOutcome.Dead
         }
     } catch (_: Exception) {
-        false
+        HeartbeatOutcome.Dead
     }
 
     /** FR-05: a click (press or release) on the control channel. Fire-and-forget. */
@@ -154,5 +155,38 @@ class ControlSession internal constructor(
 
     fun close() {
         channel.close()
+    }
+}
+
+/**
+ * Issue #24 (UX-SPEC section 8, review fixes 1+2): how a live Session's
+ * heartbeat ended. The agent distinguishes the three deaths that look alike
+ * from the socket alone:
+ *
+ * - [Preempted] — another Paired Device opened the Session (ADR-0004): the
+ *   entry stays, auto-reconnect/auto-open suppress until an explicit Connect.
+ * - [Revoked] — this Phone's Paired Device was revoked on the PC while the
+ *   Session was live: same end state as the offline `not-paired` refusal.
+ * - [Dead] — transport failure / timeout / any other reply: nothing is known,
+ *   so the Phone keeps auto-retrying in Reconnecting (Q21: a timeout never
+ *   triggers the revoked path).
+ */
+sealed interface HeartbeatOutcome {
+    data object Alive : HeartbeatOutcome
+    data object Preempted : HeartbeatOutcome
+    data object Revoked : HeartbeatOutcome
+    data object Dead : HeartbeatOutcome
+
+    companion object {
+        /** Maps the agent's heartbeat error reason; unknown reasons are a plain drop. */
+        fun fromReason(reason: String): HeartbeatOutcome = when (reason) {
+            REASON_PREEMPTED -> Preempted
+            REASON_NOT_PAIRED -> Revoked
+            else -> Dead
+        }
+
+        /** The same wire reasons [SessionClient.resume] surfaces: `not-paired` is the refusal. */
+        const val REASON_NOT_PAIRED = "not-paired"
+        const val REASON_PREEMPTED = "preempted"
     }
 }

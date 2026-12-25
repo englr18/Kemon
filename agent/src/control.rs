@@ -1006,7 +1006,27 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 Some(_) => vec![Outbound::HeartbeatResult {
                     v: PROTOCOL_VERSION,
                 }],
-                None => error("no-session"),
+                // Issue #24: distinguish the two deaths a live Session
+                // cannot tell apart from the socket alone. The heartbeat
+                // must never be answered by reopening a Session (a probe
+                // `resume` here would steal it back from the other Phone).
+                // Still paired but the Session is gone → another Paired
+                // Device preempted this one (ADR-0004). No longer paired →
+                // this Phone was revoked on the PC (FR-11); the Phone
+                // removes its entry, exactly like the offline `not-paired`
+                // resume refusal. A connection that never opened a Session
+                // keeps the generic reason.
+                None => {
+                    let paired = phone_fingerprint(session)
+                        .is_some_and(|fp| shared.is_paired(&fp));
+                    if !paired && session.token.is_some() {
+                        error("not-paired")
+                    } else if paired && session.token.is_some() {
+                        error("preempted")
+                    } else {
+                        error("no-session")
+                    }
+                }
             }
         }
         Inbound::Revoke { .. } => {
@@ -3307,9 +3327,11 @@ mod tests {
             handle_message(&shared, &mut session_a, 2_000, &input("x")),
             error("no-session"),
         );
+        // Issue #24: A's heartbeat names the preemption so A suppresses
+        // auto-reconnect instead of stealing the Session back.
         assert_eq!(
             handle_message(&shared, &mut session_a, 2_000, &heartbeat()),
-            error("no-session"),
+            error("preempted"),
         );
         assert_eq!(
             handle_message(&shared, &mut session_b, 2_000, &heartbeat()),
@@ -3584,5 +3606,54 @@ mod tests {
             }],
         );
         assert_eq!(*shared.injector_calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_revoked_phones_heartbeat_is_not_paired_and_never_reopens_a_session() {
+        // Issue #24 (review fix 2): revocation while connected ends the
+        // live Session; the next heartbeat refuses as `not-paired` (the
+        // same reason as the offline resume refusal), so the Phone removes
+        // its entry. Answering with an accepted Session here would be a
+        // probe resume stealing authority — never do that.
+        let shared = paired_shared();
+        let mut session = paired_session(b"phone cert");
+        handle_message(&shared, &mut session, 1_000, &resume());
+        assert!(session.token.is_some());
+
+        assert!(shared.revoke_device(&fingerprint(b"phone cert")));
+        assert_eq!(
+            handle_message(&shared, &mut session, 1_001, &heartbeat()),
+            error("not-paired"),
+        );
+        assert!(shared.session.lock().unwrap().active().is_none());
+    }
+
+    #[test]
+    fn a_preempted_phones_heartbeat_is_preempted_and_never_reopens_a_session() {
+        // Issue #24 (review fix 1, AC3): Phone B preempts Phone A. A's next
+        // heartbeat is `preempted` — A stays Paired, suppresses, and its
+        // heartbeat must not reopen a Session (which would steal it back).
+        let shared = paired_shared();
+        let other_fp = fingerprint(b"other phone");
+        shared.remember(PairedDevice {
+            device_id: other_fp,
+            display_name: "Other Phone".into(),
+            pc_fp: shared.pc_fp,
+            movement_key: [0u8; 32],
+            created_at_ms: 0,
+        });
+
+        let mut session_a = paired_session(b"phone cert");
+        handle_message(&shared, &mut session_a, 1_000, &resume());
+        let mut session_b = paired_session(b"other phone");
+        handle_message(&shared, &mut session_b, 2_000, &resume());
+
+        assert_eq!(
+            handle_message(&shared, &mut session_a, 2_001, &heartbeat()),
+            error("preempted"),
+        );
+        // B's Session is untouched by A's heartbeat.
+        let active = shared.session.lock().unwrap().active().cloned().expect("session");
+        assert_eq!(active.device_id, other_fp);
     }
 }
