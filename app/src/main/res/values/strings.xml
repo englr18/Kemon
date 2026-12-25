@@ -159,7 +159,6 @@
     <string name="onboarding_skip">Skip</string>
     <string name="onboarding_open_downloads">Open downloads</string>
     <string name="onboarding_qr_label">Scan to open the downloads page</string>
-    <string name="onboarding_step_indicator">Step %1$d of %2$d</string>
 
     <!-- Settings (1.0 subset: FR-05 inversion only, issue #19/Q22) -->
     <string name="settings_title">Settings</string>

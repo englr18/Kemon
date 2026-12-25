@@ -15,29 +15,38 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
  */
 object AgentDownloadQr {
 
-    /** The exact string encoded in the QR: always the named download constant. */
-    fun payload(): String = AgentDownload.RELEASES_URL
+    /** Bitmap size for the rendered QR; large enough to scan on-screen. */
+    const val SIZE_PX: Int = 512
 
     /**
-     * Renders the QR for [payload] as a [sizePx] bitmap, or null when the
-     * contents cannot be encoded (the caller then omits the QR).
+     * The encoded module matrix for [contents] (issue #26 AC5): the same
+     * contents the downloads link opens. Pure ZXing, unit-testable without
+     * Android graphics; decoding this matrix yields exactly [contents].
      */
-    fun bitmap(payload: String = payload(), sizePx: Int = 512): Bitmap? {
+    fun matrix(contents: String): com.google.zxing.common.BitMatrix? {
         val hints = mapOf(
             EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
             EncodeHintType.CHARACTER_SET to "UTF-8",
         )
         return try {
-            val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            for (x in 0 until sizePx) {
-                for (y in 0 until sizePx) {
-                    bitmap.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
-                }
-            }
-            bitmap
+            QRCodeWriter().encode(contents, BarcodeFormat.QR_CODE, SIZE_PX, SIZE_PX, hints)
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Renders the QR for [AgentDownload.RELEASES_URL] as a [SIZE_PX] bitmap,
+     * or null when the contents cannot be encoded (the caller then omits it).
+     */
+    fun bitmap(): Bitmap? {
+        val matrix = matrix(AgentDownload.RELEASES_URL) ?: return null
+        val bitmap = Bitmap.createBitmap(SIZE_PX, SIZE_PX, Bitmap.Config.ARGB_8888)
+        for (x in 0 until SIZE_PX) {
+            for (y in 0 until SIZE_PX) {
+                bitmap.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+            }
+        }
+        return bitmap
     }
 }

@@ -1,6 +1,11 @@
 package id.kemon.onboarding
 
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.common.BitMatrix
+import com.google.zxing.common.GlobalHistogramBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,11 +26,36 @@ class AgentDownloadQrTest {
     }
 
     @Test
-    fun `both affordances encode exactly the named constant`() {
-        // The QR payload is produced from the constant alone: changing the
-        // constant changes the QR identically to the link target, because
-        // there is no second source.
-        val payload = AgentDownloadQr.payload()
-        assertEquals(AgentDownload.RELEASES_URL, payload)
+    fun `the QR decodes back to exactly the named constant`() {
+        // AC5: the QR payload is the one named constant the link opens, so
+        // changing the constant changes both identically — proven by
+        // rendering the matrix and decoding it, not by re-reading the const.
+        val matrix = AgentDownloadQr.matrix(AgentDownload.RELEASES_URL)
+        assertNotNull(matrix)
+        assertEquals(AgentDownload.RELEASES_URL, decode(matrix!!))
+    }
+
+    /** Decodes a rendered QR matrix via ZXing's reader (round-trip check). */
+    private fun decode(matrix: BitMatrix): String {
+        val source = object : com.google.zxing.LuminanceSource(matrix.width, matrix.height) {
+            override fun getRow(y: Int, row: ByteArray?): ByteArray {
+                val out = row ?: ByteArray(width)
+                for (x in 0 until width) {
+                    out[x] = if (matrix[x, y]) 0 else 0xFF.toByte()
+                }
+                return out
+            }
+
+            override fun getMatrix(): ByteArray {
+                val out = ByteArray(width * height)
+                for (y in 0 until height) {
+                    for (x in 0 until width) {
+                        out[y * width + x] = if (matrix[x, y]) 0 else 0xFF.toByte()
+                    }
+                }
+                return out
+            }
+        }
+        return QRCodeReader().decode(BinaryBitmap(GlobalHistogramBinarizer(source))).text
     }
 }

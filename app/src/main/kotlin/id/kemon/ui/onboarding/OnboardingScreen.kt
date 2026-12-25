@@ -16,10 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,8 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import id.kemon.R
@@ -42,7 +39,6 @@ import id.kemon.ui.components.KemonButton
 import id.kemon.ui.components.KemonButtonVariant
 import id.kemon.ui.components.KemonCard
 import id.kemon.ui.components.KemonCardVariant
-import id.kemon.ui.components.KemonIconButton
 import id.kemon.ui.theme.KemonDimens
 import id.kemon.ui.theme.KemonTheme
 
@@ -75,24 +71,25 @@ private fun stepCopy(step: OnboardingStep): StepCopy = when (step) {
  * agent, connect, use — with Skip at any step and Continue to advance;
  * exit is Devices from any step or on completion. The step is owned by the
  * nav stack ([id.kemon.Screen.Onboarding]) so rotation/process death
- * restores the same step; the caller persists the done/skipped flag.
+ * restores the same step; the caller persists the done/skipped flag and
+ * owns the system-Back exit ([onExitToDevices]).
  *
  * The agent download link and QR both point to the single
  * [AgentDownload.RELEASES_URL] constant; no literal URL lives here.
+ * Continue is the screen's one Primary action; Open downloads is Secondary.
  */
 @Composable
 fun OnboardingScreen(
     step: OnboardingStep,
     onStepChange: (OnboardingStep) -> Unit,
-    onFinished: () -> Unit,
-    onOpenDownloads: () -> Unit = {},
+    onExitToDevices: () -> Unit,
 ) {
     val context = LocalContext.current
     val copy = stepCopy(step)
-    val isFirst = step == OnboardingStep.Install
+    val isInstallStep = step.isFirst
     val isLast = step.isLast
     val qrBitmap = remember(step) {
-        if (step == OnboardingStep.Install) AgentDownloadQr.bitmap() else null
+        if (isInstallStep) AgentDownloadQr.bitmap() else null
     }
     val qrLabel = stringResource(R.string.onboarding_qr_label)
 
@@ -111,33 +108,11 @@ fun OnboardingScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
             ) {
-                if (!isFirst) {
-                    KemonIconButton(
-                        icon = {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.pairing_back),
-                            )
-                        },
-                        onClick = { step.previous()?.let(onStepChange) },
-                    )
-                } else {
-                    Spacer(Modifier.size(KemonDimens.MinTouchTarget))
-                }
-                Text(
-                    text = stringResource(
-                        R.string.onboarding_step_indicator,
-                        step.ordinal + 1,
-                        OnboardingStep.entries.size,
-                    ),
-                    style = KemonTheme.typography.labelMedium,
-                    color = KemonTheme.colors.onSurfaceVariant,
-                )
                 KemonButton(
                     text = stringResource(R.string.onboarding_skip),
-                    onClick = onFinished,
+                    onClick = onExitToDevices,
                     variant = KemonButtonVariant.Secondary,
                 )
             }
@@ -161,7 +136,7 @@ fun OnboardingScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (step == OnboardingStep.Install) {
+                if (isInstallStep) {
                     if (qrBitmap != null) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
@@ -170,9 +145,7 @@ fun OnboardingScreen(
                             Image(
                                 bitmap = qrBitmap.asImageBitmap(),
                                 contentDescription = qrLabel,
-                                modifier = Modifier
-                                    .size(192.dp)
-                                    .semantics { contentDescription = qrLabel },
+                                modifier = Modifier.size(192.dp),
                             )
                         }
                     }
@@ -187,9 +160,8 @@ fun OnboardingScreen(
                                     Intent(Intent.ACTION_VIEW, Uri.parse(url)),
                                 )
                             }
-                            onOpenDownloads()
                         },
-                        variant = KemonButtonVariant.Primary,
+                        variant = KemonButtonVariant.Secondary,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -201,7 +173,7 @@ fun OnboardingScreen(
                 text = stringResource(R.string.onboarding_continue),
                 onClick = {
                     if (isLast) {
-                        onFinished()
+                        onExitToDevices()
                     } else {
                         step.next()?.let(onStepChange)
                     }

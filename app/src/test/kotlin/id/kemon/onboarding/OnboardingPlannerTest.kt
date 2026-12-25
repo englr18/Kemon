@@ -66,4 +66,51 @@ class OnboardingPlannerTest {
         assertEquals(OnboardingStep.Connect, OnboardingStep.Use.previous())
         assertNull(OnboardingStep.Install.previous())
     }
+
+    @Test
+    fun `only the install step is first`() {
+        assertTrue(OnboardingStep.Install.isFirst)
+        assertFalse(OnboardingStep.Connect.isFirst)
+        assertFalse(OnboardingStep.Use.isFirst)
+    }
+
+    @Test
+    fun `a restored onboarding screen is gated by the same shouldShow decision`() {
+        // Spec review (c): a saved bundle that lands back on A1 (kill between
+        // markCompleted and the Devices saved-state write) must re-check
+        // completion/paired state instead of unconditionally reshowing.
+        assertEquals(
+            id.kemon.Screen.Devices,
+            OnboardingPlanner.restoreOrFallback(
+                restored = id.kemon.Screen.Onboarding(OnboardingStep.Connect),
+                onboardingCompleted = true,
+                hasPairedDevice = false,
+            ),
+        )
+        assertEquals(
+            id.kemon.Screen.Devices,
+            OnboardingPlanner.restoreOrFallback(
+                restored = id.kemon.Screen.Onboarding(OnboardingStep.Use),
+                onboardingCompleted = false,
+                hasPairedDevice = true,
+            ),
+        )
+        assertEquals(
+            id.kemon.Screen.Onboarding(OnboardingStep.Connect),
+            OnboardingPlanner.restoreOrFallback(
+                restored = id.kemon.Screen.Onboarding(OnboardingStep.Connect),
+                onboardingCompleted = false,
+                hasPairedDevice = false,
+            ),
+        )
+        // Non-onboarding restored screens pass through untouched.
+        assertEquals(
+            id.kemon.Screen.Touchpad,
+            OnboardingPlanner.restoreOrFallback(
+                restored = id.kemon.Screen.Touchpad,
+                onboardingCompleted = true,
+                hasPairedDevice = true,
+            ),
+        )
+    }
 }

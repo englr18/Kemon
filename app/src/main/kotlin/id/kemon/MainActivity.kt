@@ -29,10 +29,10 @@ import id.kemon.discovery.DiscoveredPc
 import id.kemon.input.Modifier as KeyboardModifier
 import id.kemon.input.ModifierKeys
 import id.kemon.input.ModifierState
-import id.kemon.pairing.SharedPreferencesPairedDeviceStore
-import id.kemon.pairing.idHexString
 import id.kemon.onboarding.OnboardingPlanner
 import id.kemon.onboarding.OnboardingStore
+import id.kemon.pairing.SharedPreferencesPairedDeviceStore
+import id.kemon.pairing.idHexString
 import id.kemon.session.NotificationPermissionPrompt
 import id.kemon.session.RevokedPairingRoute
 import id.kemon.session.SessionLaunchPlanner
@@ -112,9 +112,11 @@ class MainActivity : ComponentActivity() {
         // onboarding before Devices only when onboarding was never completed
         // or skipped AND no Paired Device exists; an update over a paired
         // install never sees it. A restored saved screen (rotation/process
-        // death mid-onboarding) takes precedence inside setContent below.
+        // death mid-onboarding) is re-gated by the same decision below, so
+        // a completed user never lands back on A1 from a stale bundle.
+        val onboardingCompleted = OnboardingStore.isCompleted(this)
         val showOnboarding = OnboardingPlanner.shouldShow(
-            onboardingCompleted = OnboardingStore.isCompleted(this),
+            onboardingCompleted = onboardingCompleted,
             hasPairedDevice = hasPairedDevice,
         )
         if (launchPlan.startSessionService) {
@@ -151,6 +153,14 @@ class MainActivity : ComponentActivity() {
                     var screen by rememberSaveable(
                         stateSaver = ScreenSaver.Saver,
                         init = { mutableStateOf(initialScreen) },
+                    )
+                    // Issue #26 review (c): a restored Onboarding screen is
+                    // re-gated — completed/skipped (or now paired) falls back
+                    // to Devices instead of reshowing A1 from a stale bundle.
+                    screen = OnboardingPlanner.restoreOrFallback(
+                        restored = screen,
+                        onboardingCompleted = onboardingCompleted,
+                        hasPairedDevice = hasPairedDevice,
                     )
                     // Issue #22 (UX-SPEC section 4.1, Q23 as corrected):
                     // keyboard mode is hoisted beside the screen stack so
@@ -200,17 +210,21 @@ class MainActivity : ComponentActivity() {
 
                     when (val current = screen) {
                         is Screen.Onboarding -> {
-                            // Issue #26 (UX-SPEC A1): Skip at any step and
-                            // completion both persist the done flag and exit
-                            // to Devices; the step itself rides ScreenSaver
-                            // so rotation/process death restores it (Q25).
+                            // Issue #26 (UX-SPEC A1): Skip at any step,
+                            // system Back, and completion all persist the
+                            // done flag and exit to Devices ("exit is Devices
+                            // from any step"); the step itself rides
+                            // ScreenSaver so rotation/process death restores
+                            // it (Q25).
+                            val exitToDevices = {
+                                OnboardingStore.markCompleted(this@MainActivity)
+                                screen = Screen.Devices
+                            }
+                            BackHandler(onBack = exitToDevices)
                             OnboardingScreen(
                                 step = current.step,
                                 onStepChange = { next -> screen = Screen.Onboarding(next) },
-                                onFinished = {
-                                    OnboardingStore.markCompleted(this@MainActivity)
-                                    screen = Screen.Devices
-                                },
+                                onExitToDevices = exitToDevices,
                             )
                         }
 
