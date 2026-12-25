@@ -373,6 +373,16 @@ impl LinuxInjector {
 
 #[cfg(target_os = "linux")]
 impl crate::injector::InputInjector for LinuxInjector {
+    fn backend_label(&self) -> &'static str {
+        // Issue #25 (D1.4): the live backend name for Setup help.
+        match self {
+            Self::XTest(_) => "XTest (X11)",
+            Self::Eis { .. } => "RemoteDesktop portal EIS (Wayland)",
+            Self::Uinput(_) => "uinput (opt-in fallback)",
+            Self::Unavailable { .. } => "unavailable (see status line)",
+        }
+    }
+
     fn inject(&self, event: InputEvent) {
         match self {
             Self::XTest(injector) => injector.inject(event),
@@ -456,6 +466,10 @@ impl LinuxInjector {
 
 #[cfg(not(target_os = "linux"))]
 impl crate::injector::InputInjector for LinuxInjector {
+    fn backend_label(&self) -> &'static str {
+        "the platform input injector"
+    }
+
     fn inject(&self, event: InputEvent) {
         // No Linux injector off Linux; `Debug` redacts typed text (§12).
         eprintln!("dropped input event, no Linux injector on this platform: {event:?}");

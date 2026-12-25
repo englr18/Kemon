@@ -475,10 +475,9 @@ pub struct PairingView {
     /// Milliseconds until the attempt expires (the hello-anchored 120 s
     /// clock from #23), saturation-clamped at 0. `None` with no attempt.
     pub expires_in_ms: Option<u128>,
-    /// The raw nonce + Phone fingerprint the D3 QR needs (same value as
-    /// the dialog). `None` before hello.
+    /// The raw nonce the D3 QR needs (same value as the dialog).
+    /// `None` before hello.
     pub nonce: Option<[u8; 16]>,
-    pub phone_fp: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -498,18 +497,15 @@ pub struct Shared {
     /// The one live Session, if any (ADR-0004). A new Session preempts it.
     pub session: Mutex<SingleSession>,
     data_dir: std::path::PathBuf,
-    /// Set only once the dialog with the Display Name and Verification Value
-    /// has been shown; kept for the dialog flow (the confirmation gate is
-    /// the verified submission now, issue #25/Q10).
-    pub dialog_shown: Mutex<bool>,
     /// Issue #25 (D3): the pairing page's view of the live attempt — the
     /// Phone's Display Name/value/nonce from `hello`, so the page can
     /// render the QR and countdown without the attempt type holding
-    /// Phone-supplied data. Cleared when the attempt opens, completes or
-    /// is cancelled; the phase/countdown always come fresh from the
-    /// attempt itself (see [`Shared::pairing_state`]). The Phone fingerprint
-    /// rides along so the D3 page can build the QR payload.
-    pub pairing_view: Mutex<Option<(PairingDialog, [u8; 32])>>,
+    /// Phone-supplied data. Cleared when the attempt opens or is
+    /// cancelled; the phase/countdown always come fresh from the
+    /// attempt itself (see [`Shared::pairing_state`]). (The old
+    /// `dialog_shown` flag is gone: the confirmation gate is the
+    /// verified submission, issue #25/Q10, not presentation.)
+    pub pairing_view: Mutex<Option<PairingDialog>>,
     pub pc_fp: [u8; 32],
     pub on_offer: Mutex<Vec<Box<dyn Fn(PairingDialog) + Send + Sync>>>,
     pub on_paired: Mutex<Vec<Box<dyn Fn(PairedDevice) + Send + Sync>>>,
@@ -541,7 +537,6 @@ impl Shared {
             paired: Mutex::new(paired),
             session: Mutex::new(SingleSession::default()),
             data_dir,
-            dialog_shown: Mutex::new(false),
             pairing_view: Mutex::new(None),
             pc_fp,
             on_offer: Mutex::new(Vec::new()),
@@ -596,7 +591,6 @@ impl Shared {
     pub fn cancel_attempt(&self) {
         *self.attempt.lock().unwrap() = None;
         *self.pairing_view.lock().unwrap() = None;
-        *self.dialog_shown.lock().unwrap() = false;
     }
 
     /// Issue #25 (Q10): true while a locally-verified Phone submission
@@ -654,10 +648,19 @@ impl Shared {
         guard.as_ref().and_then(|injector| injector.status_error())
     }
 
+    /// Issue #25 (D1.4): the registered injector's backend name for the
+    /// Setup-help status line, or the generic label before registration.
+    pub fn injector_backend_label(&self) -> &'static str {
+        let guard = self.injector.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|injector| injector.backend_label())
+            .unwrap_or("the platform input injector")
+    }
+
     /// Called by the tray's explicit "Show pairing code" action only.
     pub fn open_attempt(&self, now_ms: u128, nonce: [u8; 16]) -> PairingAttempt {
         let attempt = PairingAttempt::open(now_ms, nonce);
-        *self.dialog_shown.lock().unwrap() = false;
         *self.pairing_view.lock().unwrap() = None;
         *self.attempt.lock().unwrap() = Some(attempt.clone());
         attempt
@@ -678,15 +681,10 @@ impl Shared {
                 value: None,
                 expires_in_ms: None,
                 nonce: None,
-                phone_fp: None,
             };
         };
-        let view = self.pairing_view.lock().unwrap().clone();
+        let dialog = self.pairing_view.lock().unwrap().clone();
         let expires_in_ms = Some(attempt.expires_at_ms().saturating_sub(now_ms));
-        let (dialog, phone_fp) = match &view {
-            Some((dialog, phone_fp)) => (Some(dialog.clone()), Some(*phone_fp)),
-            None => (None, None),
-        };
         if attempt.is_expired(now_ms) {
             return PairingView {
                 phase: PairingPhase::Expired,
@@ -694,13 +692,12 @@ impl Shared {
                 value: dialog.as_ref().map(|v| v.value.clone()),
                 expires_in_ms,
                 nonce: dialog.as_ref().map(|v| v.nonce),
-                phone_fp,
             };
         }
-        let phase = if !attempt.hello_seen() {
-            PairingPhase::WaitingForPhone
-        } else if attempt.is_pc_confirmed() {
+        let phase = if attempt.is_pc_confirmed() {
             PairingPhase::Confirmed
+        } else if !attempt.hello_seen() {
+            PairingPhase::WaitingForPhone
         } else if attempt.awaiting_confirmation() {
             PairingPhase::AwaitingConfirmation
         } else {
@@ -712,7 +709,6 @@ impl Shared {
             value: dialog.as_ref().map(|v| v.value.clone()),
             expires_in_ms,
             nonce: dialog.as_ref().map(|v| v.nonce),
-            phone_fp,
         }
     }
 
@@ -1051,8 +1047,7 @@ pub fn handle_message(
             for callback in shared.on_offer.lock().unwrap().iter() {
                 callback(dialog.clone());
             }
-            *shared.pairing_view.lock().unwrap() = Some((dialog, phone_fp));
-            *shared.dialog_shown.lock().unwrap() = true;
+            *shared.pairing_view.lock().unwrap() = Some(dialog);
             session.phone_cert_der = Some(cert_der);
             session.phone_fp = Some(phone_fp);
             session.display_name = display_name;
@@ -1093,14 +1088,13 @@ pub fn handle_message(
                     attempts_remaining,
                     reason: Some("wrong-value".into()),
                 }],
-                SubmitOutcome::Expired => {
-                    *attempt_guard = None;
-                    error("attempt-expired")
-                }
-                SubmitOutcome::Exhausted => {
-                    *attempt_guard = None;
-                    error("too-many-attempts")
-                }
+                // Issue #25: the attempt is *not* discarded on expiry/
+                // exhaustion — D3 must keep showing its terminal phase
+                // (Expired + New code) instead of flipping to waiting.
+                // A closed/expired attempt admits nothing further (submit
+                // above re-checks), and the next `open_attempt` replaces it.
+                SubmitOutcome::Expired => error("attempt-expired"),
+                SubmitOutcome::Exhausted => error("too-many-attempts"),
             }
         }
         Inbound::Confirm { .. } => {
@@ -1114,7 +1108,8 @@ pub fn handle_message(
                 return error("no-open-attempt");
             };
             if attempt.is_expired(now_ms) || !attempt.is_open() {
-                *attempt_guard = None;
+                // Keep the attempt for D3's Expired phase (#25); it
+                // admits no further confirmations.
                 return error("attempt-expired");
             }
             if !session.value_accepted {
@@ -1140,8 +1135,9 @@ pub fn handle_message(
             for callback in shared.on_paired.lock().unwrap().iter() {
                 callback(device.clone());
             }
-            *shared.attempt.lock().unwrap() = None;
-            *shared.pairing_view.lock().unwrap() = None;
+            // Keep the closed attempt + view so D3 shows the terminal
+            // "done" phase (issue #25) instead of waiting-for-Phone.
+            shared.attempt.lock().unwrap().as_mut().map(|a| a.close());
             vec![Outbound::Success {
                 v: PROTOCOL_VERSION,
                 device_id: hex(&phone_fp),
@@ -1946,8 +1942,21 @@ mod tests {
     }
 
     fn new_shared() -> Shared {
+        // Unique per call, including across reruns: pid + counter +
+        // timestamp nanos. A bare pid+counter reuses a previous run's
+        // dir, whose leftover `paired.json` would load into a fresh
+        // Shared and break "nothing paired yet" assertions (#25 review).
         let n = TEST_DIR_N.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("kemon-shared-{}-{}", std::process::id(), n));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "kemon-shared-{}-{}-{}",
+            std::process::id(),
+            n,
+            nanos
+        ));
         Shared::new(fingerprint(b"pc cert"), dir)
     }
 
@@ -1958,7 +1967,6 @@ mod tests {
     fn setup() -> (Shared, u128) {
         let shared = new_shared();
         shared.open_attempt(0, nonce());
-        *shared.dialog_shown.lock().unwrap() = true;
         (shared, 1_000)
     }
 
@@ -2451,7 +2459,9 @@ mod tests {
             handle_message(&shared, &mut session, now, &submit("000000")),
             error("too-many-attempts"),
         );
-        assert!(shared.attempt.lock().unwrap().is_none());
+        // Issue #25: exhaustion *closes* the attempt (D3 shows its
+        // terminal phase) rather than discarding it.
+        assert!(!shared.attempt.lock().unwrap().as_ref().unwrap().is_open());
     }
 
     #[test]
@@ -2603,9 +2613,11 @@ mod tests {
         assert!(shared.pc_confirm(4_000));
         assert_eq!(at(&shared, 4_000).phase, PairingPhase::Confirmed);
 
-        // The Phone finishes: the attempt completes and the view clears.
+        // The Phone finishes: the attempt is closed (not discarded) so
+        // D3 keeps showing its terminal "done" phase until the next
+        // attempt overwrites it (issue #25 review c2).
         handle_message(&shared, &mut session, 5_000, &confirm());
-        assert_eq!(at(&shared, 5_000).phase, PairingPhase::NoAttempt);
+        assert_eq!(at(&shared, 5_000).phase, PairingPhase::Confirmed);
     }
 
     #[test]
@@ -2655,7 +2667,7 @@ mod tests {
     #[test]
     fn tray_request_input_permission_again_reaches_the_injector() {
         // Issue #25/Q29 (AC3 seam): the tray's "Request input permission
-        // again" delegates to the registered injector's re-consent hook —
+        // again" delegates to the registered injector's permission request hook —
         // the Wayland portal re-prompt happens in-process, no restart.
         // Without an injector it is a logged no-op (never a panic).
         use crate::injector::RecordingInjector;
@@ -2664,7 +2676,7 @@ mod tests {
         let injector = Arc::new(RecordingInjector::new());
         *shared.injector.lock().unwrap() = Some(injector.clone() as Arc<_>);
         shared.request_input_permission_again();
-        assert_eq!(injector.reconsent_count(), 1);
+        assert_eq!(injector.permission_request_count(), 1);
     }
 
     #[test]

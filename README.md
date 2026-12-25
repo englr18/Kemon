@@ -91,22 +91,30 @@ The PC name comes from `COMPUTERNAME` (Windows) or `HOSTNAME` (Linux). The adver
 advertisement, so FR-02 manual entry will use the same value.
 
 Running the binary adds a tray icon. The first line is the connection status
-(`Status: …`, grey-blue waiting, amber while a Pairing Attempt is open, green
-while a Phone is connected, red while paused); hovering shows the PC name and
-port. The agent is a user-level background app per
+(`Status: …`; icon colours `#454745` waiting, `#FFD11A` while a Pairing
+Attempt is open, `#2EAD4B` while a Phone is connected, `#6E706D` while
+paused, `#D03238` when input is unavailable — the state is always also in
+the text); hovering shows the PC name and port. The agent is a user-level
+background app per
 [ADR-0002](./docs/adr/0002-user-level-tray-agent-with-documented-uac-limitation.md), so it
 cannot inject input into elevated windows or UAC prompts — that limitation is
 deliberate and documented, not a bug.
 
 | Entry | Behaviour |
 | --- | --- |
-| Show pairing code | Opens a Pairing Attempt (two minutes, five wrong codes) and shows the Phone's Display Name, the Verification Value and the QR once the Phone connects. |
-| Confirm pairing | The one explicit PC confirmation both pairing flows require. |
-| Paired devices | Opens the localhost admin page (127.0.0.1 only, never LAN-reachable; per-run CSRF token on every form plus a `Host` check against its own authority, so another web page cannot POST here) listing every Paired Device with its Device Identity, marking the connected one; rename here or revoke one entry at a time — a reinstalled Phone with the same name gets its own entry and its own one-click revoke. |
-| Revoke paired devices | Removes every Paired Device and drops any Session; a Phone may pair again later. |
-| Pause / Resume | Pause withdraws the advertisement, stops both servers, ends the live Session (releasing held keys/buttons) and rejects input, keeping Paired Devices; Resume re-listens on the same port and the Phone opens a fresh Session. |
-| Start | Starts (or restarts) discovery and both servers. |
+| Show pairing code | Opens a Pairing Attempt (two minutes, five wrong codes) and the live pairing page (D3) on the loopback admin server: the Phone's Display Name, the Verification Value, the QR and the countdown once the Phone connects. Disabled while Paused. |
+| Confirm pairing | The one explicit PC confirmation both pairing flows require; enabled only while a verified Phone submission awaits it. |
+| Paired devices | Opens the localhost admin page (127.0.0.1 only, never LAN-reachable; per-run CSRF token on every form plus `Host`/`Origin` checks against its own authority, so another web page cannot POST here) listing every Paired Device with its Device Identity, marking the connected one; rename here (max 64 characters) or revoke one entry at a time — a reinstalled Phone with the same name gets its own entry and its own one-click revoke. There is no revoke-all. |
+| Setup help | Opens the localhost Setup help page (D1): the first-run checklist (Windows firewall prompt, Wayland portal consent and recovery, the `uinput` opt-in with its udev rule) and the current injector status. Available while Paused. |
+| Request input permission again | Shown only in the input-unavailable state: re-requests Wayland portal consent in-process, without restarting the agent. |
+| Pause / Resume | Pause withdraws the advertisement, stops both servers, ends the live Session (releasing held keys/buttons) and rejects input, keeping Paired Devices; Resume re-listens on the same port and the Phone opens a fresh Session. This single toggle replaces the old separate Start item. |
 | Quit | Withdraws the advertisement, removes the tray icon and exits the process. |
+
+On GNOME without a visible tray icon, the app-grid entry
+(`agent/linux/kemon.desktop` + `kemon-launch`) starts the agent if needed
+and opens the status page (`/status`) served by the same loopback admin
+server, mirroring the tray controls including Confirm pairing. If the
+agent cannot start, the launcher opens nothing and logs the failure.
 
 The Linux tray uses the StatusNotifierItem (D-Bus) backend, so it works on both X11 and Wayland
 without GTK development packages at build time. KDE shows the icon natively; GNOME needs the

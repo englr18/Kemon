@@ -134,8 +134,10 @@ pub fn render_pairing(
         format!("<input type=\"hidden\" name=\"{TOKEN_FIELD}\" value=\"{csrf_token}\">");
     let countdown = |body: &mut String, view: &PairingView| {
         if let Some(ms) = view.expires_in_ms {
+            // The ticking element the poll below rewrites every second
+            // (issue #25 AC4); the server render is its initial value.
             body.push_str(&format!(
-                "<p>Expires in {} · Kedaluwarsa dalam {}</p>",
+                "<p>Expires in <span id=\"cd\">{}</span> · Kedaluwarsa dalam <span id=\"cd-id\">{}</span></p>",
                 format_countdown(ms),
                 format_countdown(ms)
             ));
@@ -143,11 +145,12 @@ pub fn render_pairing(
     };
     match view.phase {
         PairingPhase::NoAttempt | PairingPhase::WaitingForPhone => {
+            // Spec: the countdown appears after hello (the 120 s clock is
+            // hello-anchored); before that D3 just waits with the IP:port.
             body.push_str(&format!(
                 "<p>Waiting for a Phone to connect… · Menunggu HP terhubung…</p>\
                  <p>PC address: <strong>{address}</strong></p>"
             ));
-            countdown(&mut body, view);
         }
         PairingPhase::Expired => {
             body.push_str(&format!(
@@ -210,14 +213,37 @@ pub fn render_pairing(
     }
     // Cancel (explicit button cancels; the tab-close beacon is best-effort,
     // the 120 s expiry is the backstop — Q33). The beacon carries the CSRF
-    // token so it is the same authenticated action as the button.
+    // token so it is the same authenticated action as the button, and it
+    // fires only on a genuine close: performance-navigation `type` is
+    // `reload` for location.reload() and `navigate` for the 303 after
+    // New code — both must NOT cancel the (possibly fresh) attempt.
+    // Polling ticks the countdown element and reloads on phase change
+    // (waiting → hello details → awaiting → done/expired), so the page
+    // follows the attempt without manual refresh (AC4).
+    let phase_name = match view.phase {
+        PairingPhase::NoAttempt => "none",
+        PairingPhase::WaitingForPhone => "waiting",
+        PairingPhase::AwaitingSubmission => "awaiting-submission",
+        PairingPhase::AwaitingConfirmation => "awaiting-confirmation",
+        PairingPhase::Confirmed => "confirmed",
+        PairingPhase::Expired => "expired",
+    };
     body.push_str(&format!(
         "<form method=\"post\" action=\"/pairing-cancel\" style=\"display:inline\">\
          {token_field}<button type=\"submit\">Cancel · Batal</button></form>\
          <script>\
-         setInterval(function(){{ fetch('/pairing-state', {{headers:{{'Accept':'application/json'}}}}).then(function(r){{return r.json();}}).then(function(s){{ if (s.phase==='expired' || s.phase==='none') {{ location.reload(); return; }} }})\
-         .catch(function(){{}}); }}, 1000);\
-         window.addEventListener('pagehide', function(){{ try {{ navigator.sendBeacon('/pairing-cancel-beacon', new URLSearchParams([['{TOKEN_FIELD}','{csrf_token}']]).toString()); }} catch(e) {{}} }});\
+         var CURRENT='{phase_name}';\
+         setInterval(function(){{ fetch('/pairing-state', {{headers:{{'Accept':'application/json'}}}}).then(function(r){{return r.json();}}).then(function(s){{ \
+         if (s.phase!==CURRENT) {{ location.reload(); return; }} \
+         var el=document.getElementById('cd'); if (el) el.textContent=s.countdown; \
+         var el2=document.getElementById('cd-id'); if (el2) el2.textContent=s.countdown; \
+         }}).catch(function(){{}}); }}, 1000);\
+         window.addEventListener('pagehide', function(e){{ \
+         var nav=(window.performance && performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || null; \
+         if (nav && nav.type && nav.type!=='navigate') return; \
+         if (window.__kemonNavigating) return; \
+         try {{ navigator.sendBeacon('/pairing-cancel-beacon', new URLSearchParams([['{TOKEN_FIELD}','{csrf_token}']]).toString()); }} catch(err) {{}} }});\
+         document.querySelectorAll('form').forEach(function(f){{ f.addEventListener('submit', function(){{ window.__kemonNavigating=true; }}); }});\
          </script>\
          </body></html>"
     ));
@@ -227,13 +253,19 @@ pub fn render_pairing(
 /// D1 — Setup help (issue #25, review fix 13): the enumerated checklist
 /// sourced from README/SPEC §7/ADR-0003 (no new product decisions), plus
 /// the current injector status line mirroring the tray.
-pub fn render_setup_help(injector_error: Option<&str>) -> String {
+pub fn render_setup_help(injector_error: Option<&str>, backend: &str) -> String {
+    // Issue #25 (D1.4): backend name + any unavailable reason, mirroring
+    // the tray status line.
     let status = match injector_error {
         Some(message) if !message.trim().is_empty() => format!(
-            "<p>Injector status: Input unavailable — {}</p>",
+            "<p>Injector status: {} — Input unavailable — {}</p>",
+            escape_html(backend),
             escape_html(message)
         ),
-        _ => "<p>Injector status: input injection is available.</p>".to_owned(),
+        _ => format!(
+            "<p>Injector status: {} — input injection is available.</p>",
+            escape_html(backend)
+        ),
     };
     format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
@@ -266,8 +298,11 @@ pub fn render_setup_help(injector_error: Option<&str>) -> String {
 
 /// The GNOME launcher status page (issue #25, Q32): mirrors the tray
 /// controls and status, including Confirm pairing under exactly the
-/// tray's enabled condition (review fix 8). No Start item, no
-/// revoke-all (Q20/Q30). Served by this same loopback server.
+/// tray's enabled condition (review fix 8), the conditional Request
+/// input permission again (re-consent without a tray), and
+/// Pause/Resume. No Start item, no revoke-all (Q20/Q30). Served by
+/// this same loopback server. The page reloads on a short timer so the
+/// Confirm gating follows the attempt without manual refresh.
 pub fn render_status_page(
     snapshot: &TraySnapshot,
     pc_name: &str,
@@ -288,6 +323,14 @@ pub fn render_status_page(
     let pause_label = if snapshot.paused { "Resume" } else { "Pause" };
     let token_field =
         format!("<input type=\"hidden\" name=\"{TOKEN_FIELD}\" value=\"{csrf_token}\">");
+    let request_input = if snapshot.request_input_again_visible() {
+        format!(
+            " <form method=\"post\" action=\"/input-again\" style=\"display:inline\">\
+             {token_field}<button type=\"submit\">Request input permission again · Minta izin input lagi</button></form>"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
          <title>Kemon status</title>\
@@ -298,11 +341,12 @@ pub fn render_status_page(
          <form method=\"post\" action=\"/pairing-show\" style=\"display:inline\">\
          {token_field}<button type=\"submit\"{show_disabled}>Show pairing code</button></form> \
          <form method=\"post\" action=\"/pairing-confirm\" style=\"display:inline\">\
-         {token_field}<button type=\"submit\"{confirm_disabled}>Confirm pairing</button></form> \
+         {token_field}<button type=\"submit\"{confirm_disabled}>Confirm pairing</button></form>{request_input} \
          <a href=\"/\">Paired devices</a> · <a href=\"/setup\">Setup help</a> · \
          <a href=\"/pairing\">Pairing</a>\
          <form method=\"post\" action=\"/pause-toggle\" style=\"display:inline\">\
          {token_field}<button type=\"submit\">{pause_label}</button></form>\
+         <script>setInterval(function(){{ location.reload(); }}, 3000);</script>\
          </body></html>",
         escape_html(&status.label()),
         escape_html(pc_name),
@@ -353,6 +397,21 @@ fn token_matches(expected: &str, provided: Option<&str>) -> bool {
 /// other value is not this page's origin.
 fn host_matches(host_header: Option<&str>, expected_authority: &str) -> bool {
     host_header.is_some_and(|host| host.trim().eq_ignore_ascii_case(expected_authority))
+}
+
+/// Reject any request whose `Origin` (when present) is not this
+/// server's own loopback origin. Browsers always send `Origin` on
+/// POSTs; a present-but-foreign Origin is exactly the cross-site case
+/// the CSRF token also stops, so this is defence in depth (Q33).
+fn origin_matches(origin_header: Option<&str>, expected_authority: &str) -> bool {
+    match origin_header {
+        None => true,
+        Some(origin) => {
+            let origin = origin.trim();
+            origin == format!("http://{expected_authority}")
+                || origin == format!("https://{expected_authority}")
+        }
+    }
 }
 
 /// Read one header (case-insensitive name) from a request head.
@@ -428,6 +487,13 @@ pub fn apply_action_with_nonce(
         // Issue #25 (Q32): the status page's Pause/Resume toggle.
         "pause-toggle" => {
             shared.toggle_pause();
+            303
+        }
+        // Issue #25 (Q29/D2): the status page's Request-input control —
+        // the tray-less GNOME desktop's re-consent path (same delegate
+        // as the tray item).
+        "input-again" => {
+            shared.request_input_permission_again();
             303
         }
         "revoke" | "rename" => {
@@ -691,7 +757,9 @@ fn handle_connection(
     // Origin gate first, for every route (DNS-rebinding defence): only a
     // request addressed to this server's own loopback authority is served;
     // a foreign Host is refused before routing, token or mutation.
-    if !host_matches(header_value(&text, "host").as_deref(), expected_authority) {
+    if !host_matches(header_value(&text, "host").as_deref(), expected_authority)
+        || !origin_matches(header_value(&text, "origin").as_deref(), expected_authority)
+    {
         let _ = stream.write_all(
             b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden",
         );
@@ -709,7 +777,10 @@ fn handle_connection(
         ("GET", "/setup") => (
             200,
             "text/html; charset=utf-8",
-            render_setup_help(shared.injector_error().as_deref()),
+            render_setup_help(
+                shared.injector_error().as_deref(),
+                shared.injector_backend_label(),
+            ),
         ),
         ("GET", "/pairing") => (
             200,
@@ -760,7 +831,8 @@ fn handle_connection(
         | ("POST", "/pairing-show")
         | ("POST", "/pairing-new")
         | ("POST", "/pairing-cancel")
-        | ("POST", "/pause-toggle") => {
+        | ("POST", "/pause-toggle")
+        | ("POST", "/input-again") => {
             let action = &path[1..];
             let form = form_body(&text);
             let code = apply_action(shared, csrf_token, action, &form);
@@ -785,7 +857,7 @@ fn handle_connection(
         // Land back on the page the action came from (D5 list by default).
         let location = match path {
             "/pairing-confirm" | "/pairing-show" | "/pairing-new" | "/pairing-cancel" => "/pairing",
-            "/pause-toggle" => "/status",
+            "/pause-toggle" | "/input-again" => "/status",
             _ => "/",
         };
         response.push_str(&format!("Location: {location}\r\n"));
@@ -890,7 +962,7 @@ mod tests {
             value: None,
             expires_in_ms: Some(119_000),
             nonce: None,
-            phone_fp: None,
+
         };
         let html = render_pairing(
             &view,
@@ -919,7 +991,7 @@ mod tests {
             value: Some("868366".into()),
             expires_in_ms: Some(61_500),
             nonce: Some([1u8; 16]),
-            phone_fp: Some(crate::pairing::fingerprint(b"phone cert")),
+
         };
         let html = render_pairing(
             &view,
@@ -933,11 +1005,11 @@ mod tests {
         assert!(html.contains("868366"), "six-digit value shown: {html}");
         assert!(html.contains("192.168.1.20:47840"), "{html}");
         assert!(
-            html.contains("Expires in 1:02"),
-            "countdown mm:ss (61.5s rounds up): {html}"
+            html.contains("Expires in <span id=\"cd\">1:02</span>"),
+            "countdown mm:ss in the ticking element (61.5s rounds up): {html}"
         );
         assert!(
-            html.contains("Kedaluwarsa dalam 1:02"),
+            html.contains("Kedaluwarsa dalam <span id=\"cd-id\">1:02</span>"),
             "ID countdown: {html}"
         );
         assert!(
@@ -974,7 +1046,7 @@ mod tests {
             value: Some("868366".into()),
             expires_in_ms: Some(0),
             nonce: Some([1u8; 16]),
-            phone_fp: Some(crate::pairing::fingerprint(b"phone cert")),
+
         };
         let html = render_pairing(&view, "192.168.1.20", 47840, "PC", &[7u8; 32], TEST_TOKEN);
         assert!(html.contains("Expired"), "{html}");
@@ -990,7 +1062,10 @@ mod tests {
     fn d1_setup_help_carries_the_enumerated_checklist_with_the_udev_rule_verbatim() {
         // Review fix 13: the four checklist items, the udev rule verbatim,
         // the opt-in env var, and the current injector status line.
-        let html = render_setup_help(Some("Wayland input permission was denied"));
+        let html = render_setup_help(
+            Some("Wayland input permission was denied"),
+            "RemoteDesktop portal EIS (Wayland)",
+        );
         assert!(
             html.contains("Windows") && html.contains("firewall"),
             "firewall item: {html}"

@@ -301,6 +301,13 @@ pub trait InputInjector: Send + Sync {
     /// permission again". Default: nothing to re-request (Windows/X11
     /// have no standing consent to renew). Must not block the tray.
     fn request_permission_again(&self) {}
+
+    /// Issue #25 (D1.4): the backend name for the Setup-help status
+    /// line (e.g. "SendInput (Windows)", "XTest (X11)",
+    /// "RemoteDesktop portal EIS (Wayland)"). Default generic.
+    fn backend_label(&self) -> &'static str {
+        "the platform input injector"
+    }
 }
 
 /// Test double that records every event instead of touching the OS.
@@ -309,7 +316,7 @@ pub trait InputInjector: Send + Sync {
 pub struct RecordingInjector {
     events: std::sync::Mutex<Vec<InputEvent>>,
     /// Issue #25: how often permission was re-requested via the tray item.
-    reconsents: std::sync::Mutex<usize>,
+    permission_requests: std::sync::Mutex<usize>,
 }
 
 #[cfg(test)]
@@ -322,8 +329,8 @@ impl RecordingInjector {
         self.events.lock().unwrap().clone()
     }
 
-    pub fn reconsent_count(&self) -> usize {
-        *self.reconsents.lock().unwrap()
+    pub fn permission_request_count(&self) -> usize {
+        *self.permission_requests.lock().unwrap()
     }
 }
 
@@ -334,7 +341,7 @@ impl InputInjector for RecordingInjector {
     }
 
     fn request_permission_again(&self) {
-        *self.reconsents.lock().unwrap() += 1;
+        *self.permission_requests.lock().unwrap() += 1;
     }
 }
 

@@ -73,19 +73,19 @@ fi
 
 # Wait (briefly) for the agent to publish its admin URL, then verify the
 # server actually answers before opening anything: a dead/stale URL must
-# never be opened (AC6 — failure logged, nothing opened).
+# never be opened (AC6 — failure logged, nothing opened). The probe must
+# succeed — `base_url` being non-empty is NOT enough (a stale file from
+# a dead run would otherwise be opened). When curl is unavailable there
+# is nothing to probe with, so stay strict: log and open nothing rather
+# than risk a dead URL (the tray remains the primary surface).
 base_url=""
+verified=0
 tries=0
 while [ "$tries" -lt 20 ]; do
     base_url="$(read_published_url || true)"
-    if [ -n "$base_url" ]; then
-        # Probe /status quickly; curl may be absent, then fall back to
-        # trusting the published URL of a running agent.
-        if command -v curl >/dev/null 2>&1; then
-            if curl -fsS -m 2 -o /dev/null "${base_url}status" 2>/dev/null; then
-                break
-            fi
-        else
+    if [ -n "$base_url" ] && command -v curl >/dev/null 2>&1; then
+        if curl -fsS -m 2 -o /dev/null "${base_url}status" 2>/dev/null; then
+            verified=1
             break
         fi
     fi
@@ -93,8 +93,8 @@ while [ "$tries" -lt 20 ]; do
     tries=$((tries + 1))
 done
 
-if [ -z "$base_url" ]; then
-    echo "kemon-launch: agent did not publish a status page URL; not opening any page (see /tmp/kemon-agent.log)" >&2
+if [ "$verified" != 1 ] || [ -z "$base_url" ]; then
+    echo "kemon-launch: agent status page did not answer at ${base_url:-<none>}; not opening any page (see /tmp/kemon-agent.log)" >&2
     exit 1
 fi
 

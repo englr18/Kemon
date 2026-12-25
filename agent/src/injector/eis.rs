@@ -268,22 +268,22 @@ pub fn plan_text(
 
 /// The pending failure the tray reads: set by the worker when the portal
 /// session ends (denied/revoked/other). Issue #25 (Q29): the tray's
-/// "Request input permission again" re-consents in-process — the worker
+/// "Request input permission again" permission requests in-process — the worker
 /// restarts its connect cycle — so no agent restart is needed; the
 /// restart behaviour remains the manual fallback (QR item 2 recovery).
 pub type FailureSlot = std::sync::Arc<std::sync::Mutex<Option<EisFailure>>>;
 
-/// Issue #25 (Q29): a re-consent request for the EIS worker. Sent by the
+/// Issue #25 (Q29): a permission request request for the EIS worker. Sent by the
 /// tray's "Request input permission again" action while the worker is
 /// idle after a denial/revocation: the worker clears the failure and
 /// restarts `connect()` (a fresh portal session — consent is re-granted
 /// in the dialog, never silently resumed from a revoked token).
 #[cfg(target_os = "linux")]
-pub type ReconsentChannel = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+pub type PermissionRequestChannel = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
-/// Build a fresh re-consent channel (Linux handle + worker ends).
+/// Build a fresh permission request channel (Linux handle + worker ends).
 #[cfg(target_os = "linux")]
-pub fn reconsent_channel() -> ReconsentChannel {
+pub fn permission_request_channel() -> PermissionRequestChannel {
     std::sync::mpsc::channel()
 }
 
@@ -297,7 +297,7 @@ pub fn reconsent_channel() -> ReconsentChannel {
 #[cfg(target_os = "linux")]
 pub struct EisInjector {
     sender: std::sync::mpsc::Sender<InputEvent>,
-    reconsent: std::sync::mpsc::Sender<()>,
+    permission_request: std::sync::mpsc::Sender<()>,
     failure: FailureSlot,
     /// Set by the worker once the EIS handshake is done and devices are
     /// announced; until then `inject` drops events rather than queueing
@@ -317,7 +317,7 @@ impl EisInjector {
     #[cfg(target_os = "linux")]
     pub fn new(data_dir: &std::path::Path) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel::<InputEvent>();
-        let (reconsent_tx, reconsent_rx) = reconsent_channel();
+        let (permission_tx, permission_rx) = permission_request_channel();
         let failure: FailureSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
         let connected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_failure = failure.clone();
@@ -326,7 +326,7 @@ impl EisInjector {
         std::thread::spawn(move || {
             worker::run(
                 receiver,
-                reconsent_rx,
+                permission_rx,
                 worker_failure,
                 worker_connected,
                 dir,
@@ -334,7 +334,7 @@ impl EisInjector {
         });
         Self {
             sender,
-            reconsent: reconsent_tx,
+            permission_request: permission_tx,
             failure,
             connected,
         }
@@ -357,8 +357,12 @@ impl EisInjector {
 }
 
 impl InputInjector for EisInjector {
+    fn backend_label(&self) -> &'static str {
+        "RemoteDesktop portal EIS (Wayland)"
+    }
+
     fn inject(&self, event: InputEvent) {
-        // Pre-consent events are discarded, never replayed (SPEC section
+        // Ppermission request events are discarded, never replayed (SPEC section
         // 8): they were aimed at whatever had focus during the dialog.
         if !self.connected.load(std::sync::atomic::Ordering::Relaxed) {
             return;
@@ -377,7 +381,7 @@ impl InputInjector for EisInjector {
     }
 
     fn request_permission_again(&self) {
-        // Issue #25 (Q29): hand the worker a re-consent request. The
+        // Issue #25 (Q29): hand the worker a permission request request. The
         // worker thread is the only place the portal lives; the tray
         // never blocks on the dialog. If the worker is busy in a live
         // session the request is consumed at its next idle point (and
@@ -385,7 +389,7 @@ impl InputInjector for EisInjector {
         // re-prompts when consent was actually lost).
         #[cfg(target_os = "linux")]
         {
-            let _ = self.reconsent.send(());
+            let _ = self.permission_request.send(());
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1025,13 +1029,13 @@ mod worker {
     /// Run connect cycles until the agent drops the event channel.
     /// Issue #25 (Q29): after a failed cycle (denied/revoked), the worker
     /// **waits** instead of exiting — the tray's "Request input permission
-    /// again" sends on `reconsent`, which clears the failure and starts a
+    /// again" sends on `permission_request`, which clears the failure and starts a
     /// fresh `connect()` (the dialog re-prompts; consent is re-granted by
     /// the user, never silently resumed). The agent process never
     /// restarts for this (AC3).
     pub fn run(
         receiver: Receiver<InputEvent>,
-        reconsent: std::sync::mpsc::Receiver<()>,
+        permission_request: std::sync::mpsc::Receiver<()>,
         failure: FailureSlot,
         connected_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
         data_dir: std::path::PathBuf,
@@ -1051,10 +1055,13 @@ mod worker {
             }
         };
         loop {
-            // Every cycle (including the first and every re-consent)
-            // starts by clearing the previous failure: a fresh attempt
-            // is not an error until it actually fails.
-            *failure.lock().unwrap() = None;
+            // Do NOT clear the failure here (issue #25 review c3): the
+            // tray error must stay visible while the portal dialog is
+            // outstanding — clearing it on permission request would claim input
+            // works before the user granted anything. The failure is
+            // overwritten by the next `set_failure`, and cleared only
+            // once a connection actually succeeds (below, after the
+            // handshake — the earliest honest "input works" point).
             connected_flag.store(false, std::sync::atomic::Ordering::Relaxed);
             let result = runtime.block_on(async {
                 let mut connected = connect(&data_dir, &failure).await?;
@@ -1068,6 +1075,9 @@ mod worker {
                 })?;
                 // From here `inject()` queues: the handshake is done, and
                 // events sent during the consent wait were already discarded.
+                // Issue #25 (review c3): only now — consent granted, EIS
+                // live — is the previous failure cleared.
+                *failure.lock().unwrap() = None;
                 connected_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 loop {
                     tokio::select! {
@@ -1129,11 +1139,11 @@ mod worker {
                     set_failure(&failure, kind, "EIS session ended");
                 }
             }
-            // Wait for the tray's re-consent request (issue #25/Q29) or
+            // Wait for the tray's permission request request (issue #25/Q29) or
             // shutdown (both channels close when the injector is dropped).
             // `recv` blocks this worker thread only — the tray, servers and
             // event queue are unaffected while consent is outstanding.
-            match reconsent.recv() {
+            match permission_request.recv() {
                 Ok(()) => {
                     eprintln!("re-requesting Wayland input permission (tray action)");
                 }
@@ -1141,7 +1151,7 @@ mod worker {
             }
             // Drain any further requests queued while we waited: one
             // fresh connect answers all of them.
-            while reconsent.try_recv().is_ok() {}
+            while permission_request.try_recv().is_ok() {}
         }
     }
 }

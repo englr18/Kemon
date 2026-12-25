@@ -176,12 +176,16 @@ impl Servers {
 }
 
 /// Platform-specific application data directory for the persisted identity.
+/// Issue #25 (review c6): on Linux honour `XDG_CONFIG_HOME` so the
+/// identity/admin-URL files live where `kemon-launch` looks for them.
 fn data_dir() -> std::path::PathBuf {
     if cfg!(windows) {
         std::env::var_os("APPDATA")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join("Kemon")
+    } else if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        std::path::PathBuf::from(xdg).join("kemon")
     } else {
         std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
@@ -226,36 +230,10 @@ fn open_html_page(filename: &str, html: &str, what: &str) {
     }
 }
 
-/// The PC-side confirmation dialog: an HTML page opened in the platform's
-/// default browser showing the Phone's Display Name, the Verification Value
-/// and the QR (which has the same value drawn beside it). QR is primary, the
-/// numeric code is the fallback, and one tray click is the confirmation.
-fn show_pairing_dialog(payload: &QrPayload, value: &str, display_name: &str) {
-    use base64::Engine as _;
-
-    let png = match qr_with_value_png(payload, value) {
-        Ok(png) => png,
-        Err(error) => {
-            eprintln!("Could not render pairing QR: {error:?}");
-            return;
-        }
-    };
-    let safe_name = tray::escape_html(display_name);
-    let html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
-         <title>Kemon pairing</title>\
-         <body style=\"font-family:sans-serif;max-width:640px;margin:48px auto;line-height:1.5\">\
-         <h1>Confirm pairing</h1>\
-         <p>Phone: <strong>{safe_name}</strong></p>\
-         <p>Verification code: <strong style=\"font-family:monospace;font-size:32px;letter-spacing:4px\">{value}</strong></p>\
-         <p>Scan this QR with the Phone, or enter the code above.</p>\
-         <img alt=\"Pairing QR code\" style=\"display:block;width:100%;height:auto;max-width:100%;border:1px solid #ccc;image-rendering:pixelated\" \
-         src=\"data:image/png;base64,{}\"></body></html>",
-        base64::engine::general_purpose::STANDARD.encode(png),
-    );
-    eprintln!("Pairing dialog shown for '{display_name}'; Verification Value: {value}");
-    open_html_page("kemon-pairing.html", &html, "pairing dialog");
-}
+/// Issue #25: the pairing dialog used to be a static temp `file://` page
+/// written on hello. D3 now lives on the loopback admin server (live
+/// countdown, Cancel, New code), so hello only logs — the already-open
+/// D3 page picks the details up on its next poll. No second surface.
 
 struct Agent {
     menu: Option<Menu>,
@@ -605,25 +583,19 @@ fn main() {
         *shared.injector.lock().unwrap() =
             Some(Arc::new(injector::windows::SendInputInjector::new()) as Arc<dyn InputInjector>);
     }
-    {
-        let pc_name = pc_name.clone();
-        shared
-            .on_offer
-            .lock()
-            .unwrap()
-            .push(Box::new(move |dialog: PairingDialog| {
-                let payload = QrPayload {
-                    version: 1,
-                    nonce: dialog.nonce,
-                    value: dialog.value.clone(),
-                    pc_fp: dialog.pc_fp,
-                    host: lan_address(),
-                    port,
-                    name: pc_name.clone(),
-                };
-                show_pairing_dialog(&payload, &dialog.value, &dialog.display_name);
-            }));
-    }
+    shared
+        .on_offer
+        .lock()
+        .unwrap()
+        .push(Box::new(move |dialog: PairingDialog| {
+            // The live D3 page (opened by "Show pairing code") renders the
+            // name/code/QR/countdown from the pairing view slot; hello
+            // itself only logs here (issue #25 — no static file dialog).
+            eprintln!(
+                "Phone '{}' connected for pairing; D3 shows verification value {}",
+                dialog.display_name, dialog.value
+            );
+        }));
     shared
         .on_paired
         .lock()

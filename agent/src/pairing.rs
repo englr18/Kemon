@@ -288,6 +288,15 @@ impl PairingAttempt {
         self.open
     }
 
+    /// Issue #25: close the attempt without discarding it (pairing
+    /// completed). The closed attempt stays readable so D3 can show its
+    /// terminal phase (done/expired) instead of flipping back to
+    /// waiting until the next attempt overwrites it. A closed attempt
+    /// admits no hello, submission or confirmation.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
     pub fn nonce(&self) -> [u8; 16] {
         self.nonce
     }
@@ -314,12 +323,6 @@ impl PairingAttempt {
     /// exhaustion, or the attempt ending.
     pub fn awaiting_confirmation(&self) -> bool {
         self.open && self.value_accepted && !self.pc_confirmed
-    }
-
-    /// Whether a verified submission was accepted (even if the PC has
-    /// since confirmed): the D3 "done" state after confirmation.
-    pub fn value_accepted(&self) -> bool {
-        self.value_accepted
     }
 
     /// The single explicit PC confirmation, required in both flows.

@@ -266,6 +266,10 @@ fn mouse_input(event: &InputEvent) -> Option<WinInput> {
 }
 
 impl InputInjector for SendInputInjector {
+    fn backend_label(&self) -> &'static str {
+        "SendInput (Windows)"
+    }
+
     fn inject(&self, event: InputEvent) {
         match &event {
             InputEvent::Text {
