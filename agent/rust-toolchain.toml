@@ -1,0 +1,7 @@
+# Pinned Rust toolchain for the release workflow (issue #32 / W1).
+# The same explicit version builds and tests the agent on Linux (inside the
+# pinned ubuntu:22.04 container, W2) and on Windows (W3), so no runner's
+# default toolchain can silently change what ships. Bump deliberately.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

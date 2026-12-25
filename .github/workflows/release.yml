@@ -1,0 +1,176 @@
+# Release workflow - skeleton (issue #32 / W1 of the 1.0.0 release, spec #27).
+#
+# Modes:
+#   push of a vX.Y.Z tag -> release mode (gated by docs/releases/v{version}.md)
+#   workflow_dispatch    -> dry-run mode (identical gates; never publishes)
+#
+# This file currently provides the verify job, the signing-secret probe, and
+# the test gates. The build jobs (W2 Linux, W3 Windows, W4 Android) and the
+# release job (W5) slot in behind the gates; until they land, a tag push runs
+# the gates and publishes nothing, and a dry run reaches the placeholder
+# artifact wiring.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+# Least privilege: every job here is read-only. Only W5's release job
+# (contents: write) is added later, per issue #32.
+permissions:
+  contents: read
+
+env:
+  # ubuntu:22.04 pinned by digest (amd64 manifest digest), updated
+  # deliberately - never moved by tag alone. W2 builds the Linux asset in
+  # this same image; the Linux cargo test gate below runs in it too, so the
+  # gate tests what ships.
+  LINUX_CONTAINER: ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+
+jobs:
+  # Fail-fast version/notes gate. No environment, no secrets: this job never
+  # touches the signing secrets (only the Android build job declares the
+  # `release` environment).
+  verify:
+    name: Verify (versions, release notes)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      mode: ${{ steps.verify.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The script's own harness runs first: a parsing regression fails the
+      # pipeline before anything else executes.
+      - name: Test the verify script
+        run: bash .github/scripts/release-verify-test.sh
+      - name: Verify versions and release notes
+        id: verify
+        env:
+          # Empty on workflow_dispatch (dry-run mode).
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: >-
+          bash .github/scripts/release-verify.sh verify
+          --tag "$RELEASE_TAG"
+          --cargo agent/Cargo.toml
+          --gradle app/build.gradle.kts
+          --notes-dir docs/releases
+
+  # Placeholder for the Android build job (W4, issue #37), which replaces it
+  # wholesale. Until then this job only proves the signing secrets exist:
+  # it declares the `release` environment (where the secrets live) and fails
+  # early, before any test gate finishes, if either is missing. No keystore
+  # is decoded and no value is echoed here.
+  android-signing-probe:
+    name: Android signing secrets (probe)
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check signing secrets are present
+        env:
+          KEMON_RELEASE_KEYSTORE_BASE64: ${{ secrets.KEMON_RELEASE_KEYSTORE_BASE64 }}
+          KEMON_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEMON_RELEASE_KEYSTORE_PASSWORD }}
+        run: bash .github/scripts/release-verify.sh probe
+
+  # cargo test for the agent on Linux, inside the pinned ubuntu:22.04
+  # container - the same environment that builds the Linux asset (W2).
+  test-agent-linux:
+    name: Agent tests (Linux, pinned container)
+    needs: [verify, android-signing-probe]
+    runs-on: ubuntu-latest
+    container: ${{ env.LINUX_CONTAINER }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl gcc libxkbcommon-dev pkg-config
+      - name: Install pinned Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --profile minimal
+          rustup toolchain install --profile minimal
+          # The toolchain file lives next to Cargo.toml; honor it explicitly.
+          rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+      - name: Test the agent
+        run: cargo test --locked
+
+  # cargo test for the agent on the Windows runner - the platform that
+  # ships the Windows exe (W3 builds it with the same pinned toolchain).
+  test-agent-windows:
+    name: Agent tests (Windows)
+    needs: [verify, android-signing-probe]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with:
+          toolchain: '1.100.1'
+      - name: Test the agent
+        run: cargo test --locked
+
+  # Android unit tests via Gradle on the Ubuntu runner.
+  test-android:
+    name: Android unit tests
+    needs: [verify, android-signing-probe]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+      - name: Android unit tests
+        run: ./gradlew :app:testDebugUnitTest
+
+  # Placeholder artifact wiring (dry-run only). W2-W5 replace this job with
+  # the real build and release jobs. Condition-guarded so it can never run
+  # or upload in release mode, and a Release is never created here.
+  dryrun-placeholder:
+    name: Dry-run placeholder artifact
+    needs: [verify, android-signing-probe, test-agent-linux, test-agent-windows, test-android]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Write placeholder contents
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          MODE: ${{ needs.verify.outputs.mode }}
+        run: |
+          printf 'Kemon release pipeline dry run (issue #32 placeholder).\n' > placeholder.txt
+          printf 'version: %s\n' "$VERSION" >> placeholder.txt
+          printf 'mode: %s\n' "$MODE" >> placeholder.txt
+          cat placeholder.txt
+      - name: Upload placeholder artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dryrun-placeholder-${{ needs.verify.outputs.version }}
+          path: placeholder.txt
+          retention-days: 1
+          if-no-files-found: error
