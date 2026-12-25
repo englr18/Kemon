@@ -8,8 +8,8 @@
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use image::Luma;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
@@ -201,8 +201,7 @@ pub fn qr_with_value_png(payload: &QrPayload, value: &str) -> Result<Vec<u8>, Qr
         .build();
     let combined = draw_value(&image, value);
     let mut bytes = Cursor::new(Vec::new());
-    image::DynamicImage::ImageLuma8(combined)
-        .write_to(&mut bytes, image::ImageFormat::Png)?;
+    image::DynamicImage::ImageLuma8(combined).write_to(&mut bytes, image::ImageFormat::Png)?;
     Ok(bytes.into_inner())
 }
 
@@ -240,6 +239,10 @@ pub struct PairingAttempt {
     expires_at_ms: u128,
     wrong_codes: u8,
     pc_confirmed: bool,
+    /// Issue #25 (Q10): a locally-verified Phone submission has been
+    /// accepted on this attempt. This is what enables the tray/GNOME
+    /// "Confirm pairing" action and the D3 confirmation state.
+    value_accepted: bool,
     open: bool,
     /// Issue #23 (Q10): the Phone's `hello` has been seen. The 120 s expiry
     /// is re-anchored at hello so the agent clock matches the Phone
@@ -256,6 +259,7 @@ impl PairingAttempt {
             expires_at_ms: now_ms + ATTEMPT_TTL_MS,
             wrong_codes: 0,
             pc_confirmed: false,
+            value_accepted: false,
             open: true,
             hello_seen: false,
         }
@@ -304,13 +308,30 @@ impl PairingAttempt {
         self.pc_confirmed
     }
 
+    /// Issue #25 (Q10): a verified submission awaits the one PC
+    /// confirmation — enabled window for the tray/GNOME Confirm action and
+    /// the D3 "awaiting" state. Cleared by use (`pc_confirm`), expiry,
+    /// exhaustion, or the attempt ending.
+    pub fn awaiting_confirmation(&self) -> bool {
+        self.open && self.value_accepted && !self.pc_confirmed
+    }
+
+    /// Whether a verified submission was accepted (even if the PC has
+    /// since confirmed): the D3 "done" state after confirmation.
+    pub fn value_accepted(&self) -> bool {
+        self.value_accepted
+    }
+
     /// The single explicit PC confirmation, required in both flows.
+    /// Issue #25 (Q10): succeeds only while a verified Phone submission
+    /// awaits it — the gate was the dialog having been shown; it is now
+    /// the submission itself, which is also what enables the tray item.
     pub fn pc_confirm(&mut self, now_ms: u128) -> bool {
         if !self.open || now_ms >= self.expires_at_ms {
             self.open = false;
             return false;
         }
-        if self.pc_confirmed {
+        if !self.value_accepted || self.pc_confirmed {
             return false;
         }
         self.pc_confirmed = true;
@@ -319,17 +340,13 @@ impl PairingAttempt {
 
     /// Compare a submitted value with the locally derived one. A wrong value
     /// counts against this attempt only; five wrong values end it.
-    pub fn submit(
-        &mut self,
-        now_ms: u128,
-        expected: &str,
-        provided: &str,
-    ) -> SubmitOutcome {
+    pub fn submit(&mut self, now_ms: u128, expected: &str, provided: &str) -> SubmitOutcome {
         if !self.open || now_ms >= self.expires_at_ms {
             self.open = false;
             return SubmitOutcome::Expired;
         }
         if expected == provided {
+            self.value_accepted = true;
             return SubmitOutcome::Accepted;
         }
         self.wrong_codes += 1;
@@ -342,7 +359,6 @@ impl PairingAttempt {
             }
         }
     }
-
 }
 
 /// A durable authorization bound to the Phone's Device Identity (its
@@ -371,11 +387,7 @@ pub enum ChannelGate {
 
 /// Channels from an unpaired device are rejected except during an open
 /// Pairing Attempt; pairing traffic is never routed to the input injector.
-pub fn channel_gate(
-    kind: MessageKind,
-    has_paired_device: bool,
-    attempt_open: bool,
-) -> ChannelGate {
+pub fn channel_gate(kind: MessageKind, has_paired_device: bool, attempt_open: bool) -> ChannelGate {
     if !has_paired_device && !attempt_open {
         return ChannelGate::Rejected;
     }
@@ -396,14 +408,18 @@ mod tests {
 
     const PC: &str = "kemon-test-pc-cert";
     const PHONE: &str = "kemon-test-phone-cert";
-    const NONCE: [u8; 16] = [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-    ];
+    const NONCE: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
     #[test]
     fn verification_value_matches_the_cross_language_vector() {
-        assert_eq!(fp(PC), hex("f9ce336998f81dc62db3e365f811f2207093a2e4a67f5f5fbb66c180810c6d9b"));
-        assert_eq!(fp(PHONE), hex("5792a5a588376a0fd78e706a22df4ae8c232074a24e4738a298aa09f48a49e30"));
+        assert_eq!(
+            fp(PC),
+            hex("f9ce336998f81dc62db3e365f811f2207093a2e4a67f5f5fbb66c180810c6d9b")
+        );
+        assert_eq!(
+            fp(PHONE),
+            hex("5792a5a588376a0fd78e706a22df4ae8c232074a24e4738a298aa09f48a49e30")
+        );
         assert_eq!(verification_value(&fp(PC), &fp(PHONE), &NONCE), "868366");
     }
 
@@ -489,7 +505,9 @@ mod tests {
             .filter_map(|code| code.ok().and_then(|c| c.decode().ok()))
             .collect();
         assert!(
-            codes.iter().any(|data| data.payload == payload.encode().as_bytes()),
+            codes
+                .iter()
+                .any(|data| data.payload == payload.encode().as_bytes()),
             "QR in the rendered dialog PNG did not decode back to its payload",
         );
     }
@@ -555,7 +573,10 @@ mod tests {
                 },
             );
         }
-        assert_eq!(attempt.submit(1_001, &expected, "000000"), SubmitOutcome::Exhausted);
+        assert_eq!(
+            attempt.submit(1_001, &expected, "000000"),
+            SubmitOutcome::Exhausted
+        );
         assert!(!attempt.is_open());
 
         let mut fresh = PairingAttempt::open(1_002, [9u8; 16]);
@@ -563,7 +584,11 @@ mod tests {
         assert_ne!(fresh.value(&fp(PC), &fp(PHONE)), expected);
         // No global lockout: the first submit of the fresh attempt is accepted.
         assert_eq!(
-            fresh.submit(1_003, &fresh.value(&fp(PC), &fp(PHONE)), &fresh.value(&fp(PC), &fp(PHONE))),
+            fresh.submit(
+                1_003,
+                &fresh.value(&fp(PC), &fp(PHONE)),
+                &fresh.value(&fp(PC), &fp(PHONE))
+            ),
             SubmitOutcome::Accepted,
         );
     }

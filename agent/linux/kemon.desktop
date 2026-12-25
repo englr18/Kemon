@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kemon
+GenericName=Kemon desktop agent
+Comment=Control this PC from your Phone — status, pairing and paired devices
+Exec=kemon-launch
+Icon=kemon
+Terminal=false
+Categories=Utility;RemoteAccess;
+Keywords=kemon;remote;touchpad;keyboard;pairing;
+StartupWMClass=kemon-agent

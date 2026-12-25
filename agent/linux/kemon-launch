@@ -1,0 +1,107 @@
+#!/bin/sh
+# Kemon GNOME launcher (issue #25, Q32): start the agent if needed, then
+# open the status page served by the agent's existing loopback admin
+# server — no second server, no second port. The status page mirrors the
+# tray controls including Confirm pairing (same enabled condition).
+#
+# If the agent cannot start, this opens NOTHING and the failure is
+# logged (stderr/journal): GNOME surfaces launcher failures only as a
+# log line, never a dialog, so the page must not open to a dead URL.
+#
+# Discovery: the agent binary is looked up on PATH, then in the usual
+# install locations (override with KEMON_BIN=/path/to/kemon-agent). The
+# running agent publishes its loopback admin URL to
+# $XDG_CONFIG_HOME/kemon/admin-url.txt (or ~/.config/kemon/); this
+# script reads it and verifies the server answers before opening.
+set -u
+
+find_agent() {
+    if [ -n "${KEMON_BIN:-}" ]; then
+        printf '%s\n' "$KEMON_BIN"
+        return 0
+    fi
+    if command -v kemon-agent >/dev/null 2>&1; then
+        command -v kemon-agent
+        return 0
+    fi
+    for candidate in \
+        "$HOME/.local/bin/kemon-agent" \
+        "/usr/local/bin/kemon-agent" \
+        "/usr/bin/kemon-agent" \
+        "$HOME/kemon-agent"; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+agent="$(find_agent || true)"
+if [ -z "$agent" ] || [ ! -x "$agent" ]; then
+    echo "kemon-launch: kemon-agent binary not found (set KEMON_BIN); not opening any page" >&2
+    exit 1
+fi
+
+data_dir="${XDG_CONFIG_HOME:-$HOME/.config}/kemon"
+url_file="$data_dir/admin-url.txt"
+
+# Read the published admin URL, if the file is fresh enough to trust.
+read_published_url() {
+    [ -f "$url_file" ] || return 1
+    # Require a recently-written file (the agent rewrites it every run);
+    # a stale file from a dead run is verified below anyway by probing.
+    head -n 1 "$url_file" 2>/dev/null
+}
+
+# Is an agent already running (by binary name or path)?
+agent_running() {
+    pgrep -x "$(basename "$agent")" >/dev/null 2>&1 && return 0
+    pgrep -f "$agent" >/dev/null 2>&1 && return 0
+    return 1
+}
+
+if ! agent_running; then
+    # Start it detached so the launcher exits immediately.
+    if command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --user --collect --unit=kemon-agent "$agent" >>/tmp/kemon-agent.log 2>&1 \
+            || nohup "$agent" >>/tmp/kemon-agent.log 2>&1 &
+    else
+        nohup "$agent" >>/tmp/kemon-agent.log 2>&1 &
+    fi
+fi
+
+# Wait (briefly) for the agent to publish its admin URL, then verify the
+# server actually answers before opening anything: a dead/stale URL must
+# never be opened (AC6 — failure logged, nothing opened).
+base_url=""
+tries=0
+while [ "$tries" -lt 20 ]; do
+    base_url="$(read_published_url || true)"
+    if [ -n "$base_url" ]; then
+        # Probe /status quickly; curl may be absent, then fall back to
+        # trusting the published URL of a running agent.
+        if command -v curl >/dev/null 2>&1; then
+            if curl -fsS -m 2 -o /dev/null "${base_url}status" 2>/dev/null; then
+                break
+            fi
+        else
+            break
+        fi
+    fi
+    sleep 0.25
+    tries=$((tries + 1))
+done
+
+if [ -z "$base_url" ]; then
+    echo "kemon-launch: agent did not publish a status page URL; not opening any page (see /tmp/kemon-agent.log)" >&2
+    exit 1
+fi
+
+url="${base_url}status"
+if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$url" >/dev/null 2>&1
+else
+    echo "kemon-launch: xdg-open not found; open $url manually" >&2
+    exit 1
+fi

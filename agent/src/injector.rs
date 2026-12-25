@@ -127,7 +127,12 @@ impl Modifier {
     }
 
     /// Every FR-09 modifier, in requirement order.
-    pub const ALL: [Self; 4] = [Modifier::Ctrl, Modifier::Alt, Modifier::Shift, Modifier::Win];
+    pub const ALL: [Self; 4] = [
+        Modifier::Ctrl,
+        Modifier::Alt,
+        Modifier::Shift,
+        Modifier::Win,
+    ];
 }
 
 /// FR-09: one ASCII letter key (`a`-`z`) — the second half of a key
@@ -289,6 +294,13 @@ pub trait InputInjector: Send + Sync {
     fn status_error(&self) -> Option<String> {
         None
     }
+
+    /// Issue #25 (Q29/D2): re-request input permission (Wayland portal
+    /// consent) **without** restarting the agent process — the recovery
+    /// path when the input-unavailable state shows "Request input
+    /// permission again". Default: nothing to re-request (Windows/X11
+    /// have no standing consent to renew). Must not block the tray.
+    fn request_permission_again(&self) {}
 }
 
 /// Test double that records every event instead of touching the OS.
@@ -296,6 +308,8 @@ pub trait InputInjector: Send + Sync {
 #[derive(Default)]
 pub struct RecordingInjector {
     events: std::sync::Mutex<Vec<InputEvent>>,
+    /// Issue #25: how often permission was re-requested via the tray item.
+    reconsents: std::sync::Mutex<usize>,
 }
 
 #[cfg(test)]
@@ -307,12 +321,20 @@ impl RecordingInjector {
     pub fn events(&self) -> Vec<InputEvent> {
         self.events.lock().unwrap().clone()
     }
+
+    pub fn reconsent_count(&self) -> usize {
+        *self.reconsents.lock().unwrap()
+    }
 }
 
 #[cfg(test)]
 impl InputInjector for RecordingInjector {
     fn inject(&self, event: InputEvent) {
         self.events.lock().unwrap().push(event);
+    }
+
+    fn request_permission_again(&self) {
+        *self.reconsents.lock().unwrap() += 1;
     }
 }
 
@@ -365,7 +387,10 @@ mod tests {
             delete_before: 2,
         };
         let rendered = format!("{event:?}");
-        assert!(!rendered.contains("secret"), "log output must not contain typed text");
+        assert!(
+            !rendered.contains("secret"),
+            "log output must not contain typed text"
+        );
         assert!(rendered.contains("delete_before: 2"));
     }
 
@@ -379,7 +404,11 @@ mod tests {
             assert_ne!(key.id(), MouseButton::Right.id());
             assert_ne!(key.id(), 0);
         }
-        assert_eq!(SpecialKey::ALL.len(), 13, "FR-08 lists 13 keys (F1-F12 are 1.1)");
+        assert_eq!(
+            SpecialKey::ALL.len(),
+            13,
+            "FR-08 lists 13 keys (F1-F12 are 1.1)"
+        );
         assert_eq!(SpecialKey::from_id(0), None);
         assert_eq!(SpecialKey::from_id(3), None);
         assert_eq!(SpecialKey::from_id(29), None);

@@ -5,14 +5,17 @@
 //! Pairing only during an attempt opened explicitly from the tray, and every
 //! flow needs one explicit tray confirmation.
 //!
-//! FR-10: the agent is a user-level background app (ADR-0002) with one tray
-//! icon. The tray menu carries the connection status, Show pairing code,
-//! Confirm pairing, Paired devices, Revoke paired devices, Pause/Resume,
-//! Start and Quit; Pause withdraws the advertisement, stops the servers and
-//! ends the live Session (releasing held input, SPEC §8), Resume/Start
-//! re-listens on the configurable port, and Quit exits. The user-level
-//! limitation — elevated windows and UAC prompts cannot receive its input —
-//! is documented in the README.
+//! FR-10/issue #25 (UX-SPEC §6 D2): the agent is a user-level background app
+//! (ADR-0002) with one tray icon. The P0 tray menu is exactly: the disabled
+//! status line, Show pairing code (disabled while Paused), Confirm pairing
+//! (enabled only while a verified submission awaits it), Paired devices,
+//! Setup help, Request input permission again (only in the
+//! input-unavailable state), Pause/Resume and Quit. There is no Start item
+//! and no revoke-all (Q20/Q30). Pause withdraws the advertisement, stops
+//! the servers and ends the live Session (releasing held input, SPEC §8);
+//! Resume re-listens on the configurable port, and Quit exits. The
+//! user-level limitation — elevated windows and UAC prompts cannot receive
+//! its input — is documented in the README.
 
 mod admin;
 mod cert;
@@ -40,14 +43,14 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use winit::application::ApplicationHandler;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 
-const START_LABEL: &str = "Start";
 const PAUSE_LABEL: &str = "Pause";
 const RESUME_LABEL: &str = "Resume";
 const QUIT_LABEL: &str = "Quit";
 const SHOW_PAIRING_LABEL: &str = "Show pairing code";
 const CONFIRM_PAIRING_LABEL: &str = "Confirm pairing";
 const PAIRED_DEVICES_LABEL: &str = "Paired devices";
-const REVOKE_LABEL: &str = "Revoke paired devices";
+const SETUP_HELP_LABEL: &str = "Setup help";
+const REQUEST_INPUT_LABEL: &str = "Request input permission again";
 
 /// The movement UDP port, next to the control TCP port (FR-05; see
 /// docs/protocol/pairing.md "Movement channel"). KEMON_PORT overrides both.
@@ -55,7 +58,7 @@ pub const MOVEMENT_PORT_OFFSET: u16 = 1;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// The three server handles the tray's Start/Pause/Resume/Quit cycle owns.
+/// The three server handles the tray's Pause/Resume/Quit cycle owns.
 /// `None` while paused (or before the first start) — but the identity, the
 /// Shared pairing state and the Paired Devices all survive, so resuming
 /// re-listens on the same port with the same trust material.
@@ -97,7 +100,8 @@ impl Servers {
     /// Start (or restart) discovery and both servers on `port`. Returns
     /// true only when the control server bound; on failure the caller keeps
     /// the agent paused so the tray status never claims "Waiting" while
-    /// nothing listens.
+    /// nothing listens. Issue #25: also (re)supplies the admin page
+    /// context so D1/D3/status render the PC IP:port/name this launch.
     fn start_all(
         &mut self,
         pc_name: &str,
@@ -136,13 +140,25 @@ impl Servers {
         }
         // FR-11: localhost-only admin page for per-device list/rename/revoke.
         // Started once and kept across Pause (it is not LAN-reachable).
+        // Issue #25: with the PC identity context so D1/D3/status (the
+        // GNOME launcher surface) render this launch's IP:port/name.
         if self.admin.is_none() {
-            match admin::AdminServer::start(admin::ADMIN_PORT, shared.clone()) {
+            let context = admin::ServerContext {
+                pc_name: pc_name.to_owned(),
+                control_port: port,
+                lan_host: lan_address(),
+                pc_fp: identity.fingerprint(),
+            };
+            match admin::AdminServer::start_with_context(admin::ADMIN_PORT, shared.clone(), context)
+            {
                 Ok(server) => {
                     eprintln!(
                         "Paired-devices admin page on http://127.0.0.1:{}/ (this PC only)",
                         server.port()
                     );
+                    // Issue #25 (Q32): so the GNOME launcher can find the
+                    // ephemeral port without probing or a fixed port.
+                    server.publish_url(&shared.admin_url_dir());
                     self.admin = Some(server);
                 }
                 Err(error) => eprintln!("Paired-devices admin page unavailable: {error:?}"),
@@ -153,7 +169,9 @@ impl Servers {
 
     /// The admin page URL for the tray's "Paired devices" entry, when up.
     fn admin_url(&self) -> Option<String> {
-        self.admin.as_ref().map(|server| format!("http://127.0.0.1:{}/", server.port()))
+        self.admin
+            .as_ref()
+            .map(|server| format!("http://127.0.0.1:{}/", server.port()))
     }
 }
 
@@ -201,9 +219,7 @@ fn open_html_page(filename: &str, html: &str, what: &str) {
         .args(["/c", "start", "", path.to_string_lossy().as_ref()])
         .spawn();
     #[cfg(not(windows))]
-    let result = std::process::Command::new("xdg-open")
-        .arg(&path)
-        .spawn();
+    let result = std::process::Command::new("xdg-open").arg(&path).spawn();
 
     if let Err(error) = result {
         eprintln!("Could not open the {what} page: {error}");
@@ -243,13 +259,20 @@ fn show_pairing_dialog(payload: &QrPayload, value: &str, display_name: &str) {
 
 struct Agent {
     menu: Option<Menu>,
-    start_id: MenuId,
     quit_id: MenuId,
     show_pairing_id: MenuId,
     confirm_pairing_id: MenuId,
     paired_devices_id: MenuId,
-    revoke_id: MenuId,
+    setup_help_id: MenuId,
+    request_input_id: MenuId,
     status_item: MenuItem,
+    show_pairing_item: MenuItem,
+    confirm_pairing_item: MenuItem,
+    request_input_item: MenuItem,
+    /// The live menu the tray owns (kept for insert/remove of the
+    /// conditional Request-input item after `resumed` hands the menu to
+    /// the tray builder — muda menus stay usable via their clones).
+    menu_handle: Option<Menu>,
     pause_item: MenuItem,
     pause_id: MenuId,
     tray: Option<TrayIcon>,
@@ -259,41 +282,58 @@ struct Agent {
     pc_name: String,
     port: u16,
     last_status_label: String,
+    last_request_input_visible: bool,
+    /// Issue #25 (Q32): Pause/Resume requests from the loopback status
+    /// page, applied by the tray loop like the tray toggle itself.
+    pause_requests: std::sync::mpsc::Receiver<bool>,
 }
 
 impl Agent {
-    fn new(servers: Servers, shared: Arc<Shared>, identity: Identity, pc_name: String, port: u16) -> Self {
+    fn new(
+        servers: Servers,
+        shared: Arc<Shared>,
+        identity: Identity,
+        pc_name: String,
+        port: u16,
+        pause_requests: std::sync::mpsc::Receiver<bool>,
+    ) -> Self {
         let menu = Menu::new();
-        // FR-10: the disabled status line the user reads from the icon.
+        // Issue #25/Q30 (D2): the exact P0 tray menu, in order. The
+        // conditional Request-input item is appended only while the
+        // input-unavailable state holds (see `refresh_status`); it starts
+        // absent. No Start item, no revoke-all (Q20).
         let status_item = MenuItem::new("Status: Waiting for a Phone", false, None);
         let show_pairing = MenuItem::new(SHOW_PAIRING_LABEL, true, None);
-        let confirm_pairing = MenuItem::new(CONFIRM_PAIRING_LABEL, true, None);
+        let confirm_pairing = MenuItem::new(CONFIRM_PAIRING_LABEL, false, None);
         let paired_devices = MenuItem::new(PAIRED_DEVICES_LABEL, true, None);
-        let revoke = MenuItem::new(REVOKE_LABEL, true, None);
+        let setup_help = MenuItem::new(SETUP_HELP_LABEL, true, None);
+        let request_input = MenuItem::new(REQUEST_INPUT_LABEL, true, None);
         let pause = MenuItem::new(PAUSE_LABEL, true, None);
-        let start = MenuItem::new(START_LABEL, true, None);
         let quit = MenuItem::new(QUIT_LABEL, true, None);
         menu.append_items(&[
             &status_item,
             &show_pairing,
             &confirm_pairing,
             &paired_devices,
-            &revoke,
+            &setup_help,
             &pause,
-            &start,
             &quit,
         ])
         .expect("failed to build tray menu");
 
         Self {
-            menu: Some(menu),
-            start_id: start.id().clone(),
+            menu: Some(menu.clone()),
+            menu_handle: Some(menu),
             quit_id: quit.id().clone(),
             show_pairing_id: show_pairing.id().clone(),
             confirm_pairing_id: confirm_pairing.id().clone(),
             paired_devices_id: paired_devices.id().clone(),
-            revoke_id: revoke.id().clone(),
+            setup_help_id: setup_help.id().clone(),
+            request_input_id: request_input.id().clone(),
             status_item,
+            show_pairing_item: show_pairing.clone(),
+            confirm_pairing_item: confirm_pairing.clone(),
+            request_input_item: request_input,
             pause_item: pause.clone(),
             pause_id: pause.id().clone(),
             tray: None,
@@ -303,6 +343,8 @@ impl Agent {
             pc_name,
             port,
             last_status_label: String::new(),
+            last_request_input_visible: false,
+            pause_requests,
         }
     }
 
@@ -321,12 +363,15 @@ impl Agent {
     /// stay paused so the tray status (red "Paused") never claims the agent
     /// is waiting for a Phone while nothing listens.
     fn resume_or_start(&mut self) {
-        let started = self
-            .servers
-            .start_all(&self.pc_name, self.port, &self.identity, &self.shared);
+        let started =
+            self.servers
+                .start_all(&self.pc_name, self.port, &self.identity, &self.shared);
         self.shared.set_paused(!started);
         if !started {
-            eprintln!("Kemon agent could not bind port {}; staying paused", self.port);
+            eprintln!(
+                "Kemon agent could not bind port {}; staying paused",
+                self.port
+            );
         }
     }
 
@@ -336,10 +381,12 @@ impl Agent {
         event_loop.exit();
     }
 
-    /// Refresh the status line, tooltip and icon colour from one snapshot.
-    /// Called every poll cycle; only changed text is pushed to the menu.
+    /// Refresh the status line, tooltip, icon colour and item enabled
+    /// states from one snapshot (issue #25/Q30). Called every poll cycle;
+    /// only changed values are pushed to the menu.
     fn refresh_status(&mut self) {
-        let status = tray::derive_status(&self.shared.tray_snapshot(now_ms()));
+        let snapshot = self.shared.tray_snapshot(now_ms());
+        let status = tray::derive_status(&snapshot);
         let label = status.label();
         if label != self.last_status_label {
             self.status_item.set_text(&label);
@@ -350,6 +397,27 @@ impl Agent {
         } else {
             PAUSE_LABEL
         });
+        // Q30: Show pairing code disabled while Paused; Confirm pairing
+        // enabled exactly while a verified submission awaits it.
+        self.show_pairing_item
+            .set_enabled(snapshot.show_pairing_enabled());
+        self.confirm_pairing_item
+            .set_enabled(snapshot.confirm_enabled());
+        // Q30: "Request input permission again" exists only in the
+        // input-unavailable state (before Pause in the menu order).
+        let visible = snapshot.request_input_again_visible();
+        if visible != self.last_request_input_visible {
+            self.last_request_input_visible = visible;
+            if let Some(menu) = self.menu_handle.as_ref() {
+                if visible {
+                    // Insert before Pause (position 5: status, show,
+                    // confirm, paired, setup, [request], pause, quit).
+                    let _ = menu.insert(&self.request_input_item, 5);
+                } else {
+                    let _ = menu.remove(&self.request_input_item);
+                }
+            }
+        }
         if let Some(tray) = self.tray.as_ref() {
             let _ = tray.set_tooltip(Some(status.tooltip(&self.pc_name, self.port)));
             let _ = tray.set_icon(Some(placeholder_icon(status.icon_rgb())));
@@ -357,12 +425,19 @@ impl Agent {
     }
 
     /// The one PC action that opens a Pairing Attempt. No ambient mode exists.
-    /// The dialog is shown once the Phone's certificate is known (see `on_offer`).
+    /// Issue #25/D3: also opens the live pairing page on the loopback admin
+    /// server (replacing the static temp `file://` dialog); the page shows
+    /// waiting-for-Phone until the Phone says hello.
     fn open_pairing(&self) {
         let mut nonce = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut nonce);
         self.shared.open_attempt(now_ms(), nonce);
         eprintln!("Pairing Attempt opened; waiting for the Phone to connect");
+        if let Some(port) = self.servers.admin.as_ref().map(|server| server.port()) {
+            open_url(&format!("http://127.0.0.1:{port}/pairing"));
+        } else {
+            eprintln!("admin page unavailable; D3 page not opened");
+        }
     }
 
     fn confirm_pairing(&self) {
@@ -403,7 +478,7 @@ impl ApplicationHandler for Agent {
             PAUSE_LABEL
         });
         eprintln!(
-            "Kemon agent running; tray menu: {SHOW_PAIRING_LABEL} / {CONFIRM_PAIRING_LABEL} / {PAIRED_DEVICES_LABEL} / {REVOKE_LABEL} / {PAUSE_LABEL} / {START_LABEL} / {QUIT_LABEL}"
+            "Kemon agent running; tray menu: {SHOW_PAIRING_LABEL} / {CONFIRM_PAIRING_LABEL} / {PAIRED_DEVICES_LABEL} / {SETUP_HELP_LABEL} / {PAUSE_LABEL} / {QUIT_LABEL}"
         );
     }
 
@@ -417,6 +492,17 @@ impl ApplicationHandler for Agent {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Issue #25 (Q32): Pause/Resume from the loopback status page
+        // (GNOME launcher) — applied exactly like the tray toggle.
+        while let Ok(target_paused) = self.pause_requests.try_recv() {
+            if target_paused && !self.shared.is_paused() {
+                self.pause();
+            } else if !target_paused && self.shared.is_paused() {
+                self.resume_or_start();
+            }
+            eprintln!("Kemon agent pause state set from the status page");
+            self.refresh_status();
+        }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == self.quit_id {
                 eprintln!("Kemon agent quitting from tray menu");
@@ -433,17 +519,26 @@ impl ApplicationHandler for Agent {
                 self.refresh_status();
                 continue;
             }
-            if event.id == self.start_id {
-                self.resume_or_start();
-                eprintln!("Kemon agent started from tray menu");
-                self.refresh_status();
-                continue;
-            }
             if event.id == self.show_pairing_id {
                 self.open_pairing();
             }
             if event.id == self.confirm_pairing_id {
                 self.confirm_pairing();
+                self.refresh_status();
+            }
+            if event.id == self.setup_help_id {
+                // D1: the localhost Setup help page (available while Paused).
+                match self.servers.admin_url() {
+                    Some(url) => open_url(&format!("{}setup", url)),
+                    None => eprintln!("admin page unavailable; Setup help not opened"),
+                }
+            }
+            if event.id == self.request_input_id {
+                // Issue #25/Q29: re-request Wayland portal consent without
+                // restarting the agent process.
+                self.shared.request_input_permission_again();
+                eprintln!("re-requesting input permission from the tray menu");
+                self.refresh_status();
             }
             if event.id == self.paired_devices_id {
                 // FR-11: the live localhost page (list, rename, one-click
@@ -453,14 +548,11 @@ impl ApplicationHandler for Agent {
                     Some(url) => open_url(&url),
                     None => {
                         let snap = self.shared.tray_snapshot(now_ms());
-                        let html = tray::paired_devices_html(&snap.paired, snap.active_device_id.as_ref());
+                        let html =
+                            tray::paired_devices_html(&snap.paired, snap.active_device_id.as_ref());
                         open_html_page("kemon-paired-devices.html", &html, "paired devices");
                     }
                 }
-            }
-            if event.id == self.revoke_id {
-                self.shared.revoke();
-                eprintln!("Revoked Paired Devices; Sessions dropped; the Phone may pair again later");
             }
         }
 
@@ -490,9 +582,8 @@ fn main() {
     // because portal consent blocks on the user.
     #[cfg(windows)]
     {
-        *shared.injector.lock().unwrap() = Some(Arc::new(
-            injector::windows::SendInputInjector::new(),
-        ) as Arc<dyn InputInjector>);
+        *shared.injector.lock().unwrap() =
+            Some(Arc::new(injector::windows::SendInputInjector::new()) as Arc<dyn InputInjector>);
     }
     #[cfg(target_os = "linux")]
     {
@@ -507,42 +598,64 @@ fn main() {
         }
         let injector =
             injector::linux::LinuxInjector::from_session(session, &choice, &identity_dir);
-        *shared.injector.lock().unwrap() =
-            Some(Arc::new(injector) as Arc<dyn InputInjector>);
+        *shared.injector.lock().unwrap() = Some(Arc::new(injector) as Arc<dyn InputInjector>);
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        *shared.injector.lock().unwrap() = Some(Arc::new(
-            injector::windows::SendInputInjector::new(),
-        ) as Arc<dyn InputInjector>);
+        *shared.injector.lock().unwrap() =
+            Some(Arc::new(injector::windows::SendInputInjector::new()) as Arc<dyn InputInjector>);
     }
     {
         let pc_name = pc_name.clone();
-        shared.on_offer.lock().unwrap().push(Box::new(move |dialog: PairingDialog| {
-            let payload = QrPayload {
-                version: 1,
-                nonce: dialog.nonce,
-                value: dialog.value.clone(),
-                pc_fp: dialog.pc_fp,
-                host: lan_address(),
-                port,
-                name: pc_name.clone(),
-            };
-            show_pairing_dialog(&payload, &dialog.value, &dialog.display_name);
-        }));
+        shared
+            .on_offer
+            .lock()
+            .unwrap()
+            .push(Box::new(move |dialog: PairingDialog| {
+                let payload = QrPayload {
+                    version: 1,
+                    nonce: dialog.nonce,
+                    value: dialog.value.clone(),
+                    pc_fp: dialog.pc_fp,
+                    host: lan_address(),
+                    port,
+                    name: pc_name.clone(),
+                };
+                show_pairing_dialog(&payload, &dialog.value, &dialog.display_name);
+            }));
     }
-    shared.on_paired.lock().unwrap().push(Box::new(move |device| {
-        eprintln!(
-            "Paired Phone '{}' (Device Identity {})",
-            device.display_name,
-            device.device_id.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
-    }));
+    shared
+        .on_paired
+        .lock()
+        .unwrap()
+        .push(Box::new(move |device| {
+            eprintln!(
+                "Paired Phone '{}' (Device Identity {})",
+                device.display_name,
+                device
+                    .device_id
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            );
+        }));
+
+    // Issue #25 (Q32): the loopback status page's Pause/Resume control
+    // (GNOME launcher surface) reaches the tray loop through this channel,
+    // so it stops/starts the real servers exactly like the tray toggle.
+    let (pause_tx, pause_rx) = std::sync::mpsc::channel::<bool>();
+    shared
+        .on_pause_toggle
+        .lock()
+        .unwrap()
+        .push(Box::new(move |paused| {
+            let _ = pause_tx.send(paused);
+        }));
 
     let mut servers = Servers::blank();
     servers.start_all(&pc_name, port, &identity, &shared);
 
-    let mut agent = Agent::new(servers, shared, identity, pc_name, port);
+    let mut agent = Agent::new(servers, shared, identity, pc_name, port, pause_rx);
     event_loop
         .run_app(&mut agent)
         .expect("tray event loop failed");

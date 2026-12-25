@@ -1,4 +1,4 @@
-﻿//! FR-12 Wayland injection: the RemoteDesktop portal v2 (`ConnectToEIS`)
+//! FR-12 Wayland injection: the RemoteDesktop portal v2 (`ConnectToEIS`)
 //! with the pure-Rust `reis` EIS client (SPEC section 7, ADR-0003). The
 //! agent does not link C libei. Once the EIS connection is established,
 //! input goes exclusively through EIS; a denied or revoked consent is a
@@ -11,8 +11,8 @@
 
 use crate::injector::linux::{classify_eis_error, EisFailure};
 use crate::injector::linux_keys;
-use crate::injector::{InputEvent, InputInjector, MouseButton, SpecialKey};
 use crate::injector::Letter;
+use crate::injector::{InputEvent, InputInjector, MouseButton, SpecialKey};
 
 /// evdev button codes (`linux/input-event-codes.h`), which EI buttons use.
 pub const BTN_LEFT: u32 = 0x110;
@@ -135,7 +135,9 @@ pub enum DeviceLifecycle {
 /// was bound and immediately un-bound and never became usable (issue #13
 /// lab: keyboard injection works, touchpad movement does not).
 pub fn seat_bind_mask(capability_masks: impl IntoIterator<Item = u64>) -> u64 {
-    capability_masks.into_iter().fold(0u64, |mask, next| mask | next)
+    capability_masks
+        .into_iter()
+        .fold(0u64, |mask, next| mask | next)
 }
 
 /// The EI steps for one scroll event through the cross-event
@@ -147,7 +149,10 @@ pub fn plan_scroll(acc: &mut ScrollAccumulator, dy: i32) -> Vec<Step> {
     if notches == 0 {
         Vec::new()
     } else {
-        vec![Step::ScrollDiscrete { dx: 0, dy: (-notches * WHEEL_DELTA) as i32 }]
+        vec![Step::ScrollDiscrete {
+            dx: 0,
+            dy: (-notches * WHEEL_DELTA) as i32,
+        }]
     }
 }
 
@@ -183,7 +188,10 @@ pub fn plan(event: &InputEvent) -> Vec<Step> {
             if notches == 0 {
                 Vec::new()
             } else {
-                vec![Step::ScrollDiscrete { dx: 0, dy: (-notches * WHEEL_DELTA) as i32 }]
+                vec![Step::ScrollDiscrete {
+                    dx: 0,
+                    dy: (-notches * WHEEL_DELTA) as i32,
+                }]
             }
         }
         InputEvent::Key { key, down } => vec![Step::Key {
@@ -222,8 +230,14 @@ pub fn plan_text(
     let backspace = linux_keys::special_evdev(SpecialKey::Backspace);
     let mut out = Vec::new();
     for _ in 0..delete_before {
-        out.push(Step::Key { code: backspace, press: true });
-        out.push(Step::Key { code: backspace, press: false });
+        out.push(Step::Key {
+            code: backspace,
+            press: true,
+        });
+        out.push(Step::Key {
+            code: backspace,
+            press: false,
+        });
     }
     if has_text_interface {
         for chunk in text.chars().collect::<Vec<_>>().chunks(254) {
@@ -236,7 +250,8 @@ pub fn plan_text(
             out.push(Step::UntypeableChar);
             continue;
         };
-        let shift = needs_shift.then_some(linux_keys::modifier_evdev(crate::injector::Modifier::Shift));
+        let shift =
+            needs_shift.then_some(linux_keys::modifier_evdev(crate::injector::Modifier::Shift));
         out.push(Step::KeymapChar { shift, code });
         // The release is a bare key release: the worker releases the key
         // (and the shift prefix, if any) after the press, in the same frame.
@@ -252,9 +267,25 @@ pub fn plan_text(
 }
 
 /// The pending failure the tray reads: set by the worker when the portal
-/// session ends (denied/revoked/other); the agent is restarted to
-/// re-consent, which is the honest behaviour.
+/// session ends (denied/revoked/other). Issue #25 (Q29): the tray's
+/// "Request input permission again" re-consents in-process — the worker
+/// restarts its connect cycle — so no agent restart is needed; the
+/// restart behaviour remains the manual fallback (QR item 2 recovery).
 pub type FailureSlot = std::sync::Arc<std::sync::Mutex<Option<EisFailure>>>;
+
+/// Issue #25 (Q29): a re-consent request for the EIS worker. Sent by the
+/// tray's "Request input permission again" action while the worker is
+/// idle after a denial/revocation: the worker clears the failure and
+/// restarts `connect()` (a fresh portal session — consent is re-granted
+/// in the dialog, never silently resumed from a revoked token).
+#[cfg(target_os = "linux")]
+pub type ReconsentChannel = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+/// Build a fresh re-consent channel (Linux handle + worker ends).
+#[cfg(target_os = "linux")]
+pub fn reconsent_channel() -> ReconsentChannel {
+    std::sync::mpsc::channel()
+}
 
 /// The EIS injector handle behind the seam. `inject` queues only while the
 /// EIS connection is live; events arriving before consent completes are
@@ -266,6 +297,7 @@ pub type FailureSlot = std::sync::Arc<std::sync::Mutex<Option<EisFailure>>>;
 #[cfg(target_os = "linux")]
 pub struct EisInjector {
     sender: std::sync::mpsc::Sender<InputEvent>,
+    reconsent: std::sync::mpsc::Sender<()>,
     failure: FailureSlot,
     /// Set by the worker once the EIS handshake is done and devices are
     /// announced; until then `inject` drops events rather than queueing
@@ -285,16 +317,24 @@ impl EisInjector {
     #[cfg(target_os = "linux")]
     pub fn new(data_dir: &std::path::Path) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel::<InputEvent>();
+        let (reconsent_tx, reconsent_rx) = reconsent_channel();
         let failure: FailureSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
         let connected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_failure = failure.clone();
         let worker_connected = connected.clone();
         let dir = data_dir.to_path_buf();
         std::thread::spawn(move || {
-            worker::run(receiver, worker_failure, worker_connected, dir);
+            worker::run(
+                receiver,
+                reconsent_rx,
+                worker_failure,
+                worker_connected,
+                dir,
+            );
         });
         Self {
             sender,
+            reconsent: reconsent_tx,
             failure,
             connected,
         }
@@ -334,6 +374,23 @@ impl InputInjector for EisInjector {
 
     fn status_error(&self) -> Option<String> {
         self.failure().map(|failure| failure.tray_message())
+    }
+
+    fn request_permission_again(&self) {
+        // Issue #25 (Q29): hand the worker a re-consent request. The
+        // worker thread is the only place the portal lives; the tray
+        // never blocks on the dialog. If the worker is busy in a live
+        // session the request is consumed at its next idle point (and
+        // harmlessly restarts a healthy connect — the dialog only
+        // re-prompts when consent was actually lost).
+        #[cfg(target_os = "linux")]
+        {
+            let _ = self.reconsent.send(());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // No portal off Linux: nothing to re-request.
+        }
     }
 }
 
@@ -424,11 +481,7 @@ mod worker {
             let mut found: Option<(u32, bool)> = None;
             for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
                 for level in 0..=1u32 {
-                    let syms = keymap.key_get_syms_by_level(
-                        xkb::Keycode::new(raw),
-                        0,
-                        level,
-                    );
+                    let syms = keymap.key_get_syms_by_level(xkb::Keycode::new(raw), 0, level);
                     if syms.contains(&keysym) {
                         found = Some((raw.saturating_sub(8), level == 1));
                         break;
@@ -545,7 +598,10 @@ mod worker {
                     }
                 }
                 ei::Event::Keyboard(keyboard, request) => {
-                    if let ei::keyboard::Event::Keymap { keymap: fd, size, .. } = request {
+                    if let ei::keyboard::Event::Keymap {
+                        keymap: fd, size, ..
+                    } = request
+                    {
                         for data in self.devices.values_mut() {
                             if data.interface::<ei::Keyboard>() == Some(keyboard.clone()) {
                                 data.load_keymap(fd, size);
@@ -618,17 +674,27 @@ mod worker {
 
         fn emit(&mut self, event: &InputEvent, context: &ei::Context) -> Result<(), EisFailure> {
             match event {
-                InputEvent::Text { text, delete_before } => {
-                    self.emit_text(text, *delete_before, context)
-                }
-                InputEvent::Key { .. } | InputEvent::Modifier { .. } | InputEvent::Letter { .. } => {
+                InputEvent::Text {
+                    text,
+                    delete_before,
+                } => self.emit_text(text, *delete_before, context),
+                InputEvent::Key { .. }
+                | InputEvent::Modifier { .. }
+                | InputEvent::Letter { .. } => {
                     let Some((device, keyboard)) = self.first_device_with::<ei::Keyboard>() else {
                         return Ok(());
                     };
                     self.begin_emulating(&device);
                     for step in plan(event) {
                         if let Step::Key { code, press } = step {
-                            keyboard.key(code, if press { KeyState::Press } else { KeyState::Released });
+                            keyboard.key(
+                                code,
+                                if press {
+                                    KeyState::Press
+                                } else {
+                                    KeyState::Released
+                                },
+                            );
                         }
                     }
                     self.frame(&device, context)?;
@@ -677,7 +743,11 @@ mod worker {
                                 if let Some(button) = &button {
                                     button.button(
                                         code,
-                                        if press { ButtonState::Press } else { ButtonState::Released },
+                                        if press {
+                                            ButtonState::Press
+                                        } else {
+                                            ButtonState::Released
+                                        },
                                     );
                                 }
                             }
@@ -733,7 +803,14 @@ mod worker {
                         }
                     }
                     Step::Key { code, press } => {
-                        keyboard.key(*code, if *press { KeyState::Press } else { KeyState::Released });
+                        keyboard.key(
+                            *code,
+                            if *press {
+                                KeyState::Press
+                            } else {
+                                KeyState::Released
+                            },
+                        );
                     }
                     Step::KeymapChar { shift, code } => {
                         // Press shift (when needed) + key; the matching
@@ -781,7 +858,10 @@ mod worker {
         session: Session<RemoteDesktop>,
     }
 
-    async fn connect(data_dir: &std::path::Path, failure: &FailureSlot) -> Result<Connected, EisFailure> {
+    async fn connect(
+        data_dir: &std::path::Path,
+        failure: &FailureSlot,
+    ) -> Result<Connected, EisFailure> {
         let portal = RemoteDesktop::new().await.map_err(|error| {
             let kind = ashpd_kind(&error);
             set_failure(failure, kind, &format!("RemoteDesktop::new: {error}"));
@@ -840,7 +920,11 @@ mod worker {
             })?;
         let selected = start_request.response().map_err(|error| {
             let kind = ashpd_kind(&error);
-            set_failure(failure, kind, &format!("Start response (consent dialog): {error}"));
+            set_failure(
+                failure,
+                kind,
+                &format!("Start response (consent dialog): {error}"),
+            );
             kind
         })?;
         if let Some(token) = selected.restore_token() {
@@ -863,23 +947,37 @@ mod worker {
             })?;
         let stream = UnixStream::from(fd);
         let context = ei::Context::new(stream).map_err(|error| {
-            set_failure(failure, EisFailure::Other, &format!("ei::Context::new: {error}"));
+            set_failure(
+                failure,
+                EisFailure::Other,
+                &format!("ei::Context::new: {error}"),
+            );
             EisFailure::Other
         })?;
         let mut events = EiEventStream::new(context.clone()).map_err(|error| {
-            set_failure(failure, EisFailure::Other, &format!("EiEventStream::new: {error}"));
+            set_failure(
+                failure,
+                EisFailure::Other,
+                &format!("EiEventStream::new: {error}"),
+            );
             EisFailure::Other
         })?;
         let HandshakeResp {
-            connection,
-            serial,
-            ..
-        } = ei_handshake(&mut events, "kemon-agent", ei::handshake::ContextType::Sender)
-            .await
-            .map_err(|error| {
-                set_failure(failure, EisFailure::Other, &format!("EI handshake: {error}"));
-                EisFailure::Other
-            })?;
+            connection, serial, ..
+        } = ei_handshake(
+            &mut events,
+            "kemon-agent",
+            ei::handshake::ContextType::Sender,
+        )
+        .await
+        .map_err(|error| {
+            set_failure(
+                failure,
+                EisFailure::Other,
+                &format!("EI handshake: {error}"),
+            );
+            EisFailure::Other
+        })?;
         let _ = connection;
         context.flush().map_err(|error| {
             set_failure(failure, EisFailure::Other, &format!("EIS flush: {error}"));
@@ -897,7 +995,11 @@ mod worker {
     /// Drain queued agent events without blocking, batching a burst into
     /// as few frames as the plan allows. Returns false when the channel
     /// closed (the agent is shutting down).
-    fn drain(receiver: &Receiver<InputEvent>, state: &mut State, context: &ei::Context) -> Result<bool, EisFailure> {
+    fn drain(
+        receiver: &Receiver<InputEvent>,
+        state: &mut State,
+        context: &ei::Context,
+    ) -> Result<bool, EisFailure> {
         let mut batch: Vec<InputEvent> = Vec::new();
         loop {
             match receiver.try_recv() {
@@ -920,87 +1022,126 @@ mod worker {
         Ok(true)
     }
 
+    /// Run connect cycles until the agent drops the event channel.
+    /// Issue #25 (Q29): after a failed cycle (denied/revoked), the worker
+    /// **waits** instead of exiting — the tray's "Request input permission
+    /// again" sends on `reconsent`, which clears the failure and starts a
+    /// fresh `connect()` (the dialog re-prompts; consent is re-granted by
+    /// the user, never silently resumed). The agent process never
+    /// restarts for this (AC3).
     pub fn run(
         receiver: Receiver<InputEvent>,
+        reconsent: std::sync::mpsc::Receiver<()>,
         failure: FailureSlot,
         connected_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
         data_dir: std::path::PathBuf,
     ) {
-        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
             Ok(runtime) => runtime,
             Err(error) => {
-                set_failure(&failure, EisFailure::Other, &format!("tokio runtime: {error}"));
+                set_failure(
+                    &failure,
+                    EisFailure::Other,
+                    &format!("tokio runtime: {error}"),
+                );
                 return;
             }
         };
-        let result = runtime.block_on(async {
-            let mut connected = connect(&data_dir, &failure).await?;
-            // Revocation via the portal Session.Closed signal (selecting on
-            // it alongside the EIS stream, so a lingering EIS socket cannot
-            // hide a revoked consent).
-            let mut closed = connected.session.receive_closed().await.map_err(|error| {
-                let kind = ashpd_kind(&error);
-                set_failure(&failure, kind, &format!("Session.ReceiveClosed: {error}"));
-                kind
-            })?;
-            // From here `inject()` queues: the handshake is done, and
-            // events sent during the consent wait were already discarded.
-            connected_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-            loop {
-                tokio::select! {
-                    _closed = closed.next() => {
-                        // Portal session closed: consent revoked (or the
-                        // session ended for another reason).
-                        return Err(EisFailure::Revoked);
-                    }
-                    message = connected.events.next() => match message {
-                        Some(Ok(PendingRequestResult::Request(event))) => {
-                            connected.state.handle_event(event)?;
-                            connected.context.flush().map_err(|error| {
-                                eprintln!("EIS flush failed: {error}");
-                                EisFailure::Other
-                            })?;
-                        }
-                        Some(Ok(PendingRequestResult::ParseError(message))) => {
-                            eprintln!("EI parse error: {message}");
-                            return Err(EisFailure::Other);
-                        }
-                        Some(Ok(PendingRequestResult::InvalidObject(id))) => {
-                            eprintln!("Ignoring event for invalid EI object {id}");
-                        }
-                        Some(Err(error)) => {
-                            return Err(classify_eis_error(&error.to_string()));
-                        }
-                        None => {
-                            // EIS EOF: consent revoked, compositor
-                            // restarted, or the session ended.
+        loop {
+            // Every cycle (including the first and every re-consent)
+            // starts by clearing the previous failure: a fresh attempt
+            // is not an error until it actually fails.
+            *failure.lock().unwrap() = None;
+            connected_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+            let result = runtime.block_on(async {
+                let mut connected = connect(&data_dir, &failure).await?;
+                // Revocation via the portal Session.Closed signal (selecting on
+                // it alongside the EIS stream, so a lingering EIS socket cannot
+                // hide a revoked consent).
+                let mut closed = connected.session.receive_closed().await.map_err(|error| {
+                    let kind = ashpd_kind(&error);
+                    set_failure(&failure, kind, &format!("Session.ReceiveClosed: {error}"));
+                    kind
+                })?;
+                // From here `inject()` queues: the handshake is done, and
+                // events sent during the consent wait were already discarded.
+                connected_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                loop {
+                    tokio::select! {
+                        _closed = closed.next() => {
+                            // Portal session closed: consent revoked (or the
+                            // session ended for another reason).
                             return Err(EisFailure::Revoked);
                         }
-                    },
-                    _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                        message = connected.events.next() => match message {
+                            Some(Ok(PendingRequestResult::Request(event))) => {
+                                connected.state.handle_event(event)?;
+                                connected.context.flush().map_err(|error| {
+                                    eprintln!("EIS flush failed: {error}");
+                                    EisFailure::Other
+                                })?;
+                            }
+                            Some(Ok(PendingRequestResult::ParseError(message))) => {
+                                eprintln!("EI parse error: {message}");
+                                return Err(EisFailure::Other);
+                            }
+                            Some(Ok(PendingRequestResult::InvalidObject(id))) => {
+                                eprintln!("Ignoring event for invalid EI object {id}");
+                            }
+                            Some(Err(error)) => {
+                                return Err(classify_eis_error(&error.to_string()));
+                            }
+                            None => {
+                                // EIS EOF: consent revoked, compositor
+                                // restarted, or the session ended.
+                                return Err(EisFailure::Revoked);
+                            }
+                        },
+                        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                    if !drain(&receiver, &mut connected.state, &connected.context)? {
+                        connected.state.end_all_emulating();
+                        return Ok(());
+                    }
                 }
-                if !drain(&receiver, &mut connected.state, &connected.context)? {
-                    connected.state.end_all_emulating();
-                    return Ok(());
+            });
+            match result {
+                Ok(()) => {
+                    // The agent dropped the event channel (shutdown):
+                    // stop the worker for good.
+                    return;
+                }
+                Err(kind) => {
+                    // A revoked/denied consent invalidates the persisted token:
+                    // clear it so the next connect re-prompts instead of silently
+                    // reusing a dead single-use token.
+                    if matches!(kind, EisFailure::Denied | EisFailure::Revoked) {
+                        crate::injector::linux::clear_token(&data_dir);
+                    }
+                    // Consent loss (denied/revoked/other) is a clear tray error
+                    // and never falls back (ADR-0003). The one sanctioned
+                    // fallback -- a too-old portal with the user's uinput
+                    // opt-in -- is applied by `LinuxInjector`, which owns the
+                    // injector slot and can swap backends there.
+                    set_failure(&failure, kind, "EIS session ended");
                 }
             }
-        });
-        match result {
-            Ok(()) => {}
-            Err(kind) => {
-                // A revoked/denied consent invalidates the persisted token:
-                // clear it so the next start re-prompts instead of silently
-                // reusing a dead single-use token.
-                if matches!(kind, EisFailure::Denied | EisFailure::Revoked) {
-                    crate::injector::linux::clear_token(&data_dir);
+            // Wait for the tray's re-consent request (issue #25/Q29) or
+            // shutdown (both channels close when the injector is dropped).
+            // `recv` blocks this worker thread only — the tray, servers and
+            // event queue are unaffected while consent is outstanding.
+            match reconsent.recv() {
+                Ok(()) => {
+                    eprintln!("re-requesting Wayland input permission (tray action)");
                 }
-                // Consent loss (denied/revoked/other) is a clear tray error
-                // and never falls back (ADR-0003). The one sanctioned
-                // fallback -- a too-old portal with the user's uinput
-                // opt-in -- is applied by `LinuxInjector`, which owns the
-                // injector slot and can swap backends there.
-                set_failure(&failure, kind, "EIS session ended");
+                Err(_) => return,
             }
+            // Drain any further requests queued while we waited: one
+            // fresh connect answers all of them.
+            while reconsent.try_recv().is_ok() {}
         }
     }
 }
@@ -1016,14 +1157,29 @@ mod tests {
             plan(&InputEvent::MoveRelative { dx: 3, dy: -2 }),
             vec![Step::MotionRelative { dx: 3.0, dy: -2.0 }]
         );
-        assert_eq!(plan(&InputEvent::MoveRelative { dx: 0, dy: 0 }), Vec::<Step>::new());
         assert_eq!(
-            plan(&InputEvent::Button { button: MouseButton::Left, down: true }),
-            vec![Step::Button { code: BTN_LEFT, press: true }]
+            plan(&InputEvent::MoveRelative { dx: 0, dy: 0 }),
+            Vec::<Step>::new()
         );
         assert_eq!(
-            plan(&InputEvent::Button { button: MouseButton::Right, down: false }),
-            vec![Step::Button { code: BTN_RIGHT, press: false }]
+            plan(&InputEvent::Button {
+                button: MouseButton::Left,
+                down: true
+            }),
+            vec![Step::Button {
+                code: BTN_LEFT,
+                press: true
+            }]
+        );
+        assert_eq!(
+            plan(&InputEvent::Button {
+                button: MouseButton::Right,
+                down: false
+            }),
+            vec![Step::Button {
+                code: BTN_RIGHT,
+                press: false
+            }]
         );
     }
 
@@ -1081,7 +1237,11 @@ mod tests {
         // before any step fires in the new direction.
         assert_eq!(plan_scroll(&mut acc, -24), Vec::<Step>::new());
         assert_eq!(acc.remainder(), 0);
-        assert_eq!(plan_scroll(&mut acc, -96), Vec::<Step>::new(), "still sub-notch");
+        assert_eq!(
+            plan_scroll(&mut acc, -96),
+            Vec::<Step>::new(),
+            "still sub-notch"
+        );
         assert_eq!(
             plan_scroll(&mut acc, -24),
             vec![Step::ScrollDiscrete { dx: 0, dy: 120 }],
@@ -1112,7 +1272,11 @@ mod tests {
             total += 7;
         }
         assert_eq!(total, 14_000);
-        assert_eq!(-emitted, (total / WHEEL_DELTA) * WHEEL_DELTA, "every whole notch emitted");
+        assert_eq!(
+            -emitted,
+            (total / WHEEL_DELTA) * WHEEL_DELTA,
+            "every whole notch emitted"
+        );
         assert_eq!(acc.remainder(), total % WHEEL_DELTA);
         assert_eq!(acc.remainder(), 80);
     }
@@ -1120,16 +1284,34 @@ mod tests {
     #[test]
     fn keys_modifiers_and_letters_plan_to_evdev_key_steps() {
         assert_eq!(
-            plan(&InputEvent::Key { key: SpecialKey::Escape, down: true }),
-            vec![Step::Key { code: 1, press: true }]
+            plan(&InputEvent::Key {
+                key: SpecialKey::Escape,
+                down: true
+            }),
+            vec![Step::Key {
+                code: 1,
+                press: true
+            }]
         );
         assert_eq!(
-            plan(&InputEvent::Modifier { modifier: Modifier::Ctrl, down: false }),
-            vec![Step::Key { code: 29, press: false }]
+            plan(&InputEvent::Modifier {
+                modifier: Modifier::Ctrl,
+                down: false
+            }),
+            vec![Step::Key {
+                code: 29,
+                press: false
+            }]
         );
         assert_eq!(
-            plan(&InputEvent::Letter { letter: Letter::from_char('c').unwrap(), down: true }),
-            vec![Step::Key { code: 46, press: true }]
+            plan(&InputEvent::Letter {
+                letter: Letter::from_char('c').unwrap(),
+                down: true
+            }),
+            vec![Step::Key {
+                code: 46,
+                press: true
+            }]
         );
     }
 
@@ -1139,8 +1321,14 @@ mod tests {
         assert_eq!(
             steps,
             vec![
-                Step::Key { code: linux_keys::special_evdev(SpecialKey::Backspace), press: true },
-                Step::Key { code: linux_keys::special_evdev(SpecialKey::Backspace), press: false },
+                Step::Key {
+                    code: linux_keys::special_evdev(SpecialKey::Backspace),
+                    press: true
+                },
+                Step::Key {
+                    code: linux_keys::special_evdev(SpecialKey::Backspace),
+                    press: false
+                },
                 Step::TextUtf8("hÃ©llo".into()),
             ]
         );
@@ -1164,11 +1352,26 @@ mod tests {
         assert_eq!(
             steps,
             vec![
-                Step::KeymapChar { shift: None, code: 30 },
-                Step::Key { code: 30, press: false },
-                Step::KeymapChar { shift: Some(42), code: 30 },
-                Step::Key { code: 30, press: false },
-                Step::Key { code: 42, press: false },
+                Step::KeymapChar {
+                    shift: None,
+                    code: 30
+                },
+                Step::Key {
+                    code: 30,
+                    press: false
+                },
+                Step::KeymapChar {
+                    shift: Some(42),
+                    code: 30
+                },
+                Step::Key {
+                    code: 30,
+                    press: false
+                },
+                Step::Key {
+                    code: 42,
+                    press: false
+                },
                 Step::UntypeableChar,
             ]
         );
@@ -1193,7 +1396,11 @@ mod tests {
         assert_eq!(seat_bind_mask([]), 0, "no capabilities, no bind");
         assert_eq!(seat_bind_mask([0x1]), 0x1);
         assert_eq!(seat_bind_mask([0x1, 0x4]), 0x5, "pointer + keyboard");
-        assert_eq!(seat_bind_mask([0x1, 0x4, 0x8]), 0xd, "pointer + keyboard + touchscreen");
+        assert_eq!(
+            seat_bind_mask([0x1, 0x4, 0x8]),
+            0xd,
+            "pointer + keyboard + touchscreen"
+        );
         assert_eq!(
             seat_bind_mask([0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40]),
             0x7f,

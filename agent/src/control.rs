@@ -440,6 +440,47 @@ pub struct PairingDialog {
     pub pc_fp: [u8; 32],
 }
 
+/// Issue #25 (D3): which phase of the live Pairing Attempt the pairing
+/// page shows. Derived fresh from the attempt + view on every read, so
+/// the page can never disagree with the handshake about the state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingPhase {
+    /// No attempt is open (never opened, completed, or cancelled).
+    NoAttempt,
+    /// An attempt is open but no Phone has said hello yet: D3 shows
+    /// waiting-for-Phone with the PC IP:port.
+    WaitingForPhone,
+    /// Hello seen: D3 shows the Phone Display Name, the six-digit value,
+    /// the QR and the countdown; the submission is still outstanding.
+    AwaitingSubmission,
+    /// The verified submission awaits the one PC confirmation: D3 shows
+    /// "awaiting" and the tray/GNOME Confirm action is enabled.
+    AwaitingConfirmation,
+    /// The PC has confirmed; the Phone is finishing. D3 shows "done".
+    Confirmed,
+    /// The attempt expired (the page stays open with **New code**).
+    Expired,
+}
+
+/// The D3 page's read model for one Pairing Attempt (issue #25).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingView {
+    pub phase: PairingPhase,
+    /// The Phone's Display Name from `hello` (untrusted text; escaped by
+    /// the page). `None` before hello.
+    pub display_name: Option<String>,
+    /// The six-digit Verification Value once hello binds it to this
+    /// Phone's certificate. `None` before hello.
+    pub value: Option<String>,
+    /// Milliseconds until the attempt expires (the hello-anchored 120 s
+    /// clock from #23), saturation-clamped at 0. `None` with no attempt.
+    pub expires_in_ms: Option<u128>,
+    /// The raw nonce + Phone fingerprint the D3 QR needs (same value as
+    /// the dialog). `None` before hello.
+    pub nonce: Option<[u8; 16]>,
+    pub phone_fp: Option<[u8; 32]>,
+}
+
 impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shared")
@@ -458,11 +499,26 @@ pub struct Shared {
     pub session: Mutex<SingleSession>,
     data_dir: std::path::PathBuf,
     /// Set only once the dialog with the Display Name and Verification Value
-    /// has been shown; the PC confirmation cannot precede it.
+    /// has been shown; kept for the dialog flow (the confirmation gate is
+    /// the verified submission now, issue #25/Q10).
     pub dialog_shown: Mutex<bool>,
+    /// Issue #25 (D3): the pairing page's view of the live attempt — the
+    /// Phone's Display Name/value/nonce from `hello`, so the page can
+    /// render the QR and countdown without the attempt type holding
+    /// Phone-supplied data. Cleared when the attempt opens, completes or
+    /// is cancelled; the phase/countdown always come fresh from the
+    /// attempt itself (see [`Shared::pairing_state`]). The Phone fingerprint
+    /// rides along so the D3 page can build the QR payload.
+    pub pairing_view: Mutex<Option<(PairingDialog, [u8; 32])>>,
     pub pc_fp: [u8; 32],
     pub on_offer: Mutex<Vec<Box<dyn Fn(PairingDialog) + Send + Sync>>>,
     pub on_paired: Mutex<Vec<Box<dyn Fn(PairedDevice) + Send + Sync>>>,
+    /// Issue #25 (Q32): invoked by the loopback status page's Pause/Resume
+    /// control so it stops/starts the real servers exactly like the tray
+    /// toggle (registered in `main` with the `Servers` handle). With no
+    /// hook registered (tests), [`Shared::toggle_pause`] just flips the
+    /// paused flag.
+    pub on_pause_toggle: Mutex<Vec<Box<dyn Fn(bool) + Send + Sync>>>,
     pub injector_calls: Mutex<usize>,
     /// The platform injection seam (FR-05). Registered once at startup;
     /// tests install a [`crate::injector::RecordingInjector`].
@@ -486,9 +542,11 @@ impl Shared {
             session: Mutex::new(SingleSession::default()),
             data_dir,
             dialog_shown: Mutex::new(false),
+            pairing_view: Mutex::new(None),
             pc_fp,
             on_offer: Mutex::new(Vec::new()),
             on_paired: Mutex::new(Vec::new()),
+            on_pause_toggle: Mutex::new(Vec::new()),
             injector_calls: Mutex::new(0),
             injector: Mutex::new(None),
             injector_error_msg: Mutex::new(None),
@@ -515,6 +573,44 @@ impl Shared {
         self.paused.load(Ordering::Relaxed)
     }
 
+    /// Issue #25 (Q32): flip Pause/Resume for the loopback status page.
+    /// Routes through the registered hook when `main` installed one (it
+    /// stops/starts the real servers like the tray does); otherwise just
+    /// flips the flag the protocol layer already gates on.
+    pub fn toggle_pause(&self) {
+        let target = !self.is_paused();
+        let hooks = self.on_pause_toggle.lock().unwrap();
+        if hooks.is_empty() {
+            drop(hooks);
+            self.set_paused(target);
+            return;
+        }
+        for hook in hooks.iter() {
+            hook(target);
+        }
+    }
+
+    /// Issue #25 (Q33): end the live Pairing Attempt for good — the code
+    /// is unusable afterwards and any pending confirmation cannot succeed.
+    /// Used by the Phone `cancel` message and the D3 Cancel button/beacon.
+    pub fn cancel_attempt(&self) {
+        *self.attempt.lock().unwrap() = None;
+        *self.pairing_view.lock().unwrap() = None;
+        *self.dialog_shown.lock().unwrap() = false;
+    }
+
+    /// Issue #25 (Q10): true while a locally-verified Phone submission
+    /// awaits the one PC confirmation — the single gate shared by the
+    /// tray item, the GNOME status page, and the D3 confirmation state.
+    /// Expired attempts never count, so the gate re-disables on expiry.
+    pub fn awaiting_confirmation(&self, now_ms: u128) -> bool {
+        self.attempt
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|attempt| attempt.awaiting_confirmation() && !attempt.is_expired(now_ms))
+    }
+
     /// One consistent snapshot for the tray status derivation (FR-10).
     /// Lock order is attempt → session → paired, everywhere.
     pub fn tray_snapshot(&self, now_ms: u128) -> crate::tray::TraySnapshot {
@@ -537,6 +633,7 @@ impl Shared {
             active_device_id,
             paired,
             injector_error: self.injector_error(),
+            awaiting_confirmation: self.awaiting_confirmation(now_ms),
         }
     }
 
@@ -545,26 +642,85 @@ impl Shared {
     /// own state on consent loss). Cheap and lock-order-safe: the injector
     /// lock is taken only here and in `inject`, never nested inside
     /// another lock.
+    /// The agent data dir (identity + paired devices live here too).
+    /// Issue #25 (Q32): the loopback admin server publishes its URL here
+    /// for the GNOME launcher.
+    pub fn admin_url_dir(&self) -> std::path::PathBuf {
+        self.data_dir.clone()
+    }
+
     pub fn injector_error(&self) -> Option<String> {
         let guard = self.injector.lock().unwrap();
-        guard
-            .as_ref()
-            .and_then(|injector| injector.status_error())
+        guard.as_ref().and_then(|injector| injector.status_error())
     }
 
     /// Called by the tray's explicit "Show pairing code" action only.
     pub fn open_attempt(&self, now_ms: u128, nonce: [u8; 16]) -> PairingAttempt {
         let attempt = PairingAttempt::open(now_ms, nonce);
         *self.dialog_shown.lock().unwrap() = false;
+        *self.pairing_view.lock().unwrap() = None;
         *self.attempt.lock().unwrap() = Some(attempt.clone());
         attempt
     }
 
-    /// Called by the tray's single explicit "Confirm pairing" action.
-    pub fn pc_confirm(&self, now_ms: u128) -> bool {
-        if !*self.dialog_shown.lock().unwrap() {
-            return false;
+    /// Issue #25 (D3): the pairing page's read model for the live attempt.
+    /// Phase and countdown are derived fresh from the attempt (never
+    /// stored), so the page cannot disagree with the handshake; the
+    /// Display Name/value/QR inputs come from the hello-time view slot.
+    /// An expired attempt lingers as [`PairingPhase::Expired`] so D3 can
+    /// offer **New code** instead of vanishing.
+    pub fn pairing_state(&self, now_ms: u128) -> PairingView {
+        let attempt = self.attempt.lock().unwrap();
+        let Some(attempt) = attempt.as_ref() else {
+            return PairingView {
+                phase: PairingPhase::NoAttempt,
+                display_name: None,
+                value: None,
+                expires_in_ms: None,
+                nonce: None,
+                phone_fp: None,
+            };
+        };
+        let view = self.pairing_view.lock().unwrap().clone();
+        let expires_in_ms = Some(attempt.expires_at_ms().saturating_sub(now_ms));
+        let (dialog, phone_fp) = match &view {
+            Some((dialog, phone_fp)) => (Some(dialog.clone()), Some(*phone_fp)),
+            None => (None, None),
+        };
+        if attempt.is_expired(now_ms) {
+            return PairingView {
+                phase: PairingPhase::Expired,
+                display_name: dialog.as_ref().map(|v| v.display_name.clone()),
+                value: dialog.as_ref().map(|v| v.value.clone()),
+                expires_in_ms,
+                nonce: dialog.as_ref().map(|v| v.nonce),
+                phone_fp,
+            };
         }
+        let phase = if !attempt.hello_seen() {
+            PairingPhase::WaitingForPhone
+        } else if attempt.is_pc_confirmed() {
+            PairingPhase::Confirmed
+        } else if attempt.awaiting_confirmation() {
+            PairingPhase::AwaitingConfirmation
+        } else {
+            PairingPhase::AwaitingSubmission
+        };
+        PairingView {
+            phase,
+            display_name: dialog.as_ref().map(|v| v.display_name.clone()),
+            value: dialog.as_ref().map(|v| v.value.clone()),
+            expires_in_ms,
+            nonce: dialog.as_ref().map(|v| v.nonce),
+            phone_fp,
+        }
+    }
+
+    /// Called by the tray's single explicit "Confirm pairing" action.
+    /// Issue #25 (Q10): gated on the verified submission awaiting it (see
+    /// [`PairingAttempt::pc_confirm`]), not on the dialog having been
+    /// shown — the dialog is presentation; the submission is the fact.
+    pub fn pc_confirm(&self, now_ms: u128) -> bool {
         match self.attempt.lock().unwrap().as_mut() {
             Some(attempt) => attempt.pc_confirm(now_ms),
             None => false,
@@ -682,7 +838,9 @@ impl Shared {
     /// renamed entry, or `None` when no such Paired Device exists.
     pub fn rename_device(&self, device_id: &[u8; 32], display_name: &str) -> Option<PairedDevice> {
         let mut paired = self.paired.lock().unwrap();
-        let device = paired.iter_mut().find(|device| &device.device_id == device_id)?;
+        let device = paired
+            .iter_mut()
+            .find(|device| &device.device_id == device_id)?;
         device.display_name = display_name.to_owned();
         let renamed = device.clone();
         save_paired(&self.data_dir, &paired);
@@ -694,6 +852,17 @@ impl Shared {
         paired.retain(|existing| existing.device_id != device.device_id);
         paired.push(device);
         save_paired(&self.data_dir, &paired);
+    }
+
+    /// Issue #25 (Q29/D2): the tray's "Request input permission again"
+    /// action — re-request portal consent in-process (no agent restart).
+    /// Delegates to the registered injector; a no-op without one.
+    pub fn request_input_permission_again(&self) {
+        if let Some(injector) = self.injector.lock().unwrap().as_ref() {
+            injector.request_permission_again();
+        } else {
+            eprintln!("input permission re-requested, but no injector is registered");
+        }
     }
 
     /// Forward one accepted event to the platform injector, if registered.
@@ -711,13 +880,22 @@ impl Shared {
     pub fn release_held(&self, released: Vec<u32>) {
         for id in released {
             if let Some(button) = MouseButton::from_id(id) {
-                self.inject(InputEvent::Button { button, down: false });
+                self.inject(InputEvent::Button {
+                    button,
+                    down: false,
+                });
             } else if let Some(key) = SpecialKey::from_id(id) {
                 self.inject(InputEvent::Key { key, down: false });
             } else if let Some(modifier) = Modifier::from_id(id) {
-                self.inject(InputEvent::Modifier { modifier, down: false });
+                self.inject(InputEvent::Modifier {
+                    modifier,
+                    down: false,
+                });
             } else if let Some(letter) = Letter::from_id(id) {
-                self.inject(InputEvent::Letter { letter, down: false });
+                self.inject(InputEvent::Letter {
+                    letter,
+                    down: false,
+                });
             }
         }
     }
@@ -800,7 +978,12 @@ fn phone_fingerprint(session: &ConnectionState) -> Option<[u8; 32]> {
 }
 
 /// The pure message seam. `now_ms` is injected so expiry is deterministic.
-pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u128, line: &str) -> Vec<Outbound> {
+pub fn handle_message(
+    shared: &Shared,
+    session: &mut ConnectionState,
+    now_ms: u128,
+    line: &str,
+) -> Vec<Outbound> {
     let message: Inbound = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(_) => return error("bad-message"),
@@ -832,8 +1015,11 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 .unwrap()
                 .as_ref()
                 .is_some_and(|attempt| attempt.is_open() && !attempt.is_expired(now_ms));
-            if channel_gate(MessageKind::Pairing, shared.has_paired_device(), attempt_open)
-                != ChannelGate::Pairing
+            if channel_gate(
+                MessageKind::Pairing,
+                shared.has_paired_device(),
+                attempt_open,
+            ) != ChannelGate::Pairing
             {
                 return error("no-open-attempt");
             }
@@ -865,6 +1051,7 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             for callback in shared.on_offer.lock().unwrap().iter() {
                 callback(dialog.clone());
             }
+            *shared.pairing_view.lock().unwrap() = Some((dialog, phone_fp));
             *shared.dialog_shown.lock().unwrap() = true;
             session.phone_cert_der = Some(cert_der);
             session.phone_fp = Some(phone_fp);
@@ -954,6 +1141,7 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 callback(device.clone());
             }
             *shared.attempt.lock().unwrap() = None;
+            *shared.pairing_view.lock().unwrap() = None;
             vec![Outbound::Success {
                 v: PROTOCOL_VERSION,
                 device_id: hex(&phone_fp),
@@ -1040,8 +1228,7 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
                 // instance is defunct; if it somehow resumed it would only
                 // preempt itself.
                 None => {
-                    let paired = phone_fingerprint(session)
-                        .is_some_and(|fp| shared.is_paired(&fp));
+                    let paired = phone_fingerprint(session).is_some_and(|fp| shared.is_paired(&fp));
                     if session.token.is_none() {
                         error("no-session")
                     } else if paired {
@@ -1096,7 +1283,7 @@ pub fn handle_message(shared: &Shared, session: &mut ConnectionState, now_ms: u1
             if session.phone_fp.is_none() {
                 return error("hello-required");
             }
-            *shared.attempt.lock().unwrap() = None;
+            shared.cancel_attempt();
             vec![]
         }
         Inbound::Input { payload, .. } => {
@@ -1398,11 +1585,7 @@ pub struct ControlServer {
 
 impl ControlServer {
     /// Start listening on `port`. The thread exits when `stop()` is called.
-    pub fn start(
-        port: u16,
-        identity: Identity,
-        shared: Arc<Shared>,
-    ) -> Result<Self, ControlError> {
+    pub fn start(port: u16, identity: Identity, shared: Arc<Shared>) -> Result<Self, ControlError> {
         Self::start_with_poll_interval(port, identity, shared, READ_POLL_INTERVAL)
     }
 
@@ -1615,8 +1798,7 @@ fn serve_connection(
                 }
                 Err(error) => return Err(ControlError::Io(error)),
             }
-            conn.process_new_packets()
-                .map_err(ControlError::Tls)?;
+            conn.process_new_packets().map_err(ControlError::Tls)?;
         }
 
         loop {
@@ -1684,7 +1866,11 @@ mod tests {
 
         *shared.injector.lock().unwrap() =
             Some(Arc::new(RecordingInjector::new()) as Arc<dyn InputInjector>);
-        assert_eq!(shared.injector_error(), None, "a healthy injector reports no error");
+        assert_eq!(
+            shared.injector_error(),
+            None,
+            "a healthy injector reports no error"
+        );
 
         *shared.injector.lock().unwrap() =
             Some(Arc::new(FailingInjector) as Arc<dyn InputInjector>);
@@ -1794,19 +1980,31 @@ mod tests {
     }
 
     fn confirm() -> String {
-        serde_json::to_string(&Inbound::Confirm { v: PROTOCOL_VERSION }).unwrap()
+        serde_json::to_string(&Inbound::Confirm {
+            v: PROTOCOL_VERSION,
+        })
+        .unwrap()
     }
 
     fn resume() -> String {
-        serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap()
+        serde_json::to_string(&Inbound::Resume {
+            v: PROTOCOL_VERSION,
+        })
+        .unwrap()
     }
 
     fn heartbeat() -> String {
-        serde_json::to_string(&Inbound::Heartbeat { v: PROTOCOL_VERSION }).unwrap()
+        serde_json::to_string(&Inbound::Heartbeat {
+            v: PROTOCOL_VERSION,
+        })
+        .unwrap()
     }
 
     fn revoke_msg() -> String {
-        serde_json::to_string(&Inbound::Revoke { v: PROTOCOL_VERSION }).unwrap()
+        serde_json::to_string(&Inbound::Revoke {
+            v: PROTOCOL_VERSION,
+        })
+        .unwrap()
     }
 
     fn input(payload: &str) -> String {
@@ -1895,7 +2093,10 @@ mod tests {
             &shared,
             &mut session,
             now,
-            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+            &serde_json::to_string(&Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            })
+            .unwrap(),
         );
         assert!(matches!(
             replies.first(),
@@ -1933,11 +2134,17 @@ mod tests {
             &shared,
             &mut paired,
             now,
-            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+            &serde_json::to_string(&Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            })
+            .unwrap(),
         );
         assert!(matches!(
             replies.first(),
-            Some(Outbound::ResumeResult { accepted: false, .. })
+            Some(Outbound::ResumeResult {
+                accepted: false,
+                ..
+            })
         ));
 
         let hello = hello_message(b"pending phone cert");
@@ -1968,7 +2175,10 @@ mod tests {
             &shared,
             &mut session,
             now,
-            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+            &serde_json::to_string(&Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            })
+            .unwrap(),
         );
         assert!(matches!(
             replies.first(),
@@ -2012,7 +2222,10 @@ mod tests {
             &shared,
             &mut session,
             now,
-            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+            &serde_json::to_string(&Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            })
+            .unwrap(),
         );
 
         let snap: TraySnapshot = shared.tray_snapshot(now);
@@ -2055,7 +2268,10 @@ mod tests {
             &shared,
             &mut session,
             now,
-            &serde_json::to_string(&Inbound::Resume { v: PROTOCOL_VERSION }).unwrap(),
+            &serde_json::to_string(&Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            })
+            .unwrap(),
         );
         // Hold Ctrl inside the Session.
         handle_message(
@@ -2145,8 +2361,14 @@ mod tests {
         let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
         handle_message(&shared, &mut session, now, &submit(&expected));
 
-        let cancel = serde_json::to_string(&Inbound::Cancel { v: PROTOCOL_VERSION }).unwrap();
-        assert_eq!(handle_message(&shared, &mut session, now + 1, &cancel), vec![]);
+        let cancel = serde_json::to_string(&Inbound::Cancel {
+            v: PROTOCOL_VERSION,
+        })
+        .unwrap();
+        assert_eq!(
+            handle_message(&shared, &mut session, now + 1, &cancel),
+            vec![]
+        );
         assert!(shared.attempt.lock().unwrap().is_none());
         assert!(!shared.pc_confirm(now + 2));
 
@@ -2304,9 +2526,13 @@ mod tests {
         let (shared, now) = setup();
         let callbacks = Arc::new(Mutex::new(Vec::new()));
         let seen = callbacks.clone();
-        shared.on_paired.lock().unwrap().push(Box::new(move |device| {
-            seen.lock().unwrap().push(device);
-        }));
+        shared
+            .on_paired
+            .lock()
+            .unwrap()
+            .push(Box::new(move |device| {
+                seen.lock().unwrap().push(device);
+            }));
         let mut session = ConnectionState {
             phone_cert_der: Some(b"phone cert".to_vec()),
             ..Default::default()
@@ -2325,19 +2551,132 @@ mod tests {
                 device_id: super::hex(&phone_fp),
             }],
         );
-        let paired = shared.paired.lock().unwrap().first().cloned().expect("paired device");
+        let paired = shared
+            .paired
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("paired device");
         assert_eq!(paired.device_id, phone_fp);
         assert_eq!(paired.display_name, "Phone");
         assert!(!callbacks.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn pc_confirmation_cannot_precede_the_dialog() {
+    fn pairing_state_tracks_the_attempt_for_d3() {
+        // Issue #25/D3: the page reads one state getter — waiting (no
+        // hello yet), hello seen (name/value/countdown live), awaiting
+        // confirmation after the verified submission, done after the PC
+        // confirms, and gone again on cancel/expiry/completion.
+        let shared = new_shared();
+        let at = |shared: &Shared, now: u128| shared.pairing_state(now);
+
+        // No attempt at all.
+        assert_eq!(at(&shared, 0).phase, PairingPhase::NoAttempt);
+        shared.open_attempt(0, nonce());
+        let view = at(&shared, 1_000);
+        assert_eq!(view.phase, PairingPhase::WaitingForPhone);
+        assert_eq!(view.expires_in_ms, Some(ATTEMPT_TTL_MS - 1_000));
+
+        let mut session = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        handle_message(&shared, &mut session, 2_000, &hello(&cert));
+        let phone_fp = fingerprint(b"phone cert");
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        let view = at(&shared, 2_000);
+        assert_eq!(view.phase, PairingPhase::AwaitingSubmission);
+        assert_eq!(view.display_name.as_deref(), Some("Phone"));
+        assert_eq!(view.value.as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            view.expires_in_ms,
+            Some(ATTEMPT_TTL_MS),
+            "clock anchored at hello"
+        );
+
+        handle_message(&shared, &mut session, 3_000, &submit(&expected));
+        assert_eq!(at(&shared, 3_000).phase, PairingPhase::AwaitingConfirmation);
+
+        assert!(shared.pc_confirm(4_000));
+        assert_eq!(at(&shared, 4_000).phase, PairingPhase::Confirmed);
+
+        // The Phone finishes: the attempt completes and the view clears.
+        handle_message(&shared, &mut session, 5_000, &confirm());
+        assert_eq!(at(&shared, 5_000).phase, PairingPhase::NoAttempt);
+    }
+
+    #[test]
+    fn pairing_state_expires_and_clears_on_cancel() {
         let shared = new_shared();
         shared.open_attempt(0, nonce());
-        assert!(!shared.pc_confirm(1_000));
-        *shared.dialog_shown.lock().unwrap() = true;
-        assert!(shared.pc_confirm(1_001));
+        let mut session = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        let cert = base64::engine::general_purpose::STANDARD.encode(b"phone cert");
+        handle_message(&shared, &mut session, 0, &hello(&cert));
+        let phone_fp = fingerprint(b"phone cert");
+        let expected = verification_value(&shared.pc_fp, &phone_fp, &nonce());
+        handle_message(&shared, &mut session, 0, &submit(&expected));
+        assert_eq!(
+            shared.pairing_state(9_999).phase,
+            PairingPhase::AwaitingConfirmation
+        );
+        // Expiry (hello-anchored): the view reports Expired, not awaiting,
+        // so Confirm re-disables and D3 shows New code.
+        assert_eq!(
+            shared.pairing_state(ATTEMPT_TTL_MS).phase,
+            PairingPhase::Expired
+        );
+        assert_eq!(shared.pairing_state(ATTEMPT_TTL_MS).expires_in_ms, Some(0));
+
+        // A fresh attempt cancelled by the Phone clears the view entirely.
+        shared.open_attempt(0, nonce());
+        let mut session = ConnectionState {
+            phone_cert_der: Some(b"phone cert".to_vec()),
+            ..Default::default()
+        };
+        handle_message(&shared, &mut session, 0, &hello(&cert));
+        handle_message(
+            &shared,
+            &mut session,
+            0,
+            &serde_json::to_string(&Inbound::Cancel {
+                v: PROTOCOL_VERSION,
+            })
+            .unwrap(),
+        );
+        assert_eq!(shared.pairing_state(0).phase, PairingPhase::NoAttempt);
+    }
+
+    #[test]
+    fn tray_request_input_permission_again_reaches_the_injector() {
+        // Issue #25/Q29 (AC3 seam): the tray's "Request input permission
+        // again" delegates to the registered injector's re-consent hook —
+        // the Wayland portal re-prompt happens in-process, no restart.
+        // Without an injector it is a logged no-op (never a panic).
+        use crate::injector::RecordingInjector;
+        let shared = new_shared();
+        shared.request_input_permission_again();
+        let injector = Arc::new(RecordingInjector::new());
+        *shared.injector.lock().unwrap() = Some(injector.clone() as Arc<_>);
+        shared.request_input_permission_again();
+        assert_eq!(injector.reconsent_count(), 1);
+    }
+
+    #[test]
+    fn pc_confirmation_cannot_precede_the_dialog() {
+        // Q10 amended by #25: the gate is the locally-verified Phone
+        // submission, not the dialog having been shown. Opening an attempt
+        // (tray "Show pairing code") is not enough — the Phone must have
+        // said hello and submitted the correct value first.
+        let shared = new_shared();
+        shared.open_attempt(0, nonce());
+        assert!(!shared.pc_confirm(1_000), "no hello/submission yet");
+        assert!(!shared.tray_snapshot(1_000).awaiting_confirmation);
     }
 
     #[test]
@@ -2405,7 +2744,9 @@ mod tests {
         send(
             &mut conn,
             &mut stream,
-            &Inbound::Confirm { v: PROTOCOL_VERSION },
+            &Inbound::Confirm {
+                v: PROTOCOL_VERSION,
+            },
         );
         assert_eq!(
             receive(&mut conn, &mut stream),
@@ -2499,7 +2840,8 @@ mod tests {
                 v: PROTOCOL_VERSION,
             },
         );
-        let Outbound::ResumeResult { accepted: true, .. } = receive(&mut conn_b, &mut stream_b) else {
+        let Outbound::ResumeResult { accepted: true, .. } = receive(&mut conn_b, &mut stream_b)
+        else {
             panic!("expected an accepted resume");
         };
 
@@ -2520,7 +2862,10 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(forwarded, "input from the fresh Session never reached the injector");
+        assert!(
+            forwarded,
+            "input from the fresh Session never reached the injector"
+        );
 
         drop(conn_b);
         drop(stream_b);
@@ -2587,7 +2932,9 @@ mod tests {
         send(
             &mut conn,
             &mut stream,
-            &Inbound::Confirm { v: PROTOCOL_VERSION },
+            &Inbound::Confirm {
+                v: PROTOCOL_VERSION,
+            },
         );
         assert_eq!(
             receive(&mut conn, &mut stream),
@@ -2667,10 +3014,20 @@ mod tests {
         // WouldBlock instead of TimedOut.
         std::thread::sleep(Duration::from_millis(150));
 
-        send(&mut conn, &mut stream, &Inbound::Resume { v: PROTOCOL_VERSION });
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            },
+        );
         let reply = receive(&mut conn, &mut stream);
         let epoch = match reply {
-            Outbound::ResumeResult { accepted: true, epoch: Some(epoch), .. } => epoch,
+            Outbound::ResumeResult {
+                accepted: true,
+                epoch: Some(epoch),
+                ..
+            } => epoch,
             other => panic!("expected accepted resume_result, got {other:?}"),
         };
         assert!(epoch > 0, "accepted resume carries the movement epoch");
@@ -2685,10 +3042,18 @@ mod tests {
             if round > 0 {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            send(&mut conn, &mut stream, &Inbound::Heartbeat { v: PROTOCOL_VERSION });
+            send(
+                &mut conn,
+                &mut stream,
+                &Inbound::Heartbeat {
+                    v: PROTOCOL_VERSION,
+                },
+            );
             assert_eq!(
                 receive(&mut conn, &mut stream),
-                Outbound::HeartbeatResult { v: PROTOCOL_VERSION },
+                Outbound::HeartbeatResult {
+                    v: PROTOCOL_VERSION
+                },
                 "heartbeat {round} answered on the same connection",
             );
         }
@@ -2725,7 +3090,9 @@ mod tests {
         .expect("server");
 
         let key = rcgen::KeyPair::generate().expect("client key");
-        let cert = rcgen::CertificateParams::default().self_signed(&key).expect("client cert");
+        let cert = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .expect("client cert");
         let client_cert_der = cert.der().as_ref().to_vec();
         shared.remember(PairedDevice {
             device_id: fingerprint(&client_cert_der),
@@ -2740,7 +3107,9 @@ mod tests {
             server.local_addr().port(),
         );
         let mut stream = TcpStream::connect(addr).expect("connect");
-        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
         let mut conn = rustls::ClientConnection::new(
             config,
             rustls::pki_types::ServerName::try_from("localhost").unwrap(),
@@ -2753,7 +3122,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         conn.complete_io(&mut stream).expect("handshake after gap");
 
-        send(&mut conn, &mut stream, &Inbound::Resume { v: PROTOCOL_VERSION });
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            },
+        );
         match receive(&mut conn, &mut stream) {
             Outbound::ResumeResult { accepted: true, .. } => {}
             other => panic!("expected accepted resume_result, got {other:?}"),
@@ -2786,7 +3161,9 @@ mod tests {
         .expect("server");
 
         let key = rcgen::KeyPair::generate().expect("client key");
-        let cert = rcgen::CertificateParams::default().self_signed(&key).expect("client cert");
+        let cert = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .expect("client cert");
         let client_cert_der = cert.der().as_ref().to_vec();
         shared.remember(PairedDevice {
             device_id: fingerprint(&client_cert_der),
@@ -2802,7 +3179,9 @@ mod tests {
         );
         let mut stream = TcpStream::connect(addr).expect("connect");
         // The Phone's socket timeout for resume + heartbeat reads.
-        stream.set_read_timeout(Some(Duration::from_millis(2_500))).expect("timeout");
+        stream
+            .set_read_timeout(Some(Duration::from_millis(2_500)))
+            .expect("timeout");
         let mut conn = rustls::ClientConnection::new(
             config,
             rustls::pki_types::ServerName::try_from("localhost").unwrap(),
@@ -2810,9 +3189,19 @@ mod tests {
         .expect("client connection");
         conn.complete_io(&mut stream).expect("handshake");
 
-        send(&mut conn, &mut stream, &Inbound::Resume { v: PROTOCOL_VERSION });
+        send(
+            &mut conn,
+            &mut stream,
+            &Inbound::Resume {
+                v: PROTOCOL_VERSION,
+            },
+        );
         match receive(&mut conn, &mut stream) {
-            Outbound::ResumeResult { accepted: true, epoch: Some(_), .. } => {}
+            Outbound::ResumeResult {
+                accepted: true,
+                epoch: Some(_),
+                ..
+            } => {}
             other => panic!("expected accepted resume_result, got {other:?}"),
         }
         // The Phone's heartbeat loop sends the FIRST heartbeat immediately
@@ -2822,10 +3211,18 @@ mod tests {
             if round > 0 {
                 std::thread::sleep(Duration::from_millis(2_000));
             }
-            send(&mut conn, &mut stream, &Inbound::Heartbeat { v: PROTOCOL_VERSION });
+            send(
+                &mut conn,
+                &mut stream,
+                &Inbound::Heartbeat {
+                    v: PROTOCOL_VERSION,
+                },
+            );
             assert_eq!(
                 receive(&mut conn, &mut stream),
-                Outbound::HeartbeatResult { v: PROTOCOL_VERSION },
+                Outbound::HeartbeatResult {
+                    v: PROTOCOL_VERSION
+                },
                 "heartbeat {round} answered",
             );
             assert!(
@@ -2908,14 +3305,22 @@ mod tests {
         let mut session = paired_session(b"phone cert");
         let replies = handle_message(&shared, &mut session, 1_000, &resume());
         let epoch = match &replies[..] {
-            [Outbound::ResumeResult { epoch: Some(epoch), .. }] => *epoch,
+            [Outbound::ResumeResult {
+                epoch: Some(epoch), ..
+            }] => *epoch,
             other => panic!("expected resume_result, got {other:?}"),
         };
 
         handle_message(&shared, &mut session, 1_001, &input(&click("left", true)));
         let datagram = movement::encrypt(
             &[0u8; 32],
-            movement::Packet { epoch, seq: 1, dx: 10, dy: 0, scroll: 0 },
+            movement::Packet {
+                epoch,
+                seq: 1,
+                dx: 10,
+                dy: 0,
+                scroll: 0,
+            },
             &[7u8; 12],
         );
         assert!(shared.accept_movement(&datagram).is_some());
@@ -2924,9 +3329,15 @@ mod tests {
         assert_eq!(
             injector.events(),
             vec![
-                InputEvent::Button { button: MouseButton::Left, down: true },
+                InputEvent::Button {
+                    button: MouseButton::Left,
+                    down: true
+                },
                 InputEvent::MoveRelative { dx: 10, dy: 0 },
-                InputEvent::Button { button: MouseButton::Left, down: false },
+                InputEvent::Button {
+                    button: MouseButton::Left,
+                    down: false
+                },
             ],
         );
     }
@@ -2946,7 +3357,13 @@ mod tests {
         else {
             panic!("expected an accepted resume");
         };
-        let active = shared.session.lock().unwrap().active().cloned().expect("session");
+        let active = shared
+            .session
+            .lock()
+            .unwrap()
+            .active()
+            .cloned()
+            .expect("session");
         assert_eq!(active.device_id, fingerprint(b"phone cert"));
         assert_eq!(session.token, Some(active.token));
         // FR-05: the epoch is fresh per Session, non-zero, and what the
@@ -3026,9 +3443,18 @@ mod tests {
         assert_eq!(
             injector.events(),
             vec![
-                InputEvent::Button { button: MouseButton::Left, down: true },
-                InputEvent::Button { button: MouseButton::Right, down: true },
-                InputEvent::Button { button: MouseButton::Left, down: false },
+                InputEvent::Button {
+                    button: MouseButton::Left,
+                    down: true
+                },
+                InputEvent::Button {
+                    button: MouseButton::Right,
+                    down: true
+                },
+                InputEvent::Button {
+                    button: MouseButton::Left,
+                    down: false
+                },
             ],
         );
         // Left was released, right is still held inside the Session.
@@ -3058,12 +3484,7 @@ mod tests {
             1_000,
             &input(&text_payload("café 😀! 42", 0)),
         );
-        handle_message(
-            &shared,
-            &mut session,
-            1_001,
-            &input(&text_payload("u", 1)),
-        );
+        handle_message(&shared, &mut session, 1_001, &input(&text_payload("u", 1)));
         // deleteBefore is required on the wire: omitting it is a bad payload.
         assert_eq!(
             handle_message(
@@ -3078,8 +3499,14 @@ mod tests {
         assert_eq!(
             injector.events(),
             vec![
-                InputEvent::Text { text: "café 😀! 42".into(), delete_before: 0 },
-                InputEvent::Text { text: "u".into(), delete_before: 1 },
+                InputEvent::Text {
+                    text: "café 😀! 42".into(),
+                    delete_before: 0
+                },
+                InputEvent::Text {
+                    text: "u".into(),
+                    delete_before: 1
+                },
             ],
         );
         assert_eq!(*shared.injector_calls.lock().unwrap(), 2);
@@ -3113,19 +3540,42 @@ mod tests {
             ("win", Modifier::Win),
         ];
         for (name, modifier) in modifiers {
-            handle_message(&shared, &mut session, 1_000, &input(&key_payload(name, true)));
-            handle_message(&shared, &mut session, 1_001, &input(&key_payload(name, false)));
+            handle_message(
+                &shared,
+                &mut session,
+                1_000,
+                &input(&key_payload(name, true)),
+            );
+            handle_message(
+                &shared,
+                &mut session,
+                1_001,
+                &input(&key_payload(name, false)),
+            );
         }
 
         let mut want = Vec::new();
         for (_, modifier) in modifiers {
-            want.push(InputEvent::Modifier { modifier, down: true });
-            want.push(InputEvent::Modifier { modifier, down: false });
+            want.push(InputEvent::Modifier {
+                modifier,
+                down: true,
+            });
+            want.push(InputEvent::Modifier {
+                modifier,
+                down: false,
+            });
         }
         assert_eq!(injector.events(), want);
         assert_eq!(*shared.injector_calls.lock().unwrap(), 8);
         // Every press was released inside the Session: nothing stays held.
-        assert!(shared.session.lock().unwrap().active().unwrap().held.is_empty());
+        assert!(shared
+            .session
+            .lock()
+            .unwrap()
+            .active()
+            .unwrap()
+            .held
+            .is_empty());
     }
 
     #[test]
@@ -3139,8 +3589,18 @@ mod tests {
         // Ctrl+C, Win+D and Ctrl+Alt+T ride the wire as modifier and letter
         // key codes (docs/protocol/pairing.md, "Modifiers and letters (FR-09)").
         for name in ["ctrl", "c", "d", "t", "win", "alt"] {
-            handle_message(&shared, &mut session, 1_000, &input(&key_payload(name, true)));
-            handle_message(&shared, &mut session, 1_001, &input(&key_payload(name, false)));
+            handle_message(
+                &shared,
+                &mut session,
+                1_000,
+                &input(&key_payload(name, true)),
+            );
+            handle_message(
+                &shared,
+                &mut session,
+                1_001,
+                &input(&key_payload(name, false)),
+            );
         }
 
         let mut letters = Vec::new();
@@ -3155,9 +3615,20 @@ mod tests {
         assert_eq!(letters, vec!['c', 'd', 't']);
         assert_eq!(
             modifiers,
-            vec![crate::injector::Modifier::Ctrl, crate::injector::Modifier::Win, crate::injector::Modifier::Alt],
+            vec![
+                crate::injector::Modifier::Ctrl,
+                crate::injector::Modifier::Win,
+                crate::injector::Modifier::Alt
+            ],
         );
-        assert!(shared.session.lock().unwrap().active().unwrap().held.is_empty());
+        assert!(shared
+            .session
+            .lock()
+            .unwrap()
+            .active()
+            .unwrap()
+            .held
+            .is_empty());
     }
 
     #[test]
@@ -3172,8 +3643,18 @@ mod tests {
         *shared.injector.lock().unwrap() = Some(injector.clone());
         let mut session = paired_session(b"phone cert");
         handle_message(&shared, &mut session, 1_000, &resume());
-        handle_message(&shared, &mut session, 1_000, &input(&key_payload("ctrl", true)));
-        handle_message(&shared, &mut session, 1_001, &input(&key_payload("c", true)));
+        handle_message(
+            &shared,
+            &mut session,
+            1_000,
+            &input(&key_payload("ctrl", true)),
+        );
+        handle_message(
+            &shared,
+            &mut session,
+            1_001,
+            &input(&key_payload("c", true)),
+        );
 
         shared.session_end(session.token.expect("session token"));
 
@@ -3184,10 +3665,22 @@ mod tests {
         assert_eq!(
             injector.events(),
             vec![
-                InputEvent::Modifier { modifier: ctrl, down: true },
-                InputEvent::Letter { letter: c, down: true },
-                InputEvent::Modifier { modifier: ctrl, down: false },
-                InputEvent::Letter { letter: c, down: false },
+                InputEvent::Modifier {
+                    modifier: ctrl,
+                    down: true
+                },
+                InputEvent::Letter {
+                    letter: c,
+                    down: true
+                },
+                InputEvent::Modifier {
+                    modifier: ctrl,
+                    down: false
+                },
+                InputEvent::Letter {
+                    letter: c,
+                    down: false
+                },
             ],
         );
         assert!(shared.session.lock().unwrap().active().is_none());
@@ -3204,19 +3697,48 @@ mod tests {
         handle_message(&shared, &mut session, 1_000, &resume());
 
         let wire_names = [
-            "escape", "tab", "enter", "backspace", "delete",
-            "home", "end", "pageUp", "pageDown",
-            "arrowUp", "arrowDown", "arrowLeft", "arrowRight",
+            "escape",
+            "tab",
+            "enter",
+            "backspace",
+            "delete",
+            "home",
+            "end",
+            "pageUp",
+            "pageDown",
+            "arrowUp",
+            "arrowDown",
+            "arrowLeft",
+            "arrowRight",
         ];
         let expected = [
-            SpecialKey::Escape, SpecialKey::Tab, SpecialKey::Enter, SpecialKey::Backspace,
-            SpecialKey::Delete, SpecialKey::Home, SpecialKey::End, SpecialKey::PageUp,
-            SpecialKey::PageDown, SpecialKey::ArrowUp, SpecialKey::ArrowDown,
-            SpecialKey::ArrowLeft, SpecialKey::ArrowRight,
+            SpecialKey::Escape,
+            SpecialKey::Tab,
+            SpecialKey::Enter,
+            SpecialKey::Backspace,
+            SpecialKey::Delete,
+            SpecialKey::Home,
+            SpecialKey::End,
+            SpecialKey::PageUp,
+            SpecialKey::PageDown,
+            SpecialKey::ArrowUp,
+            SpecialKey::ArrowDown,
+            SpecialKey::ArrowLeft,
+            SpecialKey::ArrowRight,
         ];
         for name in wire_names {
-            handle_message(&shared, &mut session, 1_000, &input(&key_payload(name, true)));
-            handle_message(&shared, &mut session, 1_001, &input(&key_payload(name, false)));
+            handle_message(
+                &shared,
+                &mut session,
+                1_000,
+                &input(&key_payload(name, true)),
+            );
+            handle_message(
+                &shared,
+                &mut session,
+                1_001,
+                &input(&key_payload(name, false)),
+            );
         }
 
         let mut want = Vec::new();
@@ -3227,7 +3749,14 @@ mod tests {
         assert_eq!(injector.events(), want);
         assert_eq!(*shared.injector_calls.lock().unwrap(), 26);
         // Every press was released inside the Session: nothing stays held.
-        assert!(shared.session.lock().unwrap().active().unwrap().held.is_empty());
+        assert!(shared
+            .session
+            .lock()
+            .unwrap()
+            .active()
+            .unwrap()
+            .held
+            .is_empty());
     }
 
     #[test]
@@ -3265,7 +3794,12 @@ mod tests {
         let mut session = paired_session(b"phone cert");
 
         assert_eq!(
-            handle_message(&shared, &mut session, 1_000, &input(&key_payload("escape", true))),
+            handle_message(
+                &shared,
+                &mut session,
+                1_000,
+                &input(&key_payload("escape", true))
+            ),
             error("no-session"),
         );
         assert!(injector.events().is_empty());
@@ -3280,7 +3814,12 @@ mod tests {
         *shared.injector.lock().unwrap() = Some(injector.clone());
         let mut session = paired_session(b"phone cert");
         handle_message(&shared, &mut session, 1_000, &resume());
-        handle_message(&shared, &mut session, 1_000, &input(&key_payload("arrowLeft", true)));
+        handle_message(
+            &shared,
+            &mut session,
+            1_000,
+            &input(&key_payload("arrowLeft", true)),
+        );
 
         // Connection loss (SPEC section 8): the held key is released through
         // the injector, and a new Session would start with nothing held.
@@ -3288,8 +3827,14 @@ mod tests {
         assert_eq!(
             injector.events(),
             vec![
-                InputEvent::Key { key: SpecialKey::ArrowLeft, down: true },
-                InputEvent::Key { key: SpecialKey::ArrowLeft, down: false },
+                InputEvent::Key {
+                    key: SpecialKey::ArrowLeft,
+                    down: true
+                },
+                InputEvent::Key {
+                    key: SpecialKey::ArrowLeft,
+                    down: false
+                },
             ],
         );
     }
@@ -3339,8 +3884,14 @@ mod tests {
         assert_eq!(
             injector.events(),
             vec![
-                InputEvent::Button { button: MouseButton::Left, down: true },
-                InputEvent::Button { button: MouseButton::Left, down: false },
+                InputEvent::Button {
+                    button: MouseButton::Left,
+                    down: true
+                },
+                InputEvent::Button {
+                    button: MouseButton::Left,
+                    down: false
+                },
             ],
         );
     }
@@ -3371,7 +3922,13 @@ mod tests {
         };
 
         // A's held input was released and A's further traffic is rejected.
-        let active = shared.session.lock().unwrap().active().cloned().expect("session");
+        let active = shared
+            .session
+            .lock()
+            .unwrap()
+            .active()
+            .cloned()
+            .expect("session");
         assert_eq!(active.device_id, other_fp);
         assert!(active.held.is_empty());
         assert_eq!(
@@ -3445,13 +4002,20 @@ mod tests {
         let mut session = paired_session(b"phone cert");
         handle_message(&shared, &mut session, 1_000, &resume());
         let token = session.token.expect("session token");
-        shared.session.lock().unwrap().hold(token, crate::injector::MouseButton::Left.id());
+        shared
+            .session
+            .lock()
+            .unwrap()
+            .hold(token, crate::injector::MouseButton::Left.id());
 
         let replies = handle_message(&shared, &mut session, 1_001, &revoke_msg());
 
         assert_eq!(
             replies,
-            vec![Outbound::RevokeResult { v: PROTOCOL_VERSION, reason: None }],
+            vec![Outbound::RevokeResult {
+                v: PROTOCOL_VERSION,
+                reason: None
+            }],
         );
         assert!(!shared.is_paired(&fingerprint(b"phone cert")));
         assert!(shared.session.lock().unwrap().active().is_none());
@@ -3499,10 +4063,16 @@ mod tests {
 
         assert_eq!(
             replies,
-            vec![Outbound::RevokeResult { v: PROTOCOL_VERSION, reason: None }],
+            vec![Outbound::RevokeResult {
+                v: PROTOCOL_VERSION,
+                reason: None
+            }],
         );
         assert!(!shared.is_paired(&fingerprint(b"phone cert")));
-        assert!(shared.is_paired(&other_fp), "the other Paired Device survives");
+        assert!(
+            shared.is_paired(&other_fp),
+            "the other Paired Device survives"
+        );
     }
 
     #[test]
@@ -3559,7 +4129,11 @@ mod tests {
         let mut session = paired_session(b"phone cert");
         handle_message(&shared, &mut session, 1_000, &resume());
         let token = session.token.expect("session token");
-        shared.session.lock().unwrap().hold(token, crate::injector::MouseButton::Left.id());
+        shared
+            .session
+            .lock()
+            .unwrap()
+            .hold(token, crate::injector::MouseButton::Left.id());
 
         assert!(shared.revoke_device(&fingerprint(b"phone cert")));
 
@@ -3704,7 +4278,13 @@ mod tests {
             error("preempted"),
         );
         // B's Session is untouched by A's heartbeat.
-        let active = shared.session.lock().unwrap().active().cloned().expect("session");
+        let active = shared
+            .session
+            .lock()
+            .unwrap()
+            .active()
+            .cloned()
+            .expect("session");
         assert_eq!(active.device_id, other_fp);
         // Issue #24: the preemption predicate the serving loop pushes on —
         // A's old token lost to a DIFFERENT device; B's token did not.

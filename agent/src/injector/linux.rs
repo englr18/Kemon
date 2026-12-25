@@ -222,11 +222,9 @@ impl EisFailure {
                  to use the uinput fallback"
                     .into()
             }
-            EisFailure::Other => {
-                "Wayland input (EIS) failed; input injection is stopped \
+            EisFailure::Other => "Wayland input (EIS) failed; input injection is stopped \
                  (it will not fall back to uinput)"
-                    .into()
-            }
+                .into(),
         }
     }
 
@@ -309,7 +307,9 @@ pub enum LinuxInjector {
         fallback: std::sync::Mutex<Option<uinput::UinputInjector>>,
     },
     Uinput(uinput::UinputInjector),
-    Unavailable { startup_error: Option<String> },
+    Unavailable {
+        startup_error: Option<String>,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -317,11 +317,7 @@ impl LinuxInjector {
     /// Build the injector for this session. `data_dir` holds the persisted
     /// EIS restore token. Blocking portal setup (EIS consent) happens in
     /// `EisInjector::new`, so this is called off the main thread.
-    pub fn from_session(
-        session: SessionType,
-        choice: &Choice,
-        data_dir: &std::path::Path,
-    ) -> Self {
+    pub fn from_session(session: SessionType, choice: &Choice, data_dir: &std::path::Path) -> Self {
         match choice.backend {
             Backend::XTest => match xtest::XTestInjector::new() {
                 Ok(injector) => Self::XTest(injector),
@@ -380,10 +376,7 @@ impl crate::injector::InputInjector for LinuxInjector {
     fn inject(&self, event: InputEvent) {
         match self {
             Self::XTest(injector) => injector.inject(event),
-            Self::Eis {
-                injector,
-                fallback,
-            } => {
+            Self::Eis { injector, fallback } => {
                 // The one sanctioned backend swap (ADR-0003): a too-old
                 // portal with the user's explicit uinput opt-in, via the
                 // single `fallback_backend` decision. Consent loss never
@@ -427,6 +420,17 @@ impl crate::injector::InputInjector for LinuxInjector {
     fn status_error(&self) -> Option<String> {
         self.current_error()
     }
+
+    fn request_permission_again(&self) {
+        // Issue #25 (Q29): only the EIS backend has consent to renew.
+        // The tray item is present exactly while an injector error
+        // shows, so this is the recovery path for denial/revocation;
+        // PortalTooOld with the opt-in already fell back to uinput
+        // (no error, no item).
+        if let Self::Eis { injector, .. } = self {
+            injector.request_permission_again();
+        }
+    }
 }
 
 /// Off Linux there is no Linux injector; the platform-neutral decision logic
@@ -455,6 +459,10 @@ impl crate::injector::InputInjector for LinuxInjector {
     fn inject(&self, event: InputEvent) {
         // No Linux injector off Linux; `Debug` redacts typed text (§12).
         eprintln!("dropped input event, no Linux injector on this platform: {event:?}");
+    }
+
+    fn request_permission_again(&self) {
+        // Stub off Linux (see the `EisInjector` note): nothing to renew.
     }
 }
 
@@ -505,7 +513,11 @@ mod tests {
             assert_eq!(choice.error, None);
 
             let choice = choose_backend(SessionType::Wayland, portal_version, false);
-            assert_eq!(choice.backend, Backend::Unavailable, "portal {portal_version:?}");
+            assert_eq!(
+                choice.backend,
+                Backend::Unavailable,
+                "portal {portal_version:?}"
+            );
             let error = choice.error.expect("a clear tray error");
             assert!(error.contains("portal"), "names the portal: {error}");
             assert!(error.contains("KEMON_UINPUT"), "names the opt-in: {error}");

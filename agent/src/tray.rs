@@ -23,6 +23,35 @@ pub struct TraySnapshot {
     /// Session/connection state keeps deriving as before, but the tray
     /// surfaces the error instead of claiming input works.
     pub injector_error: Option<String>,
+    /// Issue #25 (Q10/Q30): a locally-verified Phone submission is awaiting
+    /// the one PC confirmation. This is what enables "Confirm pairing" in
+    /// the tray and on the GNOME status page; it clears on use/expiry.
+    pub awaiting_confirmation: bool,
+}
+
+impl TraySnapshot {
+    /// Q30: "Show pairing code" is disabled while Paused (opening an
+    /// attempt needs the servers up); everything else stays available.
+    pub fn show_pairing_enabled(&self) -> bool {
+        !self.paused
+    }
+
+    /// Q10/Q30: "Confirm pairing" is enabled exactly while a verified
+    /// submission awaits it, and never while Paused.
+    pub fn confirm_enabled(&self) -> bool {
+        !self.paused && self.awaiting_confirmation
+    }
+
+    /// Q30: the "Request input permission again" item is present only in
+    /// the input-unavailable state — an injector error that is not hidden
+    /// behind Paused (Paused outranks the error state everywhere).
+    pub fn request_input_again_visible(&self) -> bool {
+        !self.paused
+            && self
+                .injector_error
+                .as_ref()
+                .is_some_and(|message| !message.trim().is_empty())
+    }
 }
 
 /// The FR-10 connection status shown by the tray icon.
@@ -51,7 +80,9 @@ impl AgentStatus {
                 format!("Status: Connected to {display_name}")
             }
             AgentStatus::Paused => "Status: Paused".into(),
-            AgentStatus::InjectorError { message } => format!("Status: Input unavailable — {message}"),
+            AgentStatus::InjectorError { message } => {
+                format!("Status: Input unavailable — {message}")
+            }
         }
     }
 
@@ -69,16 +100,16 @@ impl AgentStatus {
         format!("{pc_name} (port {port}) — {state}")
     }
 
-    /// Solid RGBA colour standing in for the real icon artwork: green when
-    /// connected, amber while pairing, grey-blue waiting, red paused,
-    /// red-orange when input is unavailable.
+    /// Solid RGBA colour standing in for the real icon artwork. Q31
+    /// (review fix 12) pins the five exact values; the state is always
+    /// also present in the label/tooltip text, never colour-only.
     pub fn icon_rgb(&self) -> [u8; 3] {
         match self {
-            AgentStatus::Waiting => [0x3F, 0x51, 0xB5],
-            AgentStatus::Pairing => [0xF9, 0xA8, 0x25],
-            AgentStatus::Connected { .. } => [0x2E, 0x7D, 0x32],
-            AgentStatus::Paused => [0xC6, 0x28, 0x28],
-            AgentStatus::InjectorError { .. } => [0xE6, 0x51, 0x00],
+            AgentStatus::Waiting => [0x45, 0x47, 0x45], // #454745
+            AgentStatus::Pairing => [0xFF, 0xD1, 0x1A], // #FFD11A
+            AgentStatus::Connected { .. } => [0x2E, 0xAD, 0x4B], // #2EAD4B
+            AgentStatus::Paused => [0x6E, 0x70, 0x6D],  // #6E706D
+            AgentStatus::InjectorError { .. } => [0xD0, 0x32, 0x38], // #D03238
         }
     }
 }
@@ -223,6 +254,7 @@ mod tests {
             active_device_id: active,
             paired,
             injector_error,
+            awaiting_confirmation: false,
         }
     }
 
@@ -235,7 +267,7 @@ mod tests {
             status.tooltip("Living Room PC", 47840),
             "Living Room PC (port 47840) — waiting for a Phone",
         );
-        assert_eq!(status.icon_rgb(), [0x3F, 0x51, 0xB5]);
+        assert_eq!(status.icon_rgb(), [0x45, 0x47, 0x45]); // #454745 (Q31)
     }
 
     #[test]
@@ -243,7 +275,7 @@ mod tests {
         let status = derive_status(&snapshot(false, true, None, vec![]));
         assert_eq!(status, AgentStatus::Pairing);
         assert_eq!(status.label(), "Status: Pairing open");
-        assert_eq!(status.icon_rgb(), [0xF9, 0xA8, 0x25]);
+        assert_eq!(status.icon_rgb(), [0xFF, 0xD1, 0x1A]); // #FFD11A (Q31)
     }
 
     #[test]
@@ -262,21 +294,16 @@ mod tests {
             }
         );
         assert_eq!(status.label(), "Status: Connected to Pixel 8");
-        assert_eq!(status.icon_rgb(), [0x2E, 0x7D, 0x32]);
+        assert_eq!(status.icon_rgb(), [0x2E, 0xAD, 0x4B]); // #2EAD4B (Q31)
     }
 
     #[test]
     fn paused_outranks_everything_else() {
         let phone = device("Pixel 8", b"phone cert");
-        let status = derive_status(&snapshot(
-            true,
-            true,
-            Some(phone.device_id),
-            vec![phone],
-        ));
+        let status = derive_status(&snapshot(true, true, Some(phone.device_id), vec![phone]));
         assert_eq!(status, AgentStatus::Paused);
         assert_eq!(status.label(), "Status: Paused");
-        assert_eq!(status.icon_rgb(), [0xC6, 0x28, 0x28]);
+        assert_eq!(status.icon_rgb(), [0x6E, 0x70, 0x6D]); // #6E706D (Q31)
     }
 
     #[test]
@@ -298,10 +325,7 @@ mod tests {
     fn paired_devices_page_lists_names_marks_the_live_session_and_escapes_html() {
         let live = device("Pixel <8> & \"quoted\"", b"live cert");
         let idle = device("Galaxy", b"idle cert");
-        let html = paired_devices_html(
-            &[live.clone(), idle],
-            Some(&live.device_id),
-        );
+        let html = paired_devices_html(&[live.clone(), idle], Some(&live.device_id));
 
         assert!(html.contains("Pixel &lt;8&gt; &amp; &quot;quoted&quot;"));
         assert!(!html.contains("Pixel <8>"));
@@ -337,7 +361,7 @@ mod tests {
             status.tooltip("Living Room PC", 47840),
             "Living Room PC (port 47840) — input unavailable: Wayland input permission was denied"
         );
-        assert_eq!(status.icon_rgb(), [0xE6, 0x51, 0x00]);
+        assert_eq!(status.icon_rgb(), [0xD0, 0x32, 0x38]); // #D03238 (Q31)
     }
 
     #[test]
@@ -353,8 +377,45 @@ mod tests {
     }
 
     #[test]
+    fn confirm_pairing_is_enabled_exactly_while_a_verified_submission_awaits_it() {
+        // Q30/Q10: Confirm pairing is disabled until a locally-verified Phone
+        // submission awaits it, and re-disabled after use (the flag clears).
+        let mut snap = snapshot(false, true, None, vec![]);
+        assert!(!snap.confirm_enabled(), "no submission yet: disabled");
+        snap.awaiting_confirmation = true;
+        assert!(
+            snap.confirm_enabled(),
+            "verified submission awaiting: enabled"
+        );
+        snap.awaiting_confirmation = false;
+        assert!(!snap.confirm_enabled(), "after use/expiry: disabled again");
+        // Paused never enables it, even with a flag somehow still set.
+        let paused = TraySnapshot {
+            paused: true,
+            awaiting_confirmation: true,
+            ..snapshot(false, true, None, vec![])
+        };
+        assert!(!paused.confirm_enabled(), "paused: stays disabled");
+    }
+
+    #[test]
+    fn show_pairing_code_is_disabled_while_paused() {
+        // Q30: while Paused, Show pairing code (and Confirm) are disabled;
+        // Paired devices and Setup help stay open (derived by the menu, not
+        // here — this covers the pairing side of the rule).
+        assert!(snapshot(false, false, None, vec![]).show_pairing_enabled());
+        assert!(!snapshot(true, false, None, vec![]).show_pairing_enabled());
+    }
+
+    #[test]
     fn an_empty_injector_error_is_no_error() {
-        let status = derive_status(&snapshot_with_error(false, false, None, vec![], Some("  ".into())));
+        let status = derive_status(&snapshot_with_error(
+            false,
+            false,
+            None,
+            vec![],
+            Some("  ".into()),
+        ));
         assert_eq!(status, AgentStatus::Waiting);
     }
 
