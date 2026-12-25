@@ -1,3 +1,6 @@
-# Shell scripts run by GitHub Actions (Linux container + Ubuntu runners):
-# keep LF endings in the repository regardless of checkout platform.
+# Shell scripts run by GitHub Actions (Linux container + Ubuntu runners)
+# and on Linux generally: keep LF endings in the repository regardless of
+# checkout platform, so a Windows checkout never CRLF-breaks them.
 *.sh text eol=lf
+gradlew text eol=lf
+agent/linux/kemon-launch text eol=lf

@@ -11,7 +11,7 @@
 #           names only - never a value, never a length.
 #
 # Version shapes: strict X.Y.Z, no leading zeros, minor and patch below 100
-# (the Android versionCode scheme major*10000 + minor*100 + patch, A4/#41).
+# (the Android versionCode scheme major*10000 + minor*100 + patch, issue #41).
 set -uo pipefail
 
 fail() { echo "release-verify: error: $*" >&2; exit 1; }
@@ -79,14 +79,12 @@ cmd_verify() {
         mode="release"
         [[ "$version" == "$cargo_v" ]] \
             || fail "tag version '$version' != agent/Cargo.toml version '$cargo_v'"
-        [[ "$cargo_v" == "$gradle_v" ]] \
-            || fail "agent/Cargo.toml version '$cargo_v' != app versionName '$gradle_v'"
     else
         mode="dry-run"
         version="$cargo_v"
-        [[ "$cargo_v" == "$gradle_v" ]] \
-            || fail "agent/Cargo.toml version '$cargo_v' != app versionName '$gradle_v'"
     fi
+    [[ "$cargo_v" == "$gradle_v" ]] \
+        || fail "agent/Cargo.toml version '$cargo_v' != app versionName '$gradle_v'"
 
     local notes_file="$notes_dir/v$version.md" notes_state
     if [[ -f "$notes_file" ]]; then

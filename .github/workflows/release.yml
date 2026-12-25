@@ -121,9 +121,9 @@ jobs:
         working-directory: agent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No explicit toolchain input: the pin in agent/rust-toolchain.toml
+      # governs, exactly as on Linux, so the version lives in one place.
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
-        with:
-          toolchain: '1.100.1'
       - name: Test the agent
         run: cargo test --locked
 
