@@ -1,7 +1,6 @@
 package id.kemon.input
 
 import org.json.JSONObject
-import java.text.BreakIterator
 
 /**
  * One committed IME edit, ready to replay on the PC: [deleteBefore]
@@ -91,29 +90,99 @@ object TextEdits {
     fun previousGraphemeBoundary(text: String, offset: Int): Int {
         val clamped = offset.coerceIn(0, text.length)
         if (clamped == 0) return 0
-        val iterator = BreakIterator.getCharacterInstance()
-        iterator.setText(text)
-        var boundary = iterator.first()
-        var next = iterator.next()
-        while (next != BreakIterator.DONE && next < clamped) {
-            boundary = next
-            next = iterator.next()
+        var boundary = 0
+        for (end in clusterEnds(text)) {
+            if (end >= clamped) break
+            boundary = end
         }
-        return boundary
+        return boundary // 0 when clamped is inside the first cluster
     }
 
     private fun clusters(text: String): List<String> {
         if (text.isEmpty()) return emptyList()
-        val iterator = BreakIterator.getCharacterInstance()
-        iterator.setText(text)
-        val result = mutableListOf<String>()
-        var start = iterator.first()
-        var end = iterator.next()
-        while (end != BreakIterator.DONE) {
-            result += text.substring(start, end)
-            start = end
-            end = iterator.next()
+        val ends = clusterEnds(text) // leading 0, then each cluster end
+        val result = ArrayList<String>(ends.size - 1)
+        for (k in 1 until ends.size) {
+            result += text.substring(ends[k - 1], ends[k])
         }
         return result
     }
+
+    /**
+     * UTF-16 end offsets of the grapheme clusters in [text], in order
+     * (always ending at `text.length`).
+     *
+     * Deliberately NOT `java.text.BreakIterator`: its ZWJ-emoji handling
+     * differs between Android's ICU implementation and host JDKs, which made
+     * the same tests pass on one machine and fail on CI (issue #32). This
+     * segmentation is deterministic and platform-independent. It implements
+     * the subset of UAX #29 extended grapheme clusters that typed text
+     * exercises: surrogate pairs (one code point, never split), combining
+     * marks (general category M), variation selectors, emoji skin-tone
+     * modifiers, ZWJ sequences (GB11, relaxed: no pictographic-before-ZWJ
+     * requirement), regional-indicator pairs (GB12/13), and CRLF. It is not
+     * a full UAX #29 implementation: Indic conjuncts (GB9c), prepend and
+     * Hangul Jamo rules are out of scope.
+     *
+     * GB9 joins to the preceding code point, not to a cluster start: a
+     * text-initial combining mark therefore forms its own cluster (there is
+     * no base yet), and a mark after any base attaches to that base's
+     * cluster. `x` + combining acute is one cluster, deleted by one
+     * Backspace.
+     */
+    private fun clusterEnds(text: String): List<Int> {
+        val ends = ArrayList<Int>()
+        var i = 0
+        var riRun = 0 // consecutive regional indicators ending at i (for GB12/13)
+        var prevZwj = false
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val widthHigh = Character.isHighSurrogate(text[i])
+            val isRi = cp in 0x1F1E6..0x1F1FF
+            val joinsPrevious = i > 0 && (
+                // GB9: Extend, ZWJ, variation selectors, skin-tone modifiers.
+                Character.getType(cp) == Character.NON_SPACING_MARK.toInt() ||
+                    Character.getType(cp) == Character.COMBINING_SPACING_MARK.toInt() ||
+                    Character.getType(cp) == Character.ENCLOSING_MARK.toInt() ||
+                    cp == 0x200D ||
+                    cp in 0xFE00..0xFE0F ||
+                    cp in 0xE0100..0xE01EF ||
+                    cp in 0x1F3FB..0x1F3FF ||
+                    // GB9b: do not break after a prepend character. Prepend is
+                    // rare in typed text; treated as a base here (documented
+                    // non-goal above) rather than a join.
+                    //
+                    // GB11 (relaxed): do not break after ZWJ before a
+                    // pictographic-range code point. Strict GB11 also
+                    // requires the base before the ZWJ to be extended
+                    // pictographic; typed emoji joiners always satisfy it,
+                    // and the relaxed form stays deterministic.
+                    (prevZwj && isExtendedPictographic(cp)) ||
+                    // GB12/13: regional indicators pair up.
+                    (isRi && riRun % 2 == 1) ||
+                    // GB3: do not break CR x LF.
+                    (cp == 0x000A && i > 0 && text[i - 1] == '\r')
+                )
+            if (!joinsPrevious) {
+                ends += i
+                riRun = 0
+            }
+            riRun = if (isRi) riRun + 1 else 0
+            prevZwj = cp == 0x200D
+            i += if (widthHigh) 2 else 1
+        }
+        ends += text.length
+        return ends
+    }
+
+    /**
+     * Extended pictographic (UAX #29 property `Extended_Pictographic`),
+     * approximated by the ranges emoji actually use: the BMP symbols and
+     * dingbats block, and the supplementary planes' pictograph blocks.
+     * Skin-tone modifiers and regional indicators live in these ranges but
+     * are handled by their own GB rules first; the approximation only ever
+     * matters immediately after a ZWJ (GB11).
+     */
+    private fun isExtendedPictographic(cp: Int): Boolean =
+        cp in 0x2000..0x2BFF || cp in 0x1F000..0x1FAFF
 }

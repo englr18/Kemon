@@ -90,6 +90,51 @@ class TextEditsTest {
         assertEquals(8, TextEdits.previousGraphemeBoundary(text, text.length))
     }
 
+    // Platform-independent segmentation: the cases below assert the Android
+    // behavior on every JVM. BreakIterator's ZWJ handling differs between
+    // Android ICU and host JDKs, so these pin the contract, not a JDK.
+    @Test
+    fun `variation selectors and skin-tone modifiers stay attached`() {
+        // ✈️ = U+2708 U+FE0F; 👍🏽 = U+1F44D U+1F3FD (surrogate pair + modifier).
+        val text = "a✈️👍🏽b"
+        // clusters: a(0..1) | ✈️(1..3) | 👍🏽(3..7) | b(7..8)
+        assertEquals(1, TextEdits.previousGraphemeBoundary(text, 3))
+        assertEquals(3, TextEdits.previousGraphemeBoundary(text, 7))
+        assertEquals(7, TextEdits.previousGraphemeBoundary(text, text.length))
+        assertEquals(TextEdit("", 1), TextEdits.diff("x✈️", "x"))
+        assertEquals(TextEdit("", 1), TextEdits.diff("x👍🏽", "x"))
+    }
+
+    @Test
+    fun `regional indicator flags are one cluster per pair`() {
+        // 🇺🇸 = two regional indicators (each a surrogate pair).
+        val text = "a🇺🇸🇨🇦b"
+        // clusters: a(0..1) | 🇺🇸(1..5) | 🇨🇦(5..9) | b(9..10)
+        assertEquals(1, TextEdits.previousGraphemeBoundary(text, 5))
+        assertEquals(5, TextEdits.previousGraphemeBoundary(text, 9))
+        assertEquals(TextEdit("", 1), TextEdits.diff("x🇺🇸", "x"))
+    }
+
+    @Test
+    fun `combining marks and keycap sequences are one cluster`() {
+        // e + combining acute (U+0301); digit keycap: 1 U+FE0F U+20E3.
+        val text = "aé1️⃣b"
+        // clusters: a(0..1) | é(1..3) | 1️⃣(3..6) | b(6..7)
+        assertEquals(1, TextEdits.previousGraphemeBoundary(text, 3))
+        assertEquals(3, TextEdits.previousGraphemeBoundary(text, 6))
+        assertEquals(TextEdit("", 1), TextEdits.diff("xé", "x"))
+        assertEquals(TextEdit("", 1), TextEdits.diff("x1️⃣", "x"))
+    }
+
+    @Test
+    fun `a lone combining mark starts its own cluster`() {
+        // No leading base: the mark must not swallow a following letter.
+        val text = "́a"
+        assertEquals(0, TextEdits.previousGraphemeBoundary(text, 1))
+        assertEquals(1, TextEdits.previousGraphemeBoundary(text, 2))
+        assertEquals(TextEdit(text = "x", deleteBefore = 1), TextEdits.diff("x́", "x"))
+    }
+
     @Test
     fun `typed text never appears in a string representation`() {
         val rendered = TextEdit(text = "secret 😀", deleteBefore = 2).toString()

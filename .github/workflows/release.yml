@@ -101,6 +101,12 @@ jobs:
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --default-toolchain none --profile minimal
+          # In a container job each step is a fresh shell: rustup alone is
+          # not on PATH for later steps nor even here after the installer
+          # (its profile.d hook does not apply), so export $HOME/.cargo/bin
+          # for the rest of this step and every later step via $GITHUB_PATH.
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
           rustup toolchain install --profile minimal
           # The toolchain file lives next to Cargo.toml; honor it explicitly.
           rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
