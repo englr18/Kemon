@@ -29,12 +29,15 @@ fun deriveVersionCode(versionName: String): Int {
 // Issue #41: fail-closed release signing. Gradle decodes
 // KEMON_RELEASE_KEYSTORE_BASE64 to a temp file under build/ (gitignored)
 // and reads the password from KEMON_RELEASE_KEYSTORE_PASSWORD; the W4
-// job only passes these through. Decoding happens here, at configuration
-// time, only when the secret is present - absent env vars never fail
-// configuration (debug builds and unit tests must keep working).
-val releaseKeystoreBase64 = providers.environmentVariable("KEMON_RELEASE_KEYSTORE_BASE64")
+// Android job (issue #37) only passes the environment through. Decoding
+// happens here, at configuration time, only when the secret is present -
+// absent env vars never fail configuration (debug builds and unit tests
+// must keep working).
+val releaseKeystoreBase64Env = "KEMON_RELEASE_KEYSTORE_BASE64"
+val releaseKeystorePasswordEnv = "KEMON_RELEASE_KEYSTORE_PASSWORD"
+val releaseKeystoreBase64 = providers.environmentVariable(releaseKeystoreBase64Env)
     .orNull?.trim()?.takeIf { it.isNotEmpty() }
-val releaseKeystorePassword = providers.environmentVariable("KEMON_RELEASE_KEYSTORE_PASSWORD")
+val releaseKeystorePassword = providers.environmentVariable(releaseKeystorePasswordEnv)
     .orNull?.takeIf { it.isNotEmpty() }
 var releaseKeystoreDecodeError: String? = null
 val releaseKeystoreFile: File? = if (releaseKeystoreBase64 != null) {
@@ -48,7 +51,7 @@ val releaseKeystoreFile: File? = if (releaseKeystoreBase64 != null) {
         // Captured, not thrown here: an undecodable secret must not break
         // configuration for debug builds. The task-graph guard below
         // reports it when (and only when) a release artifact is requested.
-        releaseKeystoreDecodeError = "KEMON_RELEASE_KEYSTORE_BASE64 is not valid Base64"
+        releaseKeystoreDecodeError = "$releaseKeystoreBase64Env is not valid Base64"
         null
     }
 } else {
@@ -59,12 +62,13 @@ val releaseKeystoreFile: File? = if (releaseKeystoreBase64 != null) {
 // debug builds, unit tests and lint keep working with no secrets present.
 val releasePackagingTasks = setOf(
     "assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle",
+    "installRelease",
 )
 gradle.taskGraph.whenReady {
     if (allTasks.any { it.name in releasePackagingTasks }) {
         val missing = mutableListOf<String>()
-        if (releaseKeystoreBase64 == null) missing += "KEMON_RELEASE_KEYSTORE_BASE64"
-        if (releaseKeystorePassword == null) missing += "KEMON_RELEASE_KEYSTORE_PASSWORD"
+        if (releaseKeystoreBase64 == null) missing += releaseKeystoreBase64Env
+        if (releaseKeystorePassword == null) missing += releaseKeystorePasswordEnv
         val problems = missing.map { "$it is missing or empty" } +
             listOfNotNull(releaseKeystoreDecodeError)
         if (problems.isNotEmpty() || releaseKeystoreFile == null) {
@@ -86,8 +90,11 @@ android {
         applicationId = "id.kemon"
         minSdk = 26
         targetSdk = 36
-        versionCode = deriveVersionCode("0.1.0")
         versionName = "0.1.0"
+        // Derived from versionName above - the single source of truth.
+        // (release-verify.sh greps the versionName line, so it stays a
+        // plain literal; versionCode itself is never hand-edited.)
+        versionCode = deriveVersionCode(versionName!!)
     }
 
     signingConfigs {
