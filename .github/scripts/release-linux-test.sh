@@ -84,7 +84,7 @@ case "${1:-}" in
         # ${var-default} (no colon): only an UNSET STUB_NEEDED gets the
         # default list; an explicit empty value means "no NEEDED lines",
         # which is exactly the case under test below.
-        for lib in ${STUB_NEEDED-libc.so.6 libm.so.6 libgcc_s.so.1 libxkbcommon.so.0}; do
+        for lib in ${STUB_NEEDED-libc.so.6 libm.so.6 libgcc_s.so.1 ld-linux-x86-64.so.2 libxkbcommon.so.0}; do
             printf '  NEEDED               %s\n' "$lib"
         done
         echo "  XXXXXX               0x000000000000000e (SONAME) [stub]"
@@ -134,7 +134,7 @@ run_package() {
     RC=$?
 }
 
-ALLOWED_NEEDED="libc.so.6 libm.so.6 libgcc_s.so.1 libxkbcommon.so.0"
+ALLOWED_NEEDED="libc.so.6 libm.so.6 libgcc_s.so.1 ld-linux-x86-64.so.2 libxkbcommon.so.0"
 
 # --- Happy path: exact six-file tarball, exec bits, contents renamed. --------
 D="$TMP/happy"; write_sources "$D/src"
@@ -280,6 +280,17 @@ if [[ "$EXEC_BITS_OK" -eq 1 ]]; then
 else
     contains "$OUT" "DT_NEEDED allowlist OK"; report $? "needed: libc alone passes the allowlist check"
     skip "needed: libc alone full package rc"
+fi
+
+# The exact set the real binary links against (dry run 51871862464): the
+# loader is part of the glibc family, so it is allowed.
+D="$TMP/needed-real"; write_sources "$D/src"
+run_package "$D" "1.0.0" "2.34" "libxkbcommon.so.0 libgcc_s.so.1 libm.so.6 libc.so.6 ld-linux-x86-64.so.2"
+if [[ "$EXEC_BITS_OK" -eq 1 ]]; then
+    expect_rc "needed: real-binary set (with ld-linux loader) passes" 0
+else
+    contains "$OUT" "DT_NEEDED allowlist OK"; report $? "needed: real-binary set passes the allowlist check"
+    skip "needed: real-binary set full package rc"
 fi
 
 D="$TMP/needed-empty"; write_sources "$D/src"

@@ -15,7 +15,9 @@
 #   - glibc: the highest GLIBC_x.y symbol version in `objdump -T` output
 #     must be <= 2.35, compared numerically (2.9 < 2.35).
 #   - DT_NEEDED allowlist (`objdump -p`): libc.so.6, libm.so.6,
-#     libgcc_s.so.1 (the glibc family) plus exactly libxkbcommon.so.0.
+#     libgcc_s.so.1, ld-linux-x86-64.so.2 (the glibc family - the loader is
+#     emitted as a NEEDED entry by the linker on this toolchain; proven by
+#     dry run 51871862464) plus exactly libxkbcommon.so.0.
 #     Anything else - and an empty NEEDED list - fails.
 # Any objdump failure, missing source or malformed version fails before a
 # tarball is written.
@@ -31,7 +33,7 @@ fail() { echo "release-linux: error: $*" >&2; exit 1; }
 
 GLIBC_FLOOR_MAJOR=2
 GLIBC_FLOOR_MINOR=35
-ALLOWED_NEEDED=(libc.so.6 libm.so.6 libgcc_s.so.1 libxkbcommon.so.0)
+ALLOWED_NEEDED=(libc.so.6 libm.so.6 libgcc_s.so.1 ld-linux-x86-64.so.2 libxkbcommon.so.0)
 EXEC_FILES=(kemon-agent kemon-launch)
 
 is_valid_version() { # X.Y.Z, no leading zeros, minor/patch < 100 (same as release-verify.sh)
