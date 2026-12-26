@@ -264,6 +264,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: x86_64-pc-windows-msvc
+      # dumpbin is NOT on PATH on windows-latest (dry-run 51875087984 proved
+      # it). Locate it under the runner's VS install via vswhere and put it
+      # on PATH for the package step; the script still fails closed if it
+      # cannot be found, and its PE-parse proof runs regardless.
+      - name: Put dumpbin on PATH
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "vswhere found no VS install with VC tools" }
+          $dumpbin = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction Stop | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found under $vsPath" }
+          $dumpbinDir = Split-Path $dumpbin.FullName
+          echo "dumpbin: $($dumpbin.FullName)"
+          echo "$dumpbinDir" >> $env:GITHUB_PATH
       # The script harness first (stub dumpbin, fixture PEs), so a parsing
       # regression fails before the build starts. build-windows has no
       # container, so the runner's pwsh is the real tool.
