@@ -90,7 +90,7 @@ android {
         applicationId = "id.kemon"
         minSdk = 26
         targetSdk = 36
-        versionName = "0.1.0"
+        versionName = "1.0.0"
         // Derived from versionName above - the single source of truth.
         // (release-verify.sh greps the versionName line, so it stays a
         // plain literal; versionCode itself is never hand-edited.)

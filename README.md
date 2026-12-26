@@ -22,9 +22,8 @@ Discovery is issue #2; manual connection is issue #3; Pairing is issue #4; the s
 
 Downloads are published as GitHub Releases:
 [the latest release on GitHub](https://github.com/englr18/Kemon/releases/latest).
-*Until the first Release publishes, there is no download — that link will have
-nothing to show yet.* Each Release carries exactly these assets (described by
-pattern; the Release notes link the files for that version):
+Each Release carries exactly these assets (described by pattern; the
+Release notes link the files for that version):
 
 - `kemon-agent-<version>-windows-x86_64.exe` — Windows desktop agent
 - `kemon-agent-<version>-linux-x86_64.tar.gz` — Linux desktop agent tarball

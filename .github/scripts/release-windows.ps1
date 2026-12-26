@@ -36,7 +36,7 @@
       file info alike) matching --version + ".0", ProductName "Kemon"
       and FileDescription "Kemon desktop agent". The version comes from
       the Cargo package version at build time (agent/build.rs), so a
-      dry run at 0.1.0 carries 0.1.0 metadata - never a hardcoded
+      dry run carries the manifest version's metadata - never a hardcoded
       release version.
     - Icon: an RT_ICON PNG payload (the launcher artwork) and an
       RT_GROUP_ICON must be embedded.

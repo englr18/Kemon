@@ -312,7 +312,7 @@ jobs:
   # the release-profile build (cargo build --release) carries the
   # windows_subsystem attribute, strip=true and the embedded icon/version
   # metadata (agent/build.rs derives the version from the Cargo package
-  # version, so a dry run here proves the 0.1.0 metadata too). The packaging
+  # version, so a dry run here proves the manifest-version metadata too). The packaging
   # script (.github/scripts/release-windows.ps1) proves all of it from the
   # binary before copying: the imported-DLL set (PE import directory +
   # `dumpbin /DEPENDENTS`) must carry no dynamic CRT (VCRUNTIME140*.dll,
@@ -407,9 +407,9 @@ jobs:
   # trigger bind it to the pushed tag, and it runs only after the build
   # gates pass, so a failed build publishes nothing and any asset-set
   # mismatch fails before the Release is visible. The notes file is gated by the verify job
-  # in release mode (W1); in dry-run mode notes are absent for the manifest
-  # version (0.1.0), so assemble's notes path is a generated placeholder
-  # and only the assertion/checksum/body-generation machinery is proved.
+  # in release mode (W1); in dry-run mode assemble builds its body from a
+  # generated placeholder instead of a notes file, so only the
+  # assertion/checksum/body-generation machinery is proved there.
   # Dry-run mode (workflow_dispatch) never creates a Release: it uploads
   # the four files as one clearly-named dryrun-* artifact, 3-day retention.
   release:
