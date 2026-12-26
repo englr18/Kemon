@@ -312,9 +312,10 @@ jobs:
   # the release-profile build (cargo build --release) carries the
   # windows_subsystem attribute, strip=true and the embedded icon/version
   # metadata (agent/build.rs derives the version from the Cargo package
-  # version, so a dry run here proves the manifest-version metadata too). The packaging
-  # script (.github/scripts/release-windows.ps1) proves all of it from the
-  # binary before copying: the imported-DLL set (PE import directory +
+  # version, so a dry run here proves the manifest-version metadata
+  # too). The packaging script (.github/scripts/release-windows.ps1)
+  # proves all of it from the binary before copying: the imported-DLL
+  # set (PE import directory +
   # `dumpbin /DEPENDENTS`) must carry no dynamic CRT (VCRUNTIME140*.dll,
   # MSVCP*.dll, api-ms-win-crt-*.dll or ucrtbase.dll), the subsystem must be
   # WINDOWS_GUI (2, no console window), the RT_VERSION strings/fixed info
@@ -433,10 +434,10 @@ jobs:
           pattern: ${{ github.event_name == 'workflow_dispatch' && 'dryrun-kemon-*' || 'kemon-*' }}
           path: assets
           merge-multiple: true
-      # Dry-run notes: the manifest-version notes file does not exist in
-      # dry-run mode (the verify job only reports it), so write the clearly
-      # labelled placeholder the body is built from. In release mode the
-      # gated notes file is used as-is.
+      # Dry-run notes: the verify job only reports the manifest-version
+      # notes file in dry-run mode, so write the clearly labelled
+      # placeholder the body is built from. In release mode the gated
+      # notes file is used as-is.
       - name: Prepare the dry-run notes placeholder
         if: github.event_name == 'workflow_dispatch'
         env:

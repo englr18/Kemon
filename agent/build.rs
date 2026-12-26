@@ -3,8 +3,8 @@
 //!
 //! The version numbers are derived from the Cargo package version
 //! (`CARGO_PKG_VERSION`, set by Cargo from `agent/Cargo.toml`) — never a
-//! hardcoded release version — so a dry-run build at 0.1.0 carries 0.1.0
-//! metadata and the 1.0.0 release-prep bump carries 1.0.0.
+//! hardcoded release version — so a dry-run build carries the manifest
+//! version's metadata, and the 1.0.0 release-prep bump carries 1.0.0.
 //!
 //! Windows targets only; on every other platform this build script is a
 //! no-op, so the Linux build is unchanged. Gated on the *target* OS
