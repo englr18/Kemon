@@ -33,11 +33,13 @@ GLIBC_FLOOR_MAJOR=2
 GLIBC_FLOOR_MINOR=35
 ALLOWED_NEEDED=(libc.so.6 libm.so.6 libgcc_s.so.1 libxkbcommon.so.0)
 EXEC_FILES=(kemon-agent kemon-launch)
-SHIP_FILES=(kemon-agent kemon-launch kemon.desktop kemon.png LICENSE README.txt)
 
-is_valid_version() { # X.Y.Z, no leading zeros (same shape as release-verify.sh)
+is_valid_version() { # X.Y.Z, no leading zeros, minor/patch < 100 (same as release-verify.sh)
     local v="$1"
-    [[ "$v" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+    [[ "$v" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
+    local minor="${v#*.}"; minor="${minor%%.*}"
+    local patch="${v##*.}"
+    (( 10#$minor < 100 && 10#$patch < 100 ))
 }
 
 objdump_out() { # objdump_out <flag> <binary> -> stdout; fails the script on error
@@ -86,13 +88,13 @@ check_needed_allowlist() { # check_needed_allowlist <binary>
     libs="$(needed_libs "$1")"
     [[ -n "$libs" ]] || fail "no DT_NEEDED entries found in $1 (objdump -p); refusing to pass vacuously"
     count="$(printf '%s\n' "$libs" | wc -l)"
-    echo "release-linux: DT_NEEDED ($count): $(printf '%s ' $libs)"
+    echo "release-linux: DT_NEEDED ($count): $(printf '%s\n' "$libs" | tr '\n' ' ')"
     while IFS= read -r lib; do
         ok=0
         for allowed in "${ALLOWED_NEEDED[@]}"; do
             if [[ "$lib" == "$allowed" ]]; then ok=1; break; fi
         done
-        [[ "$ok" -eq 1 ]] || fail "DT_NEEDED entry '$lib' is outside the allowlist (${ALLOWED_NEEDED[*]} + libxkbcommon.so.0)"
+        [[ "$ok" -eq 1 ]] || fail "DT_NEEDED entry '$lib' is outside the allowlist (${ALLOWED_NEEDED[*]})"
     done <<< "$libs"
     echo "release-linux: DT_NEEDED allowlist OK"
 }
@@ -112,12 +114,9 @@ verify_tarball_file() {
     listing="$(tar -tzf "$tarball" 2>&1)" \
         || { echo "release-linux: error: cannot list tarball $tarball: $listing" >&2; return 1; }
     actual="$(printf '%s\n' "$listing" | sed 's:/$::' | LC_ALL=C sort)"
-    expected="$(printf '%s\n' "$top" "kemon-agent-${version}-linux-x86_64/LICENSE" \
-        "kemon-agent-${version}-linux-x86_64/README.txt" \
-        "kemon-agent-${version}-linux-x86_64/kemon-agent" \
-        "kemon-agent-${version}-linux-x86_64/kemon-launch" \
-        "kemon-agent-${version}-linux-x86_64/kemon.desktop" \
-        "kemon-agent-${version}-linux-x86_64/kemon.png" | LC_ALL=C sort)"
+    expected="$(printf '%s\n' "$top" "$top/LICENSE" "$top/README.txt" \
+        "$top/kemon-agent" "$top/kemon-launch" "$top/kemon.desktop" \
+        "$top/kemon.png" | LC_ALL=C sort)"
     if [[ "$actual" != "$expected" ]]; then
         echo "release-linux: error: tarball $tarball does not hold exactly $top/ plus the six files (kemon-agent, kemon-launch, kemon.desktop, kemon.png, LICENSE, README.txt)" >&2
         echo "release-linux: tarball contents:" >&2
@@ -166,7 +165,7 @@ cmd_package() {
     [[ -n "$out_dir" ]]      || fail "--out-dir is required"
     is_valid_version "$version" \
         || fail "version '$version' is not a strict X.Y.Z version (no leading zeros)"
-    local src label
+    local src
     for src in "$binary" "$launch" "$desktop" "$readme" "$icon" "$license_file"; do
         [[ -f "$src" ]] || fail "source file not found: $src"
     done

@@ -69,7 +69,9 @@ case "${1:-}" in
         echo ""
         echo "DYNAMIC SYMBOL TABLE:"
         if [[ "${STUB_GLIBC:-2.34}" == "none" ]]; then
-            echo "0000000000000000      DF *UND* 0000000000000000 (GLIBC_2.2.5) puts"
+            # No GLIBC_x.y token at all: the floor must fail closed, never
+            # pass vacuously on an empty parse.
+            echo "0000000000000000      DF *UND* 0000000000000000 puts"
         else
             echo "0000000000000000      DF *UND* 0000000000000000 GLIBC_2.14  memcpy@GLIBC_2.14"
             echo "0000000000000000      DF *UND* 0000000000000000 GLIBC_${STUB_GLIBC}  __libc_start_main@GLIBC_${STUB_GLIBC}"
@@ -79,7 +81,10 @@ case "${1:-}" in
         echo "$2:     file format elf64-x86-64"
         echo ""
         echo "Dynamic Section:"
-        for lib in ${STUB_NEEDED:-libc.so.6 libm.so.6 libgcc_s.so.1 libxkbcommon.so.0}; do
+        # ${var-default} (no colon): only an UNSET STUB_NEEDED gets the
+        # default list; an explicit empty value means "no NEEDED lines",
+        # which is exactly the case under test below.
+        for lib in ${STUB_NEEDED-libc.so.6 libm.so.6 libgcc_s.so.1 libxkbcommon.so.0}; do
             printf '  NEEDED               %s\n' "$lib"
         done
         echo "  XXXXXX               0x000000000000000e (SONAME) [stub]"
@@ -307,7 +312,7 @@ run_package "$D" "1.0.0" "2.34" "$ALLOWED_NEEDED"
 expect_rc "inputs: missing source file fails" 1
 contains "$OUT" "LICENSE"; report $? "inputs: failure names the missing source"
 
-for V in "" "1.0" "v1.0.0" "01.0.0" "1.0.0.0" "../evil"; do
+for V in "" "1.0" "v1.0.0" "01.0.0" "1.0.0.0" "../evil" "1.100.0" "1.0.100"; do
     D="$TMP/bad-version-$(echo "${V:-empty}" | tr -c 'a-zA-Z0-9' '_')"
     write_sources "$D/src"
     run_package "$D" "$V" "2.34" "$ALLOWED_NEEDED"
