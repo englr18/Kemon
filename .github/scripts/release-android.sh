@@ -28,8 +28,8 @@
 # ship, not just the build output they were copied from. The source APK is
 # copied, never moved.
 #
-# The fingerprint is public information (committed in the workflow;
-# publishing it in the README is A5/README work, issue #42) - never a secret.
+# The fingerprint is public information (committed in the workflow and
+# published in the README download section, issue #42) - never a secret.
 set -uo pipefail
 # No `set -e`: every failure path is explicit (fail() below, or a `|| fail`
 # guard), matching the neighbouring scripts - adding -e would change the

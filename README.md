@@ -79,6 +79,7 @@ directory (the same steps as the `README.txt` inside the tarball):
 mkdir -p ~/.local/bin ~/.local/share/applications \
          ~/.local/share/icons/hicolor/512x512/apps
 cp kemon-agent kemon-launch ~/.local/bin/
+chmod +x ~/.local/bin/kemon-agent ~/.local/bin/kemon-launch
 cp kemon.desktop ~/.local/share/applications/
 cp kemon.png ~/.local/share/icons/hicolor/512x512/apps/kemon.png
 ```
@@ -105,7 +106,13 @@ sha256sum -c kemon-<version>-sha256sums.txt
 To upgrade, quit the agent, copy the new `kemon-agent` over the old one
 (redo the other `cp` steps if the launcher, desktop entry, or icon
 changed), remove any other copies you may have left, and start it again.
-To uninstall, quit the agent and remove the files copied above.
+To uninstall, quit the agent and remove the files copied above:
+
+```sh
+rm ~/.local/bin/kemon-agent ~/.local/bin/kemon-launch \
+   ~/.local/share/applications/kemon.desktop \
+   ~/.local/share/icons/hicolor/512x512/apps/kemon.png
+```
 
 ### Android
 
@@ -126,8 +133,8 @@ FD:77:57:06:FD:A6:85:D8:E4:F8:6D:9B:A2:FC:D7:81:6C:BA:CD:9C:58:94:C7:B9:B9:E1:A2
 
 Power users can check a downloaded APK against it with
 `apksigner verify --print-certs`. Installing a new release over the old one keeps your
-pairings; an APK signed with any other key will refuse to install over it,
-which is how you know it does not come from us.
+pairings; when updating an existing install, Android refuses an APK signed
+with any other key — which is how you know it does not come from us.
 
 ### Checksums
 
