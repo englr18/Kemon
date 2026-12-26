@@ -5,10 +5,10 @@
 #   workflow_dispatch    -> dry-run mode (identical gates; never publishes)
 #
 # This file currently provides the verify job, the signing-secret probe, the
-# test gates, and the Linux build job (W2, issue #33). The remaining build
-# jobs (W3 Windows, W4 Android) and the release job (W5) slot in behind the
-# gates; until they land, a tag push runs the gates and publishes nothing,
-# and a dry run reaches the placeholder artifact wiring.
+# test gates, the Linux build job (W2, issue #33) and the Windows build job
+# (W3, issue #34). The remaining build job (W4 Android) and the release job
+# (W5) slot in behind the gates; until they land, a tag push runs the gates
+# and publishes nothing, and a dry run reaches the placeholder artifact wiring.
 name: Release
 
 on:
@@ -237,7 +237,65 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 1 || 7 }}
           if-no-files-found: error
 
-  # Placeholder artifact wiring (dry-run only). W3-W5 replace this job with
+  # Windows asset build (W3, issue #34): windows-latest with the same pinned
+  # toolchain as the Linux build (agent/rust-toolchain.toml, 1.100.1 - see
+  # test-agent-windows for why the action ref carries the pin). Static CRT
+  # (+crt-static) so the exe needs no Visual C++ Redistributable on a clean
+  # machine - there is no installer to chain one. The packaging script
+  # (.github/scripts/release-windows.ps1) proves it from the binary: the
+  # imported-DLL set is read from the PE import directory and from
+  # `dumpbin /DEPENDENTS`, and any VCRUNTIME140.dll, api-ms-win-crt-*.dll or
+  # ucrtbase.dll fails the job (dumpbin is on PATH on the windows-latest
+  # runner; script-harness stub cases fail closed when it is not). Uploaded
+  # as a workflow artifact in BOTH modes (1-day retention in dry-run mode;
+  # in release mode W5's release job downloads it in the same run).
+  build-windows:
+    name: Build Windows asset (static CRT)
+    needs: [verify, android-signing-probe, test-agent-linux, test-agent-windows, test-android]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      asset_name: ${{ steps.package.outputs.asset_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same pinning shape as test-agent-windows (see the note there): the
+      # action's default toolchain input selects 1.100.1.
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with:
+          targets: x86_64-pc-windows-msvc
+      # The script harness first (stub dumpbin, fixture PEs), so a parsing
+      # regression fails before the build starts. build-windows has no
+      # container, so the runner's pwsh is the real tool.
+      - name: Test the packaging script
+        shell: pwsh
+        run: ./.github/scripts/release-windows-test.ps1
+      - name: Build the agent (release, static CRT)
+        working-directory: agent
+        env:
+          RUSTFLAGS: '-C target-feature=+crt-static'
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Package the Windows exe
+        id: package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: >-
+          ./.github/scripts/release-windows.ps1 package
+          --version "$env:VERSION"
+          --binary agent/target/x86_64-pc-windows-msvc/release/kemon-agent.exe
+          --out-dir dist
+      # Both modes upload: dry-run so the asset can be inspected (1-day
+      # retention); release mode so W5 can download it in the same run.
+      - name: Upload the Windows exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.event_name == 'workflow_dispatch' && format('dryrun-{0}', steps.package.outputs.asset_name) || steps.package.outputs.asset_name }}
+          path: dist/${{ steps.package.outputs.asset_name }}
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 1 || 7 }}
+          if-no-files-found: error
+
+  # Placeholder artifact wiring (dry-run only). W4-W5 replace this job with
   # the remaining build and release jobs. Condition-guarded so it can never run
   # or upload in release mode, and a Release is never created here.
   dryrun-placeholder:
