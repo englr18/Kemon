@@ -4,11 +4,11 @@
 #   push of a vX.Y.Z tag -> release mode (gated by docs/releases/v{version}.md)
 #   workflow_dispatch    -> dry-run mode (identical gates; never publishes)
 #
-# This file currently provides the verify job, the signing-secret probe, and
-# the test gates. The build jobs (W2 Linux, W3 Windows, W4 Android) and the
-# release job (W5) slot in behind the gates; until they land, a tag push runs
-# the gates and publishes nothing, and a dry run reaches the placeholder
-# artifact wiring.
+# This file currently provides the verify job, the signing-secret probe, the
+# test gates, and the Linux build job (W2, issue #33). The remaining build
+# jobs (W3 Windows, W4 Android) and the release job (W5) slot in behind the
+# gates; until they land, a tag push runs the gates and publishes nothing,
+# and a dry run reaches the placeholder artifact wiring.
 name: Release
 
 on:
@@ -159,8 +159,74 @@ jobs:
       - name: Android unit tests
         run: ./gradlew :app:testDebugUnitTest
 
-  # Placeholder artifact wiring (dry-run only). W2-W5 replace this job with
-  # the real build and release jobs. Condition-guarded so it can never run
+  # Linux asset build (W2, issue #33): the same pinned ubuntu:22.04
+  # container that runs the Linux test gate - identical digest, inlined for
+  # the same reason (see test-agent-linux above). Builds kemon-agent and
+  # packages it with .github/scripts/release-linux.sh: glibc floor and
+  # DT_NEEDED allowlist proven from the binary, six-file tarball with
+  # exec bits proven from the archive listing. In dry-run mode the tarball
+  # is uploaded as a 1-day workflow artifact; in release mode W5's release
+  # job downloads it (this job only ever uploads artifacts, never creates a
+  # Release).
+  build-linux:
+    name: Build Linux asset (pinned container)
+    needs: [verify, android-signing-probe, test-agent-linux, test-agent-windows, test-android]
+    runs-on: ubuntu-latest
+    container: ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+    permissions:
+      contents: read
+    outputs:
+      asset_name: ${{ steps.package.outputs.asset_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same dependency set as test-agent-linux, plus binutils for objdump
+      # (the floor checks parse it).
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            binutils ca-certificates curl gcc libc6-dev libxkbcommon-dev pkg-config
+      - name: Install pinned Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install --profile minimal
+          rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' agent/rust-toolchain.toml)"
+      # The script's own harness runs first, in this same container: a
+      # packaging regression fails before the build starts. The container
+      # has real POSIX modes, so the exec-bit cases run instead of SKIP.
+      - name: Test the packaging script
+        run: bash .github/scripts/release-linux-test.sh
+      - name: Build the agent (release)
+        working-directory: agent
+        run: cargo build --release --locked
+      - name: Package the Linux tarball
+        id: package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: >-
+          bash .github/scripts/release-linux.sh package
+          --version "$VERSION"
+          --binary agent/target/release/kemon-agent
+          --launch agent/linux/kemon-launch
+          --desktop agent/linux/kemon.desktop
+          --readme agent/linux/README.txt
+          --icon app/src/main/ic_launcher-playstore.png
+          --license LICENSE
+          --out-dir dist
+      - name: Upload the Linux tarball (dry-run artifact)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dryrun-${{ steps.package.outputs.asset_name }}
+          path: dist/${{ steps.package.outputs.asset_name }}
+          retention-days: 1
+          if-no-files-found: error
+
+  # Placeholder artifact wiring (dry-run only). W3-W5 replace this job with
+  # the remaining build and release jobs. Condition-guarded so it can never run
   # or upload in release mode, and a Release is never created here.
   dryrun-placeholder:
     name: Dry-run placeholder artifact
