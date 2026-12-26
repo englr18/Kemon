@@ -11,7 +11,9 @@
                     dist/kemon-agent-{version}-windows-x86_64.exe.
     verify          All proofs standalone (static CRT, subsystem, version
                     metadata, icon) against an already-built exe.
-    verify-imports  The static-CRT proof standalone.
+    verify-imports  Deprecated alias of verify without --version: static-CRT
+                    proof plus subsystem/icon proof; version values reported
+                    but not matched. Prefer verify.
 
   Static-CRT proof (proven from the binary, never asserted):
     The exe was built with `+crt-static` (RUSTFLAGS in the workflow), so it
@@ -23,9 +25,8 @@
     closed - the proof never passes vacuously.
 
   Exe-prep proof (issue #38; proven from the binary, never asserted). The
-  resource compiler is the canonical
-  C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\rc.exe the MSVC
-  build searches for (agent/build.rs):
+  resource compiler is the Windows SDK rc.exe the MSVC build searches for
+  (agent/build.rs):
     - Subsystem: the PE optional header's Subsystem must be 2
       (IMAGE_SUBSYSTEM_WINDOWS_GUI) - the release exe is a tray app and
       must not spawn a console window on double-click. (3, WINDOWS_CUI,
@@ -37,8 +38,13 @@
       the Cargo package version at build time (agent/build.rs), so a
       dry run at 0.1.0 carries 0.1.0 metadata - never a hardcoded
       release version.
-    - Icon: an RT_ICON payload (PNG) and an RT_GROUP_ICON must be
-      embedded.
+    - Icon: an RT_ICON PNG payload (the launcher artwork) and an
+      RT_GROUP_ICON must be embedded.
+    - Strip: [profile.release] strip = true in agent/Cargo.toml (config
+      control, not a binary observable: on MSVC the flag changes no PE
+      field - the exe still references its PDB - so a binary assertion
+      would pass vacuously. The build must keep strip = true; the Linux
+      binary's symbols are the observable there, checked by W2.)
 
   Usage:
     release-windows.ps1 package --version <X.Y.Z> --binary <exe> --out-dir <dir>
@@ -145,14 +151,10 @@ function Get-PeImportedDlls([string]$Path) {
     $layout = Get-PeLayout $Path
     $bytes = $layout.Bytes
     $dirOff = $layout.DirOff
-    $rva2off = {
-        param([uint32]$Rva)
-        return (Convert-RvaToOffset $layout $Rva)
-    }
 
     $impRva = [System.BitConverter]::ToUInt32($bytes, $dirOff + 8)
     if ($impRva -eq 0) { throw "no import directory (no imports to check): $Path" }
-    $impOff = & $rva2off $impRva
+    $impOff = Convert-RvaToOffset $layout $impRva
     if ($impOff -lt 0) { throw "import directory RVA 0x{0:X} maps to no section: $Path" -f $impRva }
 
     $names = New-Object System.Collections.Generic.List[string]
@@ -164,7 +166,7 @@ function Get-PeImportedDlls([string]$Path) {
         $ft = [System.BitConverter]::ToUInt32($bytes, $d + 16)
         if ($oft -eq 0 -and $nameRva -eq 0 -and $ft -eq 0) { break }   # null terminator
         if ($nameRva -eq 0) { throw "import descriptor with no name RVA: $Path" }
-        $nameOff = & $rva2off $nameRva
+        $nameOff = Convert-RvaToOffset $layout $nameRva
         if ($nameOff -lt 0) { throw "import name RVA 0x{0:X} maps to no section: $Path" -f $nameRva }
         $names.Add((Get-AsciiStringAt $layout $nameOff))
     }
@@ -427,7 +429,7 @@ function Assert-ExePrep([string]$Path, [string]$Version) {
         Fail "exe-prep proof failed for ${Path}: cannot read PE subsystem: $($_.Exception.Message)"
     }
     if ($subsystem -ne 2) {
-        $name = switch ($subsystem) { 2 { 'WINDOWS_GUI' } 3 { 'WINDOWS_CUI' } default { "unknown($subsystem)" } }
+        $name = switch ($subsystem) { 3 { 'WINDOWS_CUI' } default { "unknown($subsystem)" } }
         Fail "exe is not a GUI-subsystem binary: subsystem $subsystem ($name) in $Path; the release exe must be subsystem 2 (WINDOWS_GUI) so double-clicking it opens no console window"
     }
     Write-Host "release-windows: subsystem OK - $Path is WINDOWS_GUI (2)"
@@ -461,7 +463,16 @@ function Assert-ExePrep([string]$Path, [string]$Version) {
     }
     if ($null -eq $icon -or $icon.Length -eq 0) { Fail "no RT_ICON payload embedded in $Path" }
     if ($null -eq $group -or $group.Length -eq 0) { Fail "no RT_GROUP_ICON payload embedded in $Path" }
-    Write-Host "release-windows: icon OK - $Path embeds an icon ($($icon.Length) bytes) and icon group ($($group.Length) bytes)"
+    # The embedded icon must be the launcher PNG (agent/resources/kemon.ico,
+    # derived from app/src/main/ic_launcher-playstore.png), not any payload:
+    # check the PNG magic and the group header's entry count/size.
+    if ($icon.Length -lt 8 -or $icon[0] -ne 137 -or $icon[1] -ne 80 -or $icon[2] -ne 78 -or $icon[3] -ne 71) {
+        Fail "embedded RT_ICON in $Path is not PNG data; expected the launcher PNG from resources/kemon.ico"
+    }
+    if ($group.Length -lt 6) { Fail "embedded RT_GROUP_ICON in $Path is truncated" }
+    $groupCount = [System.BitConverter]::ToUInt16($group, 4)
+    if ($groupCount -lt 1) { Fail "embedded RT_GROUP_ICON in $Path declares no icons" }
+    Write-Host "release-windows: icon OK - $Path embeds a PNG launcher icon ($($icon.Length) bytes, group declares $groupCount images, group $($group.Length) bytes)"
     return $vi
 }
 

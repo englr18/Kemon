@@ -1,14 +1,17 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Test harness for release-windows.ps1 (issue #34 / W3).
+  Test harness for release-windows.ps1 (issue #34 / W3, exe prep #38).
 
 .DESCRIPTION
-  Exercises package + verify-imports against fixture PEs (real PE bytes:
-  one import each) and a stub `dumpbin` on PATH whose /DEPENDENTS output
-  mimics the real format. The script's CRT proof unions the PE-parsed
-  imports with the dumpbin-parsed imports, so cases drive detection from
-  either side. Never builds the real agent. Exits 0 when all pass.
+  Exercises package + verify-imports + verify against fixture PEs (real
+  PE bytes: one import each, plus a real .rsrc with RT_ICON/RT_GROUP_ICON/
+  RT_VERSION for the #38 cases) and a stub `dumpbin` on PATH whose
+  /DEPENDENTS output mimics the real format. The script's CRT proof unions
+  the PE-parsed imports with the dumpbin-parsed imports, so cases drive
+  detection from either side; the #38 reader unit cases dot-source the
+  script and read subsystem/version/icon back from the fixture bytes.
+  Never builds the real agent. Exits 0 when all pass.
 #>
 $ErrorActionPreference = 'Stop'
 
@@ -393,6 +396,9 @@ try {
     Report ($vi.ProductVersionRaw -eq '0.1.0.0') "pe: fixed ProductVersion read (got '$($vi.ProductVersionRaw)')"
     $icon = Get-PeIcon (Join-Path $D 'kemon-agent.exe')
     Report ($null -ne $icon -and $icon.Length -gt 0) 'pe: RT_ICON payload read'
+    Report ($icon.Length -ge 8 -and $icon[0] -eq 137 -and $icon[1] -eq 80 -and $icon[2] -eq 78 -and $icon[3] -eq 71) 'pe: RT_ICON payload is PNG data'
+    $groupIcon = Get-PeIconGroup (Join-Path $D 'kemon-agent.exe')
+    Report ($groupIcon.Length -ge 14) 'pe: RT_GROUP_ICON header read'
     $group = Get-PeIconGroup (Join-Path $D 'kemon-agent.exe')
     Report ($null -ne $group -and $group.Length -gt 0) 'pe: RT_GROUP_ICON payload read'
 
@@ -452,6 +458,17 @@ try {
     $D = Join-Path $Tmp 'vi-subsystem'; Write-Sources $D
     Invoke-Script @('verify-imports', '--binary', (Join-Path $D 'kemon-agent-console.exe')) @{ STUB_DEPS = $StaticDeps }
     Report ($RC -ne 0) 'verify-imports: console subsystem fails'
+
+    # verify (canonical #38 entry point) against the good fixture, and a
+    # version-mismatched binary that must fail the version match.
+    $D = Join-Path $Tmp 'verify-good'; Write-Sources $D
+    Invoke-Script @('verify', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent.exe')) @{ STUB_DEPS = $StaticDeps }
+    Report ($RC -eq 0) "verify: matching binary passes (rc=$RC)"
+    Report (Contains $OUT 'verify OK') 'verify: logs the verify proof'
+
+    $D = Join-Path $Tmp 'verify-mismatch'; Write-Sources $D
+    Invoke-Script @('verify', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent-vermismatch.exe')) @{ STUB_DEPS = $StaticDeps }
+    Report ($RC -ne 0) 'verify: version mismatch fails'
 
     # --- Case variants ------------------------------------------------------------
     $D = Join-Path $Tmp 'pkg-lower'; Write-Sources $D

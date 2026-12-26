@@ -7,12 +7,17 @@
 //! metadata and the 1.0.0 release-prep bump carries 1.0.0.
 //!
 //! Windows targets only; on every other platform this build script is a
-//! no-op, so the Linux build is unchanged. `winresource` invokes rc.exe
-//! from the Windows SDK (`C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\rc.exe`
-//! on the canonical install, found via the registry / RC_PATH). The crate
-//! is a Windows-only build-dependency, so the embed call is cfg-gated.
+//! no-op, so the Linux build is unchanged. Gated on the *target* OS
+//! (`CARGO_CFG_TARGET_OS`), not the host cfg, so a cross-compile embeds
+//! exactly when the target is Windows. `winresource` invokes the Windows
+//! SDK resource compiler (rc.exe), found via the registry / RC_PATH. The
+//! crate is a Windows-only build-dependency, so the embed call is cfg-gated
+//! (host cfg and target cfg coincide in both CI jobs).
 
 fn main() {
+    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("windows")) {
+        return;
+    }
     #[cfg(windows)]
     embed_resources();
 }
@@ -20,14 +25,18 @@ fn main() {
 #[cfg(windows)]
 fn embed_resources() {
     let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION set by Cargo");
+    let mut nums = [0u64; 3];
     let mut parts = version.split('.');
-    let major: u64 = parts.next().and_then(|p| p.parse().ok()).expect("CARGO_PKG_VERSION major");
-    let minor: u64 = parts.next().and_then(|p| p.parse().ok()).expect("CARGO_PKG_VERSION minor");
-    let patch: u64 = parts.next().and_then(|p| p.parse().ok()).expect("CARGO_PKG_VERSION patch");
+    for slot in nums.iter_mut() {
+        *slot = parts
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("CARGO_PKG_VERSION '{version}' is not a strict X.Y.Z version"));
+    }
     if parts.next().is_some() {
         panic!("CARGO_PKG_VERSION '{version}' is not a strict X.Y.Z version");
     }
-    let packed: u64 = (major << 48) | (minor << 32) | (patch << 16);
+    let packed: u64 = (nums[0] << 48) | (nums[1] << 32) | (nums[2] << 16);
     let version4 = format!("{version}.0");
 
     let mut res = winresource::WindowsResource::new();
