@@ -398,11 +398,15 @@ jobs:
   # (defense in depth on top of W4's immediate check), and builds the
   # release body: docs/releases/v{version}.md verbatim plus the appended
   # asset table and checksum verification snippet (release-publish.sh
-  # assemble). Release mode only: gh release create for the tag with that
-  # body and exactly the four assets - --verify-tag plus the tag trigger
-  # bind it to the pushed tag, and it runs only after the build gates pass,
-  # so a failed build publishes nothing and any asset-set mismatch fails
-  # before the Release exists. The notes file is gated by the verify job
+  # assemble). Release mode only (code-review finding, issue #36): the
+  # Release is created as a DRAFT with that body and exactly the four
+  # assets, its asset set is asserted by name, and only then published
+  # (gh release edit --draft=false). gh release create with assets is not
+  # atomic - a mid-upload failure must never leave a published Release
+  # missing assets, so the draft absorbs it. --verify-tag plus the tag
+  # trigger bind it to the pushed tag, and it runs only after the build
+  # gates pass, so a failed build publishes nothing and any asset-set
+  # mismatch fails before the Release is visible. The notes file is gated by the verify job
   # in release mode (W1); in dry-run mode notes are absent for the manifest
   # version (0.1.0), so assemble's notes path is a generated placeholder
   # and only the assertion/checksum/body-generation machinery is proved.
@@ -456,10 +460,18 @@ jobs:
           --body-out release-body.md
       - name: Show the assembled release body
         run: cat release-body.md
-      # Release mode only: create the Release for the pushed tag with the
-      # notes body and exactly the four assets. --verify-tag binds the
-      # target to the existing tag ref.
-      - name: Create the GitHub Release
+      # Release mode only: create the Release for the pushed tag as a
+      # DRAFT with the notes body and exactly the four assets, assert the
+      # draft carries exactly those four (by name), then publish it.
+      # `gh release create` with assets is two operations (create, then
+      # upload) with no transaction between them: publishing directly
+      # would leave a published Release missing assets if an upload failed
+      # part-way. A failed upload now leaves only an invisible draft a
+      # re-run can complete, and the asset-count assertion closes the
+      # "upload reported success but attached fewer files" gap before the
+      # `gh release edit --draft=false` publish step. --verify-tag binds
+      # the target to the existing tag ref.
+      - name: Create the draft Release with assets
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -468,12 +480,42 @@ jobs:
         run: >-
           gh release create "$TAG"
           --verify-tag
+          --draft
           --title "Kemon v${VERSION}"
           --notes-file release-body.md
           "assets/kemon-agent-${VERSION}-windows-x86_64.exe"
           "assets/kemon-agent-${VERSION}-linux-x86_64.tar.gz"
           "assets/kemon-phone-${VERSION}-android.apk"
           "assets/${{ steps.assemble.outputs.checksums_name }}"
+      - name: Assert the draft carries exactly the four assets
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          CHECKSUMS_NAME: ${{ steps.assemble.outputs.checksums_name }}
+        run: |
+          names="$(gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
+          expected="$(printf '%s\n' \
+            "kemon-agent-${VERSION}-windows-x86_64.exe" \
+            "kemon-agent-${VERSION}-linux-x86_64.tar.gz" \
+            "kemon-phone-${VERSION}-android.apk" \
+            "$CHECKSUMS_NAME" | LC_ALL=C sort)"
+          if [[ "$names" != "$expected" ]]; then
+            echo "release draft asset assertion failed for $TAG" >&2
+            echo "expected exactly:" >&2
+            printf '%s\n' "$expected" >&2
+            echo "draft carries:" >&2
+            printf '%s\n' "$names" >&2
+            exit 1
+          fi
+          echo "draft asset assertion OK - $TAG carries exactly the four assets"
+      - name: Publish the Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --draft=false
       # Dry-run mode only: upload the four files as one clearly-named
       # artifact - no Release is created.
       - name: Upload the dry-run assets

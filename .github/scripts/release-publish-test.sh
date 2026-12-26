@@ -59,6 +59,29 @@ EOF
 chmod +x "$STUBBIN/apksigner"
 STUB="$STUBBIN/apksigner"
 
+# Stub sha256sum for the binary-marker case (C2): a wrapper on PATH only
+# when STUB_SHA256SUM=1; it rewrites the text marker "  name" to the binary
+# marker " *name" on generated output, and passes -c through untouched.
+cat > "$STUBBIN/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+REAL_SUM="$(command -v sha256sum.real 2>/dev/null || true)"
+if [[ -z "$REAL_SUM" ]]; then
+    for d in /usr/bin /bin; do
+        [[ -x "$d/sha256sum" ]] && REAL_SUM="$d/sha256sum" && break
+    done
+fi
+if [[ "${STUB_SHA256SUM:-0}" == "1" ]]; then
+    args=("$@")
+    for a in "${args[@]}"; do
+        [[ "$a" == "-c" || "$a" == "--check" ]] && exec "$REAL_SUM" "$@"
+    done
+    "$REAL_SUM" "$@" | sed -E 's/^([0-9a-f]{64})  /\1 */'
+    exit ${PIPESTATUS[0]}
+fi
+exec "$REAL_SUM" "$@"
+EOF
+chmod +x "$STUBBIN/sha256sum"
+
 # Real expected fingerprint shape (public, per issue #42); stub prints the
 # same digest lower-case without colons, as real apksigner does.
 GOOD_FP_COLON="FD:77:57:06:FD:A6:85:D8:E4:F8:6D:9B:A2:FC:D7:81:6C:BA:CD:9C:58:94:C7:B9:B9:E1:A2:74:35:24:80:44"
@@ -69,6 +92,10 @@ WRONG_FP="00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 #   windows fixture -> 74e0cb569e95b05ae2cb4bdda89f2e8d8a731899d0fb07201d4a06476751cef2
 #   linux fixture   -> c7a1aa92b98cc9309be476f4dccc34c43cd7c127349ada91b84bf9c440ae6173
 #   apk fixture     -> 8039e3f6a43efebb45d3691505ef3dd8c20167a64b7195606d0ccad6b6fe8445
+#
+# A stub `sha256sum` (STUB_SHA256SUM=1) emits the binary marker ` *name`
+# like Git-Bash on Windows, so the two-space normalization in the script is
+# exercised here even though the Linux release job's sha256sum needs it not.
 WIN_SUM="74e0cb569e95b05ae2cb4bdda89f2e8d8a731899d0fb07201d4a06476751cef2"
 LINUX_SUM="c7a1aa92b98cc9309be476f4dccc34c43cd7c127349ada91b84bf9c440ae6173"
 APK_SUM="8039e3f6a43efebb45d3691505ef3dd8c20167a64b7195606d0ccad6b6fe8445"
@@ -142,6 +169,27 @@ contains "$GHOUT" "checksums_name=kemon-0.1.0-sha256sums.txt"; report $? "assemb
 # Exactly four regular files in the assembled dir - nothing else (no .tmp).
 COUNT="$(find "$D/assets" -maxdepth 1 -type f | wc -l)"
 [[ "$COUNT" -eq 4 ]]; report $? "assemble: exactly four files after assembly (count=$COUNT)"
+
+# --- Binary-marker sha256sum output is normalized to two spaces. ----------------
+setup_case binary-marker 0.1.0
+OUT="$D/out.txt"; GHOUT="$D/github-output.txt"; : > "$GHOUT"
+STUB_SHA256SUM=1 PATH="$STUBBIN:$PATH" STUB_FP="$GOOD_FP_PLAIN" GITHUB_OUTPUT="$GHOUT" \
+    bash "$SCRIPT" assemble \
+        --version "0.1.0" \
+        --dir "$D/assets" \
+        --apk "$D/assets/kemon-phone-0.1.0-android.apk" \
+        --expected-fingerprint "$GOOD_FP_COLON" \
+        --apksigner "$STUB" \
+        --notes "$D/notes/v0.1.0.md" \
+        --body-out "$D/body.md" > "$OUT" 2>&1
+RC=$?; expect_rc "assemble: binary-marker sha256sum output still passes" 0
+SUMS="$D/assets/kemon-0.1.0-sha256sums.txt"
+if [[ -f "$SUMS" ]] && cmp -s "$SUMS" "$TMP/expected-sums.txt"; then
+    report 0 "assemble: binary-marker output normalized to two spaces"
+else
+    report 1 "assemble: binary-marker output normalized to two spaces"
+    [[ -f "$SUMS" ]] && { echo "--- got:"; cat "$SUMS"; }
+fi
 
 # --- Missing / extra / wrong-version assets fail before any sums file. -----------
 for CASE in missing-windows missing-linux missing-apk extra-file wrong-version; do

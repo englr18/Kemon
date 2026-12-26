@@ -14,8 +14,8 @@
 #
 # The release job is the only contents: write job. It downloads the three
 # build artifacts, runs assemble, then either publishes the Release
-# (gh release create, release mode) or uploads the four files as dry-run
-# artifacts (dry-run mode).
+# (draft create + asset assertion + publish, release mode) or uploads the
+# four files as dry-run artifacts (dry-run mode).
 set -uo pipefail
 
 fail() { echo "release-publish: error: $*" >&2; exit 1; }
@@ -144,7 +144,10 @@ cmd_verify_apk() {
     [[ -f "$apk" ]] || fail "APK not found: $apk"
     local expected apksigner
     expected="$(normalize_fingerprint "$expected_raw")"
-    apksigner="$(resolve_apksigner "$apksigner_arg")"
+    # resolve_apksigner fails inside the command substitution, so it exits
+    # only that subshell; guard explicitly (same idiom as release-android.sh).
+    apksigner="$(resolve_apksigner "$apksigner_arg")" || fail "apksigner location failed"
+    [[ -n "$apksigner" ]] || fail "apksigner location returned nothing; refusing to skip the fingerprint check"
     echo "release-publish: using apksigner: $apksigner"
     assert_fingerprint "$apksigner" "$apk" "$expected" || exit 1
     echo "release-publish: verify-apk OK - $apk"
@@ -228,12 +231,15 @@ cmd_assemble() {
     ( cd "$dir" && sha256sum -c "$(basename "$tmp")" ) >/dev/null \
         || { rm -f "$tmp"; fail "generated $sums_name does not verify against the assembled assets"; }
     mv "$tmp" "$dir/$sums_name" \
-        || fail "cannot move $sums_name into place in $dir"
+        || { rm -f "$tmp"; fail "cannot move $sums_name into place in $dir"; }
 
     # --- Re-verify the APK fingerprint (defense in depth on top of W4). ---
     local expected_fp apksigner
     expected_fp="$(normalize_fingerprint "$expected_raw")"
-    apksigner="$(resolve_apksigner "$apksigner_arg")"
+    # resolve_apksigner fails inside the command substitution, so it exits
+    # only that subshell; guard explicitly (same idiom as release-android.sh).
+    apksigner="$(resolve_apksigner "$apksigner_arg")" || { rm -f "$dir/$sums_name"; fail "apksigner location failed; removed $dir/$sums_name"; }
+    [[ -n "$apksigner" ]] || { rm -f "$dir/$sums_name"; fail "apksigner location returned nothing; refusing to skip the fingerprint check; removed $dir/$sums_name"; }
     echo "release-publish: using apksigner: $apksigner"
     if ! assert_fingerprint "$apksigner" "$apk" "$expected_fp"; then
         rm -f "$dir/$sums_name"
@@ -260,7 +266,7 @@ cmd_assemble() {
         printf 'sha256sum -c %s\n' "$sums_name"
         printf '```\n'
     } > "$body_tmp" || { rm -f "$body_tmp"; fail "cannot write release body to $body_out"; }
-    mv "$body_tmp" "$body_out" || fail "cannot move release body into place: $body_out"
+    mv "$body_tmp" "$body_out" || { rm -f "$body_tmp"; fail "cannot move release body into place: $body_out"; }
 
     if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
         echo "checksums_name=$sums_name" >> "$GITHUB_OUTPUT"
