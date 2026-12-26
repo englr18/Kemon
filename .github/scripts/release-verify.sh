@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
-# release-verify.sh - version/notes gate and signing-secret probe for the
-# release workflow (.github/workflows/release.yml, issue #32 / W1).
+# release-verify.sh - version/notes gate for the release workflow
+# (.github/workflows/release.yml, issue #32 / W1).
 #
 # Modes:
 #   verify  Tag/manifest equality plus the release-notes gate. Run by the
 #           verify job, which declares no environment and reads no secret.
 #           Emits `version=` and `mode=` job outputs.
-#   probe   Signing-secret presence check. Run only by the placeholder
-#           Android job, which declares the `release` environment. Prints
-#           names only - never a value, never a length.
 #
 # Version shapes: strict X.Y.Z, no leading zeros, minor and patch below 100
 # (the Android versionCode scheme major*10000 + minor*100 + patch, issue #41).
@@ -114,24 +111,7 @@ cmd_verify() {
     echo "release-verify: $mode OK - version $version ($cargo_v == $gradle_v), notes $notes_state"
 }
 
-cmd_probe() {
-    local missing=()
-    [[ -n "${KEMON_RELEASE_KEYSTORE_BASE64:-}" ]] \
-        || missing+=("KEMON_RELEASE_KEYSTORE_BASE64")
-    [[ -n "${KEMON_RELEASE_KEYSTORE_PASSWORD:-}" ]] \
-        || missing+=("KEMON_RELEASE_KEYSTORE_PASSWORD")
-    if [[ "${#missing[@]}" -gt 0 ]]; then
-        local name
-        for name in "${missing[@]}"; do
-            echo "release-verify: error: required signing secret $name is missing or empty in the 'release' environment (see issue #30)" >&2
-        done
-        exit 1
-    fi
-    echo "release-verify: signing secrets present in the 'release' environment"
-}
-
 case "${1:-}" in
     verify) shift; cmd_verify "$@" ;;
-    probe)  shift; cmd_probe "$@" ;;
-    *) fail "usage: $0 <verify|probe> ..." ;;
+    *) fail "usage: $0 <verify> ..." ;;
 esac

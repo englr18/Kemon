@@ -4,11 +4,12 @@
 #   push of a vX.Y.Z tag -> release mode (gated by docs/releases/v{version}.md)
 #   workflow_dispatch    -> dry-run mode (identical gates; never publishes)
 #
-# This file currently provides the verify job, the test gates, the Linux
-# build job (W2, issue #33), the Windows build job (W3, issue #34) and the
-# Android build job (W4, issue #37). The release job (W5) slots in behind
-# the gates; until it lands, a tag push runs the gates and publishes
-# nothing, and a dry run reaches the placeholder artifact wiring.
+# Jobs: verify, the test gates, the three build jobs (W2 #33, W3 #34,
+# W4 #37), and the release job (W5, issue #36) - the only contents: write
+# job. It downloads the three build assets, asserts the exact asset set,
+# generates and verifies the checksums file, re-verifies the APK
+# fingerprint, and in release mode publishes the GitHub Release; in dry-run
+# mode it proves the same over the dry-run artifacts and uploads them.
 name: Release
 
 on:
@@ -17,8 +18,8 @@ on:
       - 'v*'
   workflow_dispatch:
 
-# Least privilege: every job here is read-only. Only W5's release job
-# (contents: write) is added later, per issue #32.
+# Least privilege: the workflow default is read-only; only the release job
+# (W5, issue #36) declares contents: write, at job level.
 permissions:
   contents: read
 
@@ -387,30 +388,103 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 1 || 7 }}
           if-no-files-found: error
 
-  # Placeholder artifact wiring (dry-run only). W5 replaces this job with
-  # the release job. Condition-guarded so it can never run or upload in
-  # release mode, and a Release is never created here.
-  dryrun-placeholder:
-    name: Dry-run placeholder artifact
-    needs: [verify, test-agent-linux, test-agent-windows, test-android]
-    if: github.event_name == 'workflow_dispatch'
+  # Release job (W5, issue #36) - replaces the former dry-run placeholder
+  # job wholesale. The only job with contents: write. It downloads the
+  # three build assets (upload-artifact names them after their files in
+  # release mode; download-artifact with `path:` flattens each single-file
+  # artifact into the assets dir), asserts the exact asset set, generates
+  # and verifies kemon-{version}-sha256sums.txt over the three binaries,
+  # re-verifies the APK fingerprint against the committed expected value
+  # (defense in depth on top of W4's immediate check), and builds the
+  # release body: docs/releases/v{version}.md verbatim plus the appended
+  # asset table and checksum verification snippet (release-publish.sh
+  # assemble). Release mode only: gh release create for the tag with that
+  # body and exactly the four assets - --verify-tag plus the tag trigger
+  # bind it to the pushed tag, and it runs only after the build gates pass,
+  # so a failed build publishes nothing and any asset-set mismatch fails
+  # before the Release exists. The notes file is gated by the verify job
+  # in release mode (W1); in dry-run mode notes are absent for the manifest
+  # version (0.1.0), so assemble's notes path is a generated placeholder
+  # and only the assertion/checksum/body-generation machinery is proved.
+  # Dry-run mode (workflow_dispatch) never creates a Release: it uploads
+  # the four files as one clearly-named dryrun-* artifact, 3-day retention.
+  release:
+    name: Release (publish or dry-run upload)
+    needs: [verify, build-linux, build-windows, build-android]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.build-android.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+    outputs:
+      checksums_name: ${{ steps.assemble.outputs.checksums_name }}
     steps:
-      - name: Write placeholder contents
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The script harness first: an assembly/assertion regression fails
+      # the release job before any asset is trusted.
+      - name: Test the publish script
+        run: bash .github/scripts/release-publish-test.sh
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ github.event_name == 'workflow_dispatch' && 'dryrun-kemon-*' || 'kemon-*' }}
+          path: assets
+          merge-multiple: true
+      # Dry-run notes: the manifest-version notes file does not exist in
+      # dry-run mode (the verify job only reports it), so write the clearly
+      # labelled placeholder the body is built from. In release mode the
+      # gated notes file is used as-is.
+      - name: Prepare the dry-run notes placeholder
+        if: github.event_name == 'workflow_dispatch'
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-          MODE: ${{ needs.verify.outputs.mode }}
         run: |
-          printf 'Kemon release pipeline dry run (issue #32 placeholder).\n' > placeholder.txt
-          printf 'version: %s\n' "$VERSION" >> placeholder.txt
-          printf 'mode: %s\n' "$MODE" >> placeholder.txt
-          cat placeholder.txt
-      - name: Upload placeholder artifact
+          printf '# Kemon v%s (dry run)\n\nDry-run placeholder notes - no release is published from this run.\n' "$VERSION" > notes-dryrun.md
+      # Same committed expected fingerprint as W4 (public information).
+      - name: Assemble assets, checksums, body
+        id: assemble
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          NOTES: ${{ github.event_name == 'workflow_dispatch' && 'notes-dryrun.md' || format('docs/releases/v{0}.md', needs.verify.outputs.version) }}
+          EXPECTED_FINGERPRINT: 'FD:77:57:06:FD:A6:85:D8:E4:F8:6D:9B:A2:FC:D7:81:6C:BA:CD:9C:58:94:C7:B9:B9:E1:A2:74:35:24:80:44'
+        run: >-
+          bash .github/scripts/release-publish.sh assemble
+          --version "$VERSION"
+          --dir assets
+          --apk "assets/kemon-phone-${VERSION}-android.apk"
+          --expected-fingerprint "$EXPECTED_FINGERPRINT"
+          --notes "$NOTES"
+          --body-out release-body.md
+      - name: Show the assembled release body
+        run: cat release-body.md
+      # Release mode only: create the Release for the pushed tag with the
+      # notes body and exactly the four assets. --verify-tag binds the
+      # target to the existing tag ref.
+      - name: Create the GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: >-
+          gh release create "$TAG"
+          --verify-tag
+          --title "Kemon v${VERSION}"
+          --notes-file release-body.md
+          "assets/kemon-agent-${VERSION}-windows-x86_64.exe"
+          "assets/kemon-agent-${VERSION}-linux-x86_64.tar.gz"
+          "assets/kemon-phone-${VERSION}-android.apk"
+          "assets/${{ steps.assemble.outputs.checksums_name }}"
+      # Dry-run mode only: upload the four files as one clearly-named
+      # artifact - no Release is created.
+      - name: Upload the dry-run assets
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dryrun-placeholder-${{ needs.verify.outputs.version }}
-          path: placeholder.txt
-          retention-days: 1
+          name: dryrun-release-${{ needs.verify.outputs.version }}
+          path: |
+            assets/kemon-agent-${{ needs.verify.outputs.version }}-windows-x86_64.exe
+            assets/kemon-agent-${{ needs.verify.outputs.version }}-linux-x86_64.tar.gz
+            assets/kemon-phone-${{ needs.verify.outputs.version }}-android.apk
+            assets/${{ steps.assemble.outputs.checksums_name }}
+          retention-days: 3
           if-no-files-found: error

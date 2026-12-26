@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test harness for release-verify.sh (issue #32 / W1).
 #
-# Exercises the script's two modes against fixture manifests - never the real
+# Exercises the script's verify mode against fixture manifests - never the real
 # agent/Cargo.toml or app/build.gradle.kts. The fixtures carry decoys (a
 # [workspace.package] version and a commented-out versionName) so a passing
 # case also proves the parsers read the right lines.
@@ -171,53 +171,14 @@ D="$TMP/case-malformed-cargo-version"; write_fixtures "$D" "0.1" "0.1.0"
 run_verify "$D" ""
 expect_rc "manifests: malformed cargo version fails" 1
 
-# --- Probe mode: names the missing secret, never prints a value. ---
-CANARY_B64="CANARY-KEYSTORE-BASE64-VALUE"
-CANARY_PW="CANARY-KEYSTORE-PASSWORD-VALUE"
-
-OUT="$TMP/probe-out.txt"
-KEMON_RELEASE_KEYSTORE_BASE64="$CANARY_B64" KEMON_RELEASE_KEYSTORE_PASSWORD="$CANARY_PW" \
-    "$SCRIPT" probe > "$OUT" 2>&1
-RC=$?; expect_rc "probe: both secrets present passes" 0
-if grep -qF "$CANARY_B64" "$OUT" || grep -qF "$CANARY_PW" "$OUT"; then
-    report 1 "probe: success output leaks no secret value"
-else
-    report 0 "probe: success output leaks no secret value"
-fi
-
-OUT="$TMP/probe-out.txt"
-KEMON_RELEASE_KEYSTORE_PASSWORD="$CANARY_PW" bash -c \
-    'unset KEMON_RELEASE_KEYSTORE_BASE64; exec "$@"' _ "$SCRIPT" probe > "$OUT" 2>&1
-RC=$?; expect_rc "probe: missing keystore base64 fails" 1
-contains "$OUT" "KEMON_RELEASE_KEYSTORE_BASE64"; report $? "probe: failure names KEMON_RELEASE_KEYSTORE_BASE64"
-if grep -qF "$CANARY_PW" "$OUT"; then
-    report 1 "probe: failure output leaks no secret value"
-else
-    report 0 "probe: failure output leaks no secret value"
-fi
-
-OUT="$TMP/probe-out.txt"
-KEMON_RELEASE_KEYSTORE_BASE64="$CANARY_B64" bash -c \
-    'unset KEMON_RELEASE_KEYSTORE_PASSWORD; exec "$@"' _ "$SCRIPT" probe > "$OUT" 2>&1
-RC=$?; expect_rc "probe: missing keystore password fails" 1
-contains "$OUT" "KEMON_RELEASE_KEYSTORE_PASSWORD"; report $? "probe: failure names KEMON_RELEASE_KEYSTORE_PASSWORD"
-
-OUT="$TMP/probe-out.txt"
-env -u KEMON_RELEASE_KEYSTORE_BASE64 -u KEMON_RELEASE_KEYSTORE_PASSWORD \
-    "$SCRIPT" probe > "$OUT" 2>&1
-RC=$?; expect_rc "probe: both secrets missing fails" 1
-contains "$OUT" "KEMON_RELEASE_KEYSTORE_BASE64"; report $? "probe: both-missing names the base64 secret"
-contains "$OUT" "KEMON_RELEASE_KEYSTORE_PASSWORD"; report $? "probe: both-missing names the password secret"
-
-OUT="$TMP/probe-out.txt"
-KEMON_RELEASE_KEYSTORE_BASE64="" KEMON_RELEASE_KEYSTORE_PASSWORD="$CANARY_PW" \
-    "$SCRIPT" probe > "$OUT" 2>&1
-RC=$?; expect_rc "probe: empty base64 secret fails" 1
-
-# --- Unknown mode fails loudly. ---
+# --- The removed probe mode fails loudly as an unknown mode. ---
 OUT="$TMP/probe-out.txt"
 "$SCRIPT" frobnicate > "$OUT" 2>&1
 RC=$?; expect_rc "cli: unknown mode fails" 1
+
+OUT="$TMP/probe-out.txt"
+"$SCRIPT" probe > "$OUT" 2>&1
+RC=$?; expect_rc "cli: removed probe mode fails" 1
 
 echo "release-verify-test: $PASSED passed, $FAILED failed"
 [[ "$FAILED" -eq 0 ]]
