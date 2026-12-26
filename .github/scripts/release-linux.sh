@@ -25,8 +25,9 @@
 # Tarball: kemon-agent-{version}-linux-x86_64.tar.gz holding a single
 # top-level directory of the same name with exactly kemon-agent,
 # kemon-launch, kemon.desktop, kemon.png (from ic_launcher-playstore.png),
-# LICENSE and README.txt. Exec bits are normalized at staging and then
-# proven from `tar -tvf` of the finished archive.
+# LICENSE, README.txt and THIRD_PARTY_NOTICES.md (issue #49). Exec bits are
+# normalized at staging and then proven from `tar -tvf` of the finished
+# archive.
 set -uo pipefail
 
 fail() { echo "release-linux: error: $*" >&2; exit 1; }
@@ -117,10 +118,11 @@ verify_tarball_file() {
         || { echo "release-linux: error: cannot list tarball $tarball: $listing" >&2; return 1; }
     actual="$(printf '%s\n' "$listing" | sed 's:/$::' | LC_ALL=C sort)"
     expected="$(printf '%s\n' "$top" "$top/LICENSE" "$top/README.txt" \
+        "$top/THIRD_PARTY_NOTICES.md" \
         "$top/kemon-agent" "$top/kemon-launch" "$top/kemon.desktop" \
         "$top/kemon.png" | LC_ALL=C sort)"
     if [[ "$actual" != "$expected" ]]; then
-        echo "release-linux: error: tarball $tarball does not hold exactly $top/ plus the six files (kemon-agent, kemon-launch, kemon.desktop, kemon.png, LICENSE, README.txt)" >&2
+        echo "release-linux: error: tarball $tarball does not hold exactly $top/ plus the seven files (kemon-agent, kemon-launch, kemon.desktop, kemon.png, LICENSE, README.txt, THIRD_PARTY_NOTICES.md)" >&2
         echo "release-linux: tarball contents:" >&2
         printf '%s\n' "$actual" >&2
         return 1
@@ -138,12 +140,12 @@ verify_tarball_file() {
             return 1
         fi
     done
-    echo "release-linux: tarball OK - $top/ holds exactly the six files; kemon-agent and kemon-launch are executable"
+    echo "release-linux: tarball OK - $top/ holds exactly the seven files; kemon-agent and kemon-launch are executable"
     printf '%s\n' "$verbose"
 }
 
 cmd_package() {
-    local version="" binary="" launch="" desktop="" readme="" icon="" license_file="" out_dir=""
+    local version="" binary="" launch="" desktop="" readme="" icon="" license_file="" notices_file="" out_dir=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --version) version="$2"; shift 2 ;;
@@ -153,6 +155,7 @@ cmd_package() {
             --readme)  readme="$2"; shift 2 ;;
             --icon)    icon="$2"; shift 2 ;;
             --license) license_file="$2"; shift 2 ;;
+            --notices) notices_file="$2"; shift 2 ;;
             --out-dir) out_dir="$2"; shift 2 ;;
             *) fail "unknown argument: $1" ;;
         esac
@@ -164,11 +167,12 @@ cmd_package() {
     [[ -n "$readme" ]]       || fail "--readme is required"
     [[ -n "$icon" ]]         || fail "--icon is required"
     [[ -n "$license_file" ]] || fail "--license is required"
+    [[ -n "$notices_file" ]] || fail "--notices is required"
     [[ -n "$out_dir" ]]      || fail "--out-dir is required"
     is_valid_version "$version" \
         || fail "version '$version' is not a strict X.Y.Z version (no leading zeros)"
     local src
-    for src in "$binary" "$launch" "$desktop" "$readme" "$icon" "$license_file"; do
+    for src in "$binary" "$launch" "$desktop" "$readme" "$icon" "$license_file" "$notices_file"; do
         [[ -f "$src" ]] || fail "source file not found: $src"
     done
     # Exec bits are preserved, not manufactured: the sources must already
@@ -197,6 +201,7 @@ cmd_package() {
     cp "$icon"         "$stage/$top/kemon.png"    || fail "copy failed: $icon"
     cp "$license_file" "$stage/$top/LICENSE"      || fail "copy failed: $license_file"
     cp "$readme"       "$stage/$top/README.txt"   || fail "copy failed: $readme"
+    cp "$notices_file" "$stage/$top/THIRD_PARTY_NOTICES.md" || fail "copy failed: $notices_file"
     # Belt and braces only: exec bits were proven on the sources above;
     # this guarantees the staged copies carry them regardless of how cp
     # handled modes on the host filesystem.

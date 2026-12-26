@@ -110,6 +110,7 @@ write_sources() {
     printf 'fake README\n' > "$dir/README.txt"
     printf 'fake icon bytes\n' > "$dir/ic_launcher-playstore.png"
     printf 'MIT License (fake)\n' > "$dir/LICENSE"
+    printf 'Third-party notices (fake)\n' > "$dir/THIRD_PARTY_NOTICES.md"
     chmod 0755 "$dir/kemon-agent" "$dir/kemon-launch"
 }
 
@@ -130,13 +131,14 @@ run_package() {
             --readme "$dir/src/README.txt" \
             --icon "$dir/src/ic_launcher-playstore.png" \
             --license "$dir/src/LICENSE" \
+            --notices "$dir/src/THIRD_PARTY_NOTICES.md" \
             --out-dir "$dir/out" > "$OUT" 2>&1
     RC=$?
 }
 
 ALLOWED_NEEDED="libc.so.6 libm.so.6 libgcc_s.so.1 ld-linux-x86-64.so.2 libxkbcommon.so.0"
 
-# --- Happy path: exact six-file tarball, exec bits, contents renamed. --------
+# --- Happy path: exact seven-file tarball, exec bits, contents renamed. ------
 D="$TMP/happy"; write_sources "$D/src"
 run_package "$D" "0.1.0" "2.34" "$ALLOWED_NEEDED"
 if [[ "$EXEC_BITS_OK" -eq 1 ]]; then
@@ -161,6 +163,7 @@ cat > "$EXPECTED_LISTING" <<'EOF'
 kemon-agent-0.1.0-linux-x86_64
 kemon-agent-0.1.0-linux-x86_64/LICENSE
 kemon-agent-0.1.0-linux-x86_64/README.txt
+kemon-agent-0.1.0-linux-x86_64/THIRD_PARTY_NOTICES.md
 kemon-agent-0.1.0-linux-x86_64/kemon-agent
 kemon-agent-0.1.0-linux-x86_64/kemon-launch
 kemon-agent-0.1.0-linux-x86_64/kemon.desktop
@@ -169,9 +172,9 @@ EOF
 if [[ -f "$TARBALL" ]]; then
     tar -tzf "$TARBALL" | sed 's:/$::' | LC_ALL=C sort > "$D/listing.txt"
     if cmp -s "$EXPECTED_LISTING" "$D/listing.txt"; then
-        report 0 "package: tarball holds exactly the top dir plus six files"
+        report 0 "package: tarball holds exactly the top dir plus seven files"
     else
-        report 1 "package: tarball holds exactly the top dir plus six files"
+        report 1 "package: tarball holds exactly the top dir plus seven files"
         diff "$EXPECTED_LISTING" "$D/listing.txt" || true
     fi
     # Exec bits are proven from the archive listing itself.
@@ -195,7 +198,8 @@ if [[ -f "$TARBALL" ]]; then
     TOP="$D/extract/kemon-agent-0.1.0-linux-x86_64"
     for pair in "kemon-agent:kemon-agent" "kemon-launch:kemon-launch" \
                 "kemon.desktop:kemon.desktop" "README.txt:README.txt" \
-                "ic_launcher-playstore.png:kemon.png" "LICENSE:LICENSE"; do
+                "ic_launcher-playstore.png:kemon.png" "LICENSE:LICENSE" \
+                "THIRD_PARTY_NOTICES.md:THIRD_PARTY_NOTICES.md"; do
         src="${pair%%:*}"; shipped="${pair##*:}"
         if cmp -s "$D/src/$src" "$TOP/$shipped"; then
             report 0 "package: $src ships as $shipped with identical contents"
@@ -212,12 +216,12 @@ if [[ -f "$TARBALL" ]]; then
     fi
 else
     if [[ "$EXEC_BITS_OK" -eq 1 ]]; then
-        report 1 "package: tarball holds exactly the top dir plus six files"
+        report 1 "package: tarball holds exactly the top dir plus seven files"
         report 1 "package: kemon-agent carries the exec bit in the tarball"
         report 1 "package: kemon-launch carries the exec bit in the tarball"
         report 1 "package: extracted executables are executable"
     else
-        skip "package: tarball holds exactly the top dir plus six files"
+        skip "package: tarball holds exactly the top dir plus seven files"
         skip "package: kemon-agent carries the exec bit in the tarball"
         skip "package: kemon-launch carries the exec bit in the tarball"
         skip "package: extracted executables are executable"
@@ -308,6 +312,7 @@ PATH="$STUBBIN:$PATH" STUB_FAIL=1 bash "$SCRIPT" package \
     --readme "$D/src/README.txt" \
     --icon "$D/src/ic_launcher-playstore.png" \
     --license "$D/src/LICENSE" \
+    --notices "$D/src/THIRD_PARTY_NOTICES.md" \
     --out-dir "$D/out" > "$OUT" 2>&1
 RC=$?
 expect_rc "objdump: objdump failure fails the package" 1
@@ -322,6 +327,11 @@ D="$TMP/missing-source"; write_sources "$D/src"; rm "$D/src/LICENSE"
 run_package "$D" "1.0.0" "2.34" "$ALLOWED_NEEDED"
 expect_rc "inputs: missing source file fails" 1
 contains "$OUT" "LICENSE"; report $? "inputs: failure names the missing source"
+
+D="$TMP/missing-notices"; write_sources "$D/src"; rm "$D/src/THIRD_PARTY_NOTICES.md"
+run_package "$D" "1.0.0" "2.34" "$ALLOWED_NEEDED"
+expect_rc "inputs: missing notices source file fails" 1
+contains "$OUT" "THIRD_PARTY_NOTICES.md"; report $? "inputs: failure names the missing notices source"
 
 # --- Exec bits preserved, not manufactured: a source stripped of its exec
 # bit fails before staging even when floors pass. ------------------------------
@@ -363,7 +373,7 @@ run_verify_tarball() { # run_verify_tarball <tarball> <version>
 D="$TMP/vt-noexec"; mkdir -p "$D/stage/kemon-agent-1.0.0-linux-x86_64"
 printf 'x\n' > "$D/stage/kemon-agent-1.0.0-linux-x86_64/kemon-agent"
 printf 'x\n' > "$D/stage/kemon-agent-1.0.0-linux-x86_64/kemon-launch"
-for f in kemon.desktop kemon.png LICENSE README.txt; do printf 'x\n' > "$D/stage/kemon-agent-1.0.0-linux-x86_64/$f"; done
+for f in kemon.desktop kemon.png LICENSE README.txt THIRD_PARTY_NOTICES.md; do printf 'x\n' > "$D/stage/kemon-agent-1.0.0-linux-x86_64/$f"; done
 chmod 0644 "$D/stage/kemon-agent-1.0.0-linux-x86_64/kemon-agent" \
            "$D/stage/kemon-agent-1.0.0-linux-x86_64/kemon-launch"
 tar -czf "$D/bad.tar.gz" -C "$D/stage" "kemon-agent-1.0.0-linux-x86_64"
@@ -376,9 +386,9 @@ chmod 0755 "$D/stage/kemon-agent-1.0.0-linux-x86_64/kemon-agent" \
 tar -czf "$D/good.tar.gz" -C "$D/stage" "kemon-agent-1.0.0-linux-x86_64"
 run_verify_tarball "$D/good.tar.gz" "1.0.0"
 if [[ "$EXEC_BITS_OK" -eq 1 ]]; then
-    expect_rc "verify-tarball: correct six-file tarball passes" 0
+    expect_rc "verify-tarball: correct seven-file tarball passes" 0
 else
-    skip "verify-tarball: correct six-file tarball passes"
+    skip "verify-tarball: correct seven-file tarball passes"
 fi
 
 run_verify_tarball "$D/good.tar.gz" "1.0.1"
@@ -387,7 +397,19 @@ expect_rc "verify-tarball: wrong version fails" 1
 printf 'stray\n' > "$D/stage/kemon-agent-1.0.0-linux-x86_64/stray.txt"
 tar -czf "$D/extra.tar.gz" -C "$D/stage" "kemon-agent-1.0.0-linux-x86_64"
 run_verify_tarball "$D/extra.tar.gz" "1.0.0"
-expect_rc "verify-tarball: extra seventh file fails" 1
+expect_rc "verify-tarball: extra eighth file fails" 1
+rm "$D/stage/kemon-agent-1.0.0-linux-x86_64/stray.txt"
+
+# A six-file tarball (THIRD_PARTY_NOTICES.md missing) must fail: the notices
+# file is part of the exact seven-file contract (issue #49).
+printf 'x\n' > "$D/stage/kemon-agent-1.0.0-linux-x86_64/stray.txt"
+mv "$D/stage/kemon-agent-1.0.0-linux-x86_64/THIRD_PARTY_NOTICES.md" "$D/notices.bak"
+tar -czf "$D/six.tar.gz" -C "$D/stage" "kemon-agent-1.0.0-linux-x86_64"
+run_verify_tarball "$D/six.tar.gz" "1.0.0"
+expect_rc "verify-tarball: six-file tarball without notices fails" 1
+contains "$OUT" "seven files"; report $? "verify-tarball: failure names the seven-file contract"
+mv "$D/notices.bak" "$D/stage/kemon-agent-1.0.0-linux-x86_64/THIRD_PARTY_NOTICES.md"
+rm "$D/stage/kemon-agent-1.0.0-linux-x86_64/stray.txt"
 
 run_verify_tarball "$D/does-not-exist.tar.gz" "1.0.0"
 expect_rc "verify-tarball: missing tarball fails" 1

@@ -232,7 +232,7 @@ jobs:
   # container that runs the Linux test gate - identical digest, inlined for
   # the same reason (see test-agent-linux above). Builds kemon-agent and
   # packages it with .github/scripts/release-linux.sh: glibc floor and
-  # DT_NEEDED allowlist proven from the binary, six-file tarball with
+  # DT_NEEDED allowlist proven from the binary, seven-file tarball with
   # exec bits proven from the archive listing. The tarball is uploaded as
   # a workflow artifact in BOTH modes (1-day retention in dry-run mode; in
   # release mode W5's release job downloads it in the same run and
@@ -291,6 +291,7 @@ jobs:
           --readme agent/linux/README.txt
           --icon app/src/main/ic_launcher-playstore.png
           --license LICENSE
+          --notices THIRD_PARTY_NOTICES.md
           --out-dir dist
       # Both modes upload: dry-run so the asset can be inspected (1-day
       # retention); release mode so W5 can download it in the same run.
