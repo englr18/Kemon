@@ -235,3 +235,9 @@ finally {
 
 Write-Host "release-windows-test: $Passed passed, $Failed failed, $Skipped skipped"
 if ($Failed -gt 0) { exit 1 }
+# Success must exit 0 explicitly: the last native command the harness ran
+# (a stub dumpbin case) leaves $LASTEXITCODE=1 behind, and pwsh propagates
+# it as the step's exit code - all 31 cases passed yet CI failed the step
+# (dry-run 51874400398).
+$global:LASTEXITCODE = 0
+exit 0
