@@ -169,6 +169,13 @@ cmd_package() {
     for src in "$binary" "$launch" "$desktop" "$readme" "$icon" "$license_file"; do
         [[ -f "$src" ]] || fail "source file not found: $src"
     done
+    # Exec bits are preserved, not manufactured: the sources must already
+    # carry them ($binary from cargo, $launch from the git index 100755),
+    # so a lost mode fails loudly here instead of being silently repaired
+    # at staging. The listing proof after tar is the second half.
+    for src in "$binary" "$launch"; do
+        [[ -x "$src" ]] || fail "source lacks the exec bit (must be preserved, not manufactured): $src"
+    done
 
     # Floor checks first: a binary that fails them leaves no tarball behind.
     check_glibc_floor "$binary"
@@ -188,8 +195,9 @@ cmd_package() {
     cp "$icon"         "$stage/$top/kemon.png"    || fail "copy failed: $icon"
     cp "$license_file" "$stage/$top/LICENSE"      || fail "copy failed: $license_file"
     cp "$readme"       "$stage/$top/README.txt"   || fail "copy failed: $readme"
-    # Normalize exec bits at staging rather than trusting checkout modes -
-    # on Windows checkouts every file arrives 0644/0755 by umask luck.
+    # Belt and braces only: exec bits were proven on the sources above;
+    # this guarantees the staged copies carry them regardless of how cp
+    # handled modes on the host filesystem.
     chmod 0755 "$stage/$top/kemon-agent" "$stage/$top/kemon-launch" \
         || fail "chmod failed on staged executables"
 

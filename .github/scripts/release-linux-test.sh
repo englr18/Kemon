@@ -98,19 +98,19 @@ EOF
 chmod +x "$STUBBIN/objdump"
 
 # --- Fixture sources ----------------------------------------------------------
-# write_sources <dir>: fake inputs with the repo's layout. The launcher is
-# made non-executable on purpose: packaging must normalize exec bits, not
-# trust whatever mode the checkout happens to carry.
+# write_sources <dir>: fake inputs with the repo's layout. Sources carry the
+# exec bits the real ones have (cargo output + git index 100755): packaging
+# must preserve them, and a fixture stripped of its exec bit must fail.
 write_sources() {
     local dir="$1"
     mkdir -p "$dir"
-    printf 'fake kemon-agent binary\n' > "$dir/kemon-agent"
+    printf '#!/bin/sh\necho fake agent\n' > "$dir/kemon-agent"
     printf '#!/bin/sh\necho fake launcher\n' > "$dir/kemon-launch"
     printf '[Desktop Entry]\nName=Kemon\n' > "$dir/kemon.desktop"
     printf 'fake README\n' > "$dir/README.txt"
     printf 'fake icon bytes\n' > "$dir/ic_launcher-playstore.png"
     printf 'MIT License (fake)\n' > "$dir/LICENSE"
-    chmod 0644 "$dir/kemon-launch"
+    chmod 0755 "$dir/kemon-agent" "$dir/kemon-launch"
 }
 
 # run_package <dir> <version> <glibc> <needed>
@@ -311,6 +311,27 @@ D="$TMP/missing-source"; write_sources "$D/src"; rm "$D/src/LICENSE"
 run_package "$D" "1.0.0" "2.34" "$ALLOWED_NEEDED"
 expect_rc "inputs: missing source file fails" 1
 contains "$OUT" "LICENSE"; report $? "inputs: failure names the missing source"
+
+# --- Exec bits preserved, not manufactured: a source stripped of its exec
+# bit fails before staging even when floors pass. ------------------------------
+if [[ "$EXEC_BITS_OK" -eq 1 ]]; then
+    D="$TMP/source-noexec-launch"; write_sources "$D/src"
+    chmod 0644 "$D/src/kemon-launch"
+    run_package "$D" "1.0.0" "2.34" "$ALLOWED_NEEDED"
+    expect_rc "exec-source: launcher without exec bit fails" 1
+    contains "$OUT" "kemon-launch"; report $? "exec-source: failure names the launcher"
+
+    D="$TMP/source-noexec-binary"; write_sources "$D/src"
+    chmod 0644 "$D/src/kemon-agent"
+    run_package "$D" "1.0.0" "2.34" "$ALLOWED_NEEDED"
+    expect_rc "exec-source: binary without exec bit fails" 1
+    contains "$OUT" "kemon-agent"; report $? "exec-source: failure names the binary"
+else
+    skip "exec-source: launcher without exec bit fails"
+    skip "exec-source: failure names the launcher"
+    skip "exec-source: binary without exec bit fails"
+    skip "exec-source: failure names the binary"
+fi
 
 for V in "" "1.0" "v1.0.0" "01.0.0" "1.0.0.0" "../evil" "1.100.0" "1.0.100"; do
     D="$TMP/bad-version-$(echo "${V:-empty}" | tr -c 'a-zA-Z0-9' '_')"

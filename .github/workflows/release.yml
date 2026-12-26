@@ -164,9 +164,10 @@ jobs:
   # the same reason (see test-agent-linux above). Builds kemon-agent and
   # packages it with .github/scripts/release-linux.sh: glibc floor and
   # DT_NEEDED allowlist proven from the binary, six-file tarball with
-  # exec bits proven from the archive listing. In dry-run mode the tarball
-  # is uploaded as a 1-day workflow artifact; in release mode W5's release
-  # job downloads it (this job only ever uploads artifacts, never creates a
+  # exec bits proven from the archive listing. The tarball is uploaded as
+  # a workflow artifact in BOTH modes (1-day retention in dry-run mode; in
+  # release mode W5's release job downloads it in the same run and
+  # publishes it - this job only ever uploads artifacts, never creates a
   # Release).
   build-linux:
     name: Build Linux asset (pinned container)
@@ -216,13 +217,14 @@ jobs:
           --icon app/src/main/ic_launcher-playstore.png
           --license LICENSE
           --out-dir dist
-      - name: Upload the Linux tarball (dry-run artifact)
-        if: github.event_name == 'workflow_dispatch'
+      # Both modes upload: dry-run so the asset can be inspected (1-day
+      # retention); release mode so W5 can download it in the same run.
+      - name: Upload the Linux tarball
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dryrun-${{ steps.package.outputs.asset_name }}
+          name: ${{ github.event_name == 'workflow_dispatch' && format('dryrun-{0}', steps.package.outputs.asset_name) || steps.package.outputs.asset_name }}
           path: dist/${{ steps.package.outputs.asset_name }}
-          retention-days: 1
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 1 || 7 }}
           if-no-files-found: error
 
   # Placeholder artifact wiring (dry-run only). W3-W5 replace this job with
