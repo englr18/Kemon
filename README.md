@@ -14,7 +14,147 @@ telemetry are not.
 
 The product spec is [SPEC.md](./SPEC.md); the cross-platform pairing wire format and
 Verification Value algorithm are in [docs/protocol/pairing.md](./docs/protocol/pairing.md).
+Third-party license notices for the shipped binaries are in
+[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 Discovery is issue #2; manual connection is issue #3; Pairing is issue #4; the scaffold is issue #15.
+
+## Download
+
+Downloads are published as GitHub Releases:
+[the latest release on GitHub](https://github.com/englr18/Kemon/releases/latest).
+*Until the first Release publishes, there is no download — that link will have
+nothing to show yet.* Each Release carries exactly these assets (described by
+pattern; the Release notes link the files for that version):
+
+- `kemon-agent-<version>-windows-x86_64.exe` — Windows desktop agent
+- `kemon-agent-<version>-linux-x86_64.tar.gz` — Linux desktop agent tarball
+- `kemon-phone-<version>-android.apk` — Android Phone app
+- `kemon-<version>-sha256sums.txt` — SHA-256 checksums for the three files above
+
+### System requirements
+
+- **Windows**: Windows 10 or 11, x86_64. No Visual C++ Redistributable is
+  needed (the exe is built with a static CRT). The agent runs unelevated —
+  no UAC prompt is expected, and it cannot inject input into elevated
+  windows (see the limitation under "Desktop agent" below).
+- **Linux**: x86_64 with glibc ≥ 2.35 (Ubuntu 22.04+, Debian 12+, Fedora 36+,
+  Arch, openSUSE; RHEL/Rocky/AlmaLinux 9 ship glibc 2.34 and are not
+  supported). Needs `libxkbcommon.so.0` and a D-Bus session bus for the
+  tray icon.
+- **Android**: Android 8.0 (API 26) or newer.
+
+### Windows
+
+Download `kemon-agent-<version>-windows-x86_64.exe`, verify it (below), and
+double-click it. The exe is unsigned and has no console window: it runs in
+the system tray with no terminal output, so look for the tray icon, not a
+window. On first run, allow the Windows Firewall prompt on **private**
+networks — if you block it, the Phone cannot reach the agent and it will
+appear silently unreachable.
+
+Because the exe is unsigned, Windows SmartScreen is expected behavior (the
+exact wording varies by Windows version): choose **More info**, then
+**Run anyway**. Your browser may likewise flag the download as uncommon;
+download only from the official Releases page above.
+
+Verify the download with PowerShell:
+
+```powershell
+Get-FileHash .\kemon-agent-<version>-windows-x86_64.exe -Algorithm SHA256
+```
+
+Compare the result with the matching line in `kemon-<version>-sha256sums.txt`.
+
+To upgrade, quit the agent, replace the old exe with the new one, and start
+it again — do not keep two versions side by side.
+
+### Linux
+
+Download `kemon-agent-<version>-linux-x86_64.tar.gz`, verify it (below),
+and extract it — the tarball extracts into a
+`kemon-agent-<version>-linux-x86_64/` directory. Install from inside that
+directory (the same steps as the `README.txt` inside the tarball):
+
+```sh
+mkdir -p ~/.local/bin ~/.local/share/applications \
+         ~/.local/share/icons/hicolor/512x512/apps
+cp kemon-agent kemon-launch ~/.local/bin/
+cp kemon.desktop ~/.local/share/applications/
+cp kemon.png ~/.local/share/icons/hicolor/512x512/apps/kemon.png
+```
+
+That puts a Kemon entry in your app grid; start it from there (on GNOME the
+tray icon additionally needs the "AppIndicator and KStatusNotifierItem
+Support" shell extension — without it, the app-grid entry opens the same
+status page). If `libxkbcommon.so.0` is missing, install it with your
+package manager: Debian/Ubuntu `sudo apt install libxkbcommon0`, Fedora
+`sudo dnf install libxkbcommon`, Arch `sudo pacman -S libxkbcommon`,
+openSUSE `sudo zypper install libxkbcommon0`. On Wayland, approve the
+one-time RemoteDesktop portal consent dialog when the agent asks; denying
+or revoking it stops input injection until you re-approve it (the tray's
+**Request input permission again** or the Setup help page). The `uinput`
+fallback is opt-in only — see the tarball `README.txt`.
+
+Verify the download in the directory containing the tarball and the
+checksums file:
+
+```sh
+sha256sum -c kemon-<version>-sha256sums.txt
+```
+
+To upgrade, quit the agent, copy the new `kemon-agent` over the old one
+(redo the other `cp` steps if the launcher, desktop entry, or icon
+changed), remove any other copies you may have left, and start it again.
+To uninstall, quit the agent and remove the files copied above.
+
+### Android
+
+Download `kemon-phone-<version>-android.apk` to your phone and open it to
+sideload. Android will ask you to allow installs from the browser or file
+manager you downloaded it with (Settings → *Install unknown apps*) — allow
+it for that source, then install. Google Play Protect will likely warn
+about installing an app from outside the Play Store; that warning is
+expected for a sideloaded app — choose **Install anyway** if you trust the
+download.
+
+Every release APK is signed with the same permanent key, for the life of
+the app. Its SHA-256 certificate fingerprint is:
+
+```
+FD:77:57:06:FD:A6:85:D8:E4:F8:6D:9B:A2:FC:D7:81:6C:BA:CD:9C:58:94:C7:B9:B9:E1:A2:74:35:24:80:44
+```
+
+Power users can check a downloaded APK against it with
+`apksigner verify --print-certs`. Installing a new release over the old one keeps your
+pairings; an APK signed with any other key will refuse to install over it,
+which is how you know it does not come from us.
+
+### Checksums
+
+`kemon-<version>-sha256sums.txt` is an integrity check against corruption
+in transit: it proves the file you downloaded is byte-for-byte the file
+the build produced. It is not a signature and proves nothing about who
+built it — the public CI workflow run attached to each Release is the
+provenance record.
+
+### Antivirus false positives
+
+The Windows exe is unsigned, and an unsigned tray app that injects
+keyboard/mouse input can look suspicious to antivirus scanners. If a
+scanner blocks a download whose hash verifies (above), report it to the
+scanner vendor as a false positive. Never disable your antivirus or add
+exclusions as a normal install step.
+
+### Updates
+
+There is no auto-update in 1.0. Update manually: on the desktop, download
+the new Release and replace the old files (above); on the Phone, install the new APK over the old one.
+
+### First pairing
+
+Install both sides, put the Phone and the PC on the same Wi-Fi, and follow
+the in-app onboarding to pair them. (The sections below are the developer
+build instructions from source.)
 
 ## Prerequisites
 

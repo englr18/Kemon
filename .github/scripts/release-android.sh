@@ -29,7 +29,7 @@
 # copied, never moved.
 #
 # The fingerprint is public information (committed in the workflow;
-# publishing it in the README is W5/README work, issue #36) - never a secret.
+# publishing it in the README is A5/README work, issue #42) - never a secret.
 set -uo pipefail
 # No `set -e`: every failure path is explicit (fail() below, or a `|| fail`
 # guard), matching the neighbouring scripts - adding -e would change the

@@ -74,7 +74,7 @@ jobs:
   # from the built APK (`apksigner verify --print-certs`, located under
   # $ANDROID_HOME/build-tools/ - apksigner is not on the runner PATH) against
   # the expected fingerprint committed below (public information; publishing
-  # it in the README is W5/README work, issue #36), renames the APK to
+  # it in the README is A5/README work, issue #42), renames the APK to
   # kemon-phone-{version}-android.apk, and re-proves the shipped copy.
   # Uploaded as a workflow artifact in BOTH modes (1-day retention in
   # dry-run mode; in release mode W5's release job downloads it in the same
@@ -116,8 +116,8 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           # The expected release-certificate SHA-256 fingerprint (public
-          # information; publishing it in the README is W5/README work,
-          # issue #36). A mismatched, unsigned, or debug-signed build
+          # information; publishing it in the README is A5/README work,
+          # issue #42). A mismatched, unsigned, or debug-signed build
           # fails here.
           EXPECTED_FINGERPRINT: 'FD:77:57:06:FD:A6:85:D8:E4:F8:6D:9B:A2:FC:D7:81:6C:BA:CD:9C:58:94:C7:B9:B9:E1:A2:74:35:24:80:44'
         run: >-
