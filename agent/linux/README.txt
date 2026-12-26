@@ -17,6 +17,7 @@ Requirements
     Debian/Ubuntu:  sudo apt install libxkbcommon0
     Fedora:         sudo dnf install libxkbcommon
     Arch:           sudo pacman -S libxkbcommon
+    openSUSE:       sudo zypper install libxkbcommon0
   Test with:  ldconfig -p | grep libxkbcommon
 - A D-Bus session bus (for the tray icon), as on any normal desktop.
 
