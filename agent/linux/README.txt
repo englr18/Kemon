@@ -23,7 +23,8 @@ Requirements
 
 Install
 -------
-From the directory you extracted the tarball into:
+From inside the extracted kemon-agent-<version>-linux-x86_64/ directory
+(the tarball extracts into that directory):
 
   mkdir -p ~/.local/bin ~/.local/share/applications \
            ~/.local/share/icons/hicolor/512x512/apps
