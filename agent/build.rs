@@ -9,13 +9,16 @@
 //! Windows targets only; on every other platform this build script is a
 //! no-op, so the Linux build is unchanged. `winresource` invokes rc.exe
 //! from the Windows SDK (`C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\rc.exe`
-//! on the canonical install, found via the registry / RC_PATH).
+//! on the canonical install, found via the registry / RC_PATH). The crate
+//! is a Windows-only build-dependency, so the embed call is cfg-gated.
 
 fn main() {
-    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("windows")) {
-        return;
-    }
+    #[cfg(windows)]
+    embed_resources();
+}
 
+#[cfg(windows)]
+fn embed_resources() {
     let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION set by Cargo");
     let mut parts = version.split('.');
     let major: u64 = parts.next().and_then(|p| p.parse().ok()).expect("CARGO_PKG_VERSION major");
