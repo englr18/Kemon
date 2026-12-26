@@ -16,6 +16,7 @@
 //! Resume re-listens on the configurable port, and Quit exits. The
 //! user-level limitation — elevated windows and UAC prompts cannot receive
 //! its input — is documented in the README.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod admin;
 mod cert;

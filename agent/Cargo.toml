@@ -34,6 +34,17 @@ rand = "0.8"
 # Decodes the rendered PNG in tests to prove the QR is actually scannable.
 quircs = "0.10"
 
+# Issue #38 (A1): release binaries are stripped. No other release-profile
+# tuning (LTO, codegen-units) - out of scope for 1.0.
+[profile.release]
+strip = true
+
+# Issue #38 (A1): embeds the Windows icon and version metadata at build
+# time (agent/build.rs, Windows targets only). The version derives from
+# the Cargo package version above - never a hardcoded release version.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
 # FR-12 Linux injection (SPEC section 7, ADR-0003). Target-scoped so the
 # Windows build is unchanged and the pure decision logic in
 # `injector::linux` / `linux_keys` stays testable everywhere.
@@ -56,3 +67,5 @@ rustix = { version = "1", features = ["fs", "time"] }
 # uinput opt-in fallback: a virtual evdev device (requires /dev/uinput
 # access — root or a udev rule; documented in the README).
 evdev = "0.13"
+
+

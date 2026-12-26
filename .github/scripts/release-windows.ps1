@@ -2,12 +2,15 @@
 <#
 .SYNOPSIS
   Windows asset packaging for the release workflow
-  (.github/workflows/release.yml, issue #34 / W3).
+  (.github/workflows/release.yml, issue #34 / W3, exe prep #38 / A1).
 
 .DESCRIPTION
   Modes:
-    package         Static-CRT proof, then copy the built exe to
+    package         Static-CRT proof + exe-prep proof (below), then copy
+                    the built exe to
                     dist/kemon-agent-{version}-windows-x86_64.exe.
+    verify          All proofs standalone (static CRT, subsystem, version
+                    metadata, icon) against an already-built exe.
     verify-imports  The static-CRT proof standalone.
 
   Static-CRT proof (proven from the binary, never asserted):
@@ -19,8 +22,27 @@
     that is missing or exits non-zero, or an empty import list all fail
     closed - the proof never passes vacuously.
 
+  Exe-prep proof (issue #38; proven from the binary, never asserted). The
+  resource compiler is the canonical
+  C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\rc.exe the MSVC
+  build searches for (agent/build.rs):
+    - Subsystem: the PE optional header's Subsystem must be 2
+      (IMAGE_SUBSYSTEM_WINDOWS_GUI) - the release exe is a tray app and
+      must not spawn a console window on double-click. (3, WINDOWS_CUI,
+      or anything else fails.)
+    - Version metadata: the RT_VERSION resource's VS_VERSIONINFO must
+      report FileVersion and ProductVersion (string table and fixed
+      file info alike) matching --version + ".0", ProductName "Kemon"
+      and FileDescription "Kemon desktop agent". The version comes from
+      the Cargo package version at build time (agent/build.rs), so a
+      dry run at 0.1.0 carries 0.1.0 metadata - never a hardcoded
+      release version.
+    - Icon: an RT_ICON payload (PNG) and an RT_GROUP_ICON must be
+      embedded.
+
   Usage:
     release-windows.ps1 package --version <X.Y.Z> --binary <exe> --out-dir <dir>
+    release-windows.ps1 verify --version <X.Y.Z> --binary <exe>
     release-windows.ps1 verify-imports --binary <exe>
     release-windows.ps1 -UnitTest   (define the functions only; test harness)
 
@@ -47,10 +69,11 @@ function Test-ValidVersion([string]$Version) {
     return ([int]$parts[1] -lt 100) -and ([int]$parts[2] -lt 100)
 }
 
-# Reads the imported DLL names from a PE file's import directory.
-# Throws on anything malformed (bad signature, truncated, unmapped RVA,
-# empty import list) so callers fail closed.
-function Get-PeImportedDlls([string]$Path) {
+# Parses a PE file's headers once: returns a hashtable with the raw bytes,
+# the optional-header offset, the data-directory offset, and the section
+# table (VA/VSize/RawSize/RawPtr per section). Throws on anything malformed
+# so every reader built on it fails closed.
+function Get-PeLayout([string]$Path) {
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     if ($bytes.Length -lt 0x40) { throw "file too small to be a PE: $Path" }
     if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "missing MZ signature: $Path" }
@@ -86,15 +109,45 @@ function Get-PeImportedDlls([string]$Path) {
         }
     }
 
+    return @{
+        Bytes    = $bytes
+        Opt      = $opt
+        DirOff   = $dirOff
+        Sections = $sections
+        Path     = $Path
+    }
+}
+
+# Maps an RVA to a file offset through the section table; -1 when unmapped.
+function Convert-RvaToOffset($Layout, [uint32]$Rva) {
+    foreach ($sec in $Layout.Sections) {
+        $span = [Math]::Max($sec.VSize, $sec.RawSize)
+        if ($Rva -ge $sec.VA -and $Rva -lt $sec.VA + $span) {
+            return [int]($sec.RawPtr + ($Rva - $sec.VA))
+        }
+    }
+    return -1
+}
+
+# Reads a null-terminated ASCII string at a file offset.
+function Get-AsciiStringAt($Layout, [int]$Offset) {
+    $bytes = $Layout.Bytes
+    $end = $Offset
+    while ($end -lt $bytes.Length -and $bytes[$end] -ne 0) { $end++ }
+    if ($end -ge $bytes.Length) { throw "unterminated string at offset $Offset`: $($Layout.Path)" }
+    return [System.Text.Encoding]::ASCII.GetString($bytes, $Offset, $end - $Offset)
+}
+
+# Reads the imported DLL names from a PE file's import directory.
+# Throws on anything malformed (bad signature, truncated, unmapped RVA,
+# empty import list) so callers fail closed.
+function Get-PeImportedDlls([string]$Path) {
+    $layout = Get-PeLayout $Path
+    $bytes = $layout.Bytes
+    $dirOff = $layout.DirOff
     $rva2off = {
         param([uint32]$Rva)
-        foreach ($sec in $sections) {
-            $span = [Math]::Max($sec.VSize, $sec.RawSize)
-            if ($Rva -ge $sec.VA -and $Rva -lt $sec.VA + $span) {
-                return [int]($sec.RawPtr + ($Rva - $sec.VA))
-            }
-        }
-        return -1
+        return (Convert-RvaToOffset $layout $Rva)
     }
 
     $impRva = [System.BitConverter]::ToUInt32($bytes, $dirOff + 8)
@@ -113,10 +166,7 @@ function Get-PeImportedDlls([string]$Path) {
         if ($nameRva -eq 0) { throw "import descriptor with no name RVA: $Path" }
         $nameOff = & $rva2off $nameRva
         if ($nameOff -lt 0) { throw "import name RVA 0x{0:X} maps to no section: $Path" -f $nameRva }
-        $end = $nameOff
-        while ($end -lt $bytes.Length -and $bytes[$end] -ne 0) { $end++ }
-        if ($end -ge $bytes.Length) { throw "unterminated import name: $Path" }
-        $names.Add([System.Text.Encoding]::ASCII.GetString($bytes, $nameOff, $end - $nameOff))
+        $names.Add((Get-AsciiStringAt $layout $nameOff))
     }
     if ($idx -ge 1024) { throw "import descriptor terminator not found: $Path" }
     if ($names.Count -eq 0) { throw "no imported DLLs parsed: $Path" }
@@ -150,6 +200,269 @@ function Get-DumpbinDlls([string]$Path) {
     }
     if ($deps.Count -eq 0) { Fail "dumpbin reported no dependencies for $Path; refusing to pass vacuously" }
     return $deps.ToArray()
+}
+
+# --- Exe prep (issue #38): subsystem, version metadata, icon -------------------
+# All three proven from the binary's own PE/resource bytes; every malformed
+# or missing piece throws so the asserts below fail the job closed.
+
+# Reads the Subsystem field (optional header +68 in both PE32 and PE32+).
+function Get-PeSubsystem([string]$Path) {
+    $layout = Get-PeLayout $Path
+    return [System.BitConverter]::ToUInt16($layout.Bytes, $layout.Opt + 68)
+}
+
+# Walks the .rsrc tree (data directory index 2): type -> id -> language ->
+# IMAGE_RESOURCE_DATA_ENTRY. Returns the data entries for one resource type
+# ID as an ArrayList of hashtables {Rva, Size, Offset}. Throws on any
+# malformed directory (unmapped RVA, truncated entry, empty level).
+function Get-PeResourceEntries($Layout, [uint32]$TypeId) {
+    $bytes = $Layout.Bytes
+    $path = $Layout.Path
+    $resRva = [System.BitConverter]::ToUInt32($bytes, $Layout.DirOff + 16)
+    if ($resRva -eq 0) { throw "no resource directory: $path" }
+    $resOff = Convert-RvaToOffset $Layout $resRva
+    if ($resOff -lt 0) { throw "resource directory RVA 0x{0:X} maps to no section: $path" -f $resRva }
+
+    $readDir = {
+        param([int]$Off, [string]$Level)
+        if ($Off + 16 -gt $bytes.Length) { throw "resource $Level directory truncated at offset $Off`: $path" }
+        $named = [System.BitConverter]::ToUInt16($bytes, $Off + 12)
+        $ids = [System.BitConverter]::ToUInt16($bytes, $Off + 14)
+        if ($named -ne 0) { throw "resource $Level directory has named entries (unsupported): $path" }
+        if ($ids -eq 0) { throw "resource $Level directory has no entries: $path" }
+        if ($Off + 16 + $ids * 8 -gt $bytes.Length) { throw "resource $Level entries truncated: $path" }
+        $entries = New-Object System.Collections.ArrayList
+        for ($i = 0; $i -lt $ids; $i++) {
+            $e = $Off + 16 + $i * 8
+            [void]$entries.Add(@{
+                Id     = [System.BitConverter]::ToUInt32($bytes, $e)
+                Offset = [System.BitConverter]::ToUInt32($bytes, $e + 4)
+            })
+        }
+        return ,$entries
+    }
+
+    $result = New-Object System.Collections.ArrayList
+    $typeEntries = & $readDir $resOff 'type'
+    $node = $null
+    foreach ($entry in $typeEntries) {
+        if ($entry.Id -eq $TypeId) { $node = $entry; break }
+    }
+    if ($null -eq $node) { throw "resource type $TypeId not found: $path" }
+    if (($node.Offset -band 0x80000000) -eq 0) { throw "resource type $TypeId is not a directory: $path" }
+
+    $idOff = $resOff + ($node.Offset -band 0x7FFFFFFF)
+    $idEntries = & $readDir $idOff 'name'
+    foreach ($idEntry in $idEntries) {
+        if (($idEntry.Offset -band 0x80000000) -eq 0) { throw "resource name $($idEntry.Id) is not a directory: $path" }
+        $langOff = $resOff + ($idEntry.Offset -band 0x7FFFFFFF)
+        $langEntries = & $readDir $langOff 'language'
+        foreach ($langEntry in $langEntries) {
+            if (($langEntry.Offset -band 0x80000000) -ne 0) { throw "resource language entry is a directory, expected a data entry: $path" }
+            $de = $resOff + $langEntry.Offset
+            if ($de + 16 -gt $bytes.Length) { throw "resource data entry truncated: $path" }
+            $dataRva = [System.BitConverter]::ToUInt32($bytes, $de)
+            $size = [System.BitConverter]::ToUInt32($bytes, $de + 4)
+            $dataOff = Convert-RvaToOffset $Layout $dataRva
+            if ($dataOff -lt 0 -or $size -eq 0 -or $dataOff + $size -gt $bytes.Length) {
+                throw "resource data (type $TypeId, id $($idEntry.Id)) out of range: $path"
+            }
+            [void]$result.Add(@{ Id = $idEntry.Id; Rva = $dataRva; Size = $size; Offset = $dataOff })
+        }
+    }
+    if ($result.Count -eq 0) { throw "resource type $TypeId has no data entries: $path" }
+    return ,$result
+}
+
+# Copies one resource payload out of the PE bytes.
+function Get-PeResourceData($Layout, $Entry) {
+    $payload = New-Object byte[] ([int]$Entry.Size)
+    [Array]::Copy($Layout.Bytes, [int]$Entry.Offset, $payload, 0, [int]$Entry.Size)
+    return ,$payload
+}
+
+# Reads the first RT_ICON (type 3) payload - the PNG embedded by build.rs.
+function Get-PeIcon([string]$Path) {
+    $layout = Get-PeLayout $Path
+    $entries = Get-PeResourceEntries $layout ([uint32]3)
+    return (Get-PeResourceData $layout $entries[0])
+}
+
+# Reads the first RT_GROUP_ICON (type 14) payload.
+function Get-PeIconGroup([string]$Path) {
+    $layout = Get-PeLayout $Path
+    $entries = Get-PeResourceEntries $layout ([uint32]14)
+    return (Get-PeResourceData $layout $entries[0])
+}
+
+# Parses one VS_VERSIONINFO block header at $Offset within $Blob (0-based):
+# wLength/wValueLength/wType, the wide key, and the offset of the value.
+# Throws on truncation.
+function Get-VersionBlockHeader([byte[]]$Blob, [int]$Offset, [string]$Path) {
+    if ($Offset + 6 -gt $Blob.Length) { throw "version block header truncated at offset $Offset`: $Path" }
+    $len = [System.BitConverter]::ToUInt16($Blob, $Offset)
+    $vlen = [System.BitConverter]::ToUInt16($Blob, $Offset + 2)
+    $type = [System.BitConverter]::ToUInt16($Blob, $Offset + 4)
+    if ($len -eq 0 -or $Offset + $len -gt $Blob.Length) { throw "version block length $len out of range at offset $Offset`: $Path" }
+    $p = $Offset + 6
+    $keyChars = New-Object System.Text.StringBuilder
+    while ($true) {
+        if ($p + 2 -gt $Offset + $len) { throw "version block key unterminated at offset $Offset`: $Path" }
+        $ch = [System.BitConverter]::ToUInt16($Blob, $p)
+        $p += 2
+        if ($ch -eq 0) { break }
+        [void]$keyChars.Append([char]$ch)
+    }
+    while (($p - $Offset) % 4 -ne 0) { $p++ }
+    return @{
+        Length      = $len
+        ValueLength = $vlen
+        Type        = $type
+        Key         = $keyChars.ToString()
+        ValueOffset = $p
+        End         = $Offset + $len
+    }
+}
+
+# Aligns to the next 4-byte boundary relative to the blob start.
+function Align4([int]$Offset) {
+    return ([int][Math]::Ceiling($Offset / 4.0) * 4)
+}
+
+# Reads one version string value from a StringTable block: children of the
+# table are String entries ({key -> value}); every walk is bounds-checked.
+function Get-VersionStringValue([byte[]]$Blob, [int]$TableOffset, [string]$Key, [string]$Path) {
+    $table = Get-VersionBlockHeader $Blob $TableOffset $Path
+    $pos = Align4 $table.ValueOffset
+    while ($pos -lt $table.End) {
+        $entry = Get-VersionBlockHeader $Blob $pos $Path
+        if ($entry.Key -eq $Key) {
+            $valOff = Align4 $entry.ValueOffset
+            $valLen = $entry.ValueLength
+            if ($valLen -eq 0 -or $valOff + $valLen * 2 -gt $entry.End) {
+                throw "version string '$Key' value out of range: $Path"
+            }
+            $value = [System.Text.Encoding]::Unicode.GetString($Blob, $valOff, $valLen * 2)
+            # Values are stored NUL-terminated; strip one terminal NUL.
+            if ($value.EndsWith("`0")) { $value = $value.Substring(0, $value.Length - 1) }
+            return $value
+        }
+        $pos = Align4 ($pos + $entry.Length)
+    }
+    return $null
+}
+
+# Parses the RT_VERSION blob of a PE into the version strings the assert
+# checks (FileVersion/ProductVersion/ProductName/FileDescription) plus the
+# fixed-info versions rendered "MAJOR.MINOR.PATCH.BUILD". Throws on any
+# malformed structure so the caller fails closed.
+function Get-PeVersionInfo([string]$Path) {
+    $layout = Get-PeLayout $Path
+    $entries = Get-PeResourceEntries $layout ([uint32]16)
+    $blob = Get-PeResourceData $layout $entries[0]
+
+    $root = Get-VersionBlockHeader $blob 0 $Path
+    if ($root.Key -ne 'VS_VERSION_INFO') {
+        throw "unexpected version resource root key '$($root.Key)': $Path"
+    }
+    if ($root.ValueLength -ne 52 -or $root.ValueOffset + 52 -gt $root.End) {
+        throw "VS_VERSIONINFO fixed file info is not 52 bytes: $Path"
+    }
+    $ffiOff = $root.ValueOffset
+    if ([System.BitConverter]::ToUInt32($blob, $ffiOff) -ne ([Convert]::ToUInt32('FEEF04BD', 16))) {
+        throw ("VS_FIXEDFILEINFO signature wrong (0x{0:X8}): $Path" -f [System.BitConverter]::ToUInt32($blob, $ffiOff))
+    }
+    $fvMs = [System.BitConverter]::ToUInt32($blob, $ffiOff + 8)
+    $fvLs = [System.BitConverter]::ToUInt32($blob, $ffiOff + 12)
+    $pvMs = [System.BitConverter]::ToUInt32($blob, $ffiOff + 16)
+    $pvLs = [System.BitConverter]::ToUInt32($blob, $ffiOff + 20)
+    $fileVersionRaw = "$($fvMs -shr 16).$($fvMs -band 0xFFFF).$($fvLs -shr 16).$($fvLs -band 0xFFFF)"
+    $productVersionRaw = "$($pvMs -shr 16).$($pvMs -band 0xFFFF).$($pvLs -shr 16).$($pvLs -band 0xFFFF)"
+
+    $strings = @{ FileVersion = $null; ProductVersion = $null; ProductName = $null; FileDescription = $null }
+    $pos = Align4 ($ffiOff + 52)
+    while ($pos -lt $root.End) {
+        $child = Get-VersionBlockHeader $blob $pos $Path
+        if ($child.Key -eq 'StringFileInfo') {
+            $tablePos = Align4 $child.ValueOffset
+            while ($tablePos -lt $child.End) {
+                $table = Get-VersionBlockHeader $blob $tablePos $Path
+                foreach ($k in @($strings.Keys)) {
+                    if ($null -eq $strings[$k]) {
+                        $strings[$k] = Get-VersionStringValue $blob $tablePos $k $Path
+                    }
+                }
+                $tablePos = Align4 ($tablePos + $table.Length)
+            }
+        }
+        $pos = Align4 ($pos + $child.Length)
+    }
+
+    return @{
+        FileVersion      = $strings.FileVersion
+        ProductVersion   = $strings.ProductVersion
+        ProductName      = $strings.ProductName
+        FileDescription  = $strings.FileDescription
+        FileVersionRaw   = $fileVersionRaw
+        ProductVersionRaw = $productVersionRaw
+    }
+}
+
+# The exe-prep proof itself: subsystem must be WINDOWS_GUI (2), the
+# RT_VERSION strings and fixed versions must match the expected version
+# (Cargo package version at build time + ".0"), and an icon + icon group
+# must be embedded. Every check reads the binary; any miss fails closed.
+function Assert-ExePrep([string]$Path, [string]$Version) {
+    if ($null -eq $Version -or $Version -eq '') {
+        $expected = $null
+    }
+    else {
+        $expected = "$Version.0"
+    }
+
+    try {
+        $subsystem = Get-PeSubsystem $Path
+    } catch {
+        Fail "exe-prep proof failed for ${Path}: cannot read PE subsystem: $($_.Exception.Message)"
+    }
+    if ($subsystem -ne 2) {
+        $name = switch ($subsystem) { 2 { 'WINDOWS_GUI' } 3 { 'WINDOWS_CUI' } default { "unknown($subsystem)" } }
+        Fail "exe is not a GUI-subsystem binary: subsystem $subsystem ($name) in $Path; the release exe must be subsystem 2 (WINDOWS_GUI) so double-clicking it opens no console window"
+    }
+    Write-Host "release-windows: subsystem OK - $Path is WINDOWS_GUI (2)"
+
+    try {
+        $vi = Get-PeVersionInfo $Path
+    } catch {
+        Fail "exe-prep proof failed for ${Path}: cannot read version metadata: $($_.Exception.Message)"
+    }
+    if ($null -ne $expected) {
+        foreach ($field in @('FileVersion', 'ProductVersion', 'FileVersionRaw', 'ProductVersionRaw')) {
+            if ($vi[$field] -ne $expected) {
+                Fail "version metadata mismatch in $Path`: $field is '$($vi[$field])', expected '$expected' (the Cargo package version from agent/build.rs, never a hardcoded release version)"
+            }
+        }
+    }
+    if ($vi.ProductName -ne 'Kemon') {
+        Fail "version metadata mismatch in $Path`: ProductName is '$($vi.ProductName)', expected 'Kemon'"
+    }
+    if ($vi.FileDescription -ne 'Kemon desktop agent') {
+        Fail "version metadata mismatch in $Path`: FileDescription is '$($vi.FileDescription)', expected 'Kemon desktop agent'"
+    }
+    $shown = if ($null -ne $expected) { $expected } else { $vi.FileVersion }
+    Write-Host "release-windows: version metadata OK - $Path carries $shown, ProductName 'Kemon'"
+
+    try {
+        $icon = Get-PeIcon $Path
+        $group = Get-PeIconGroup $Path
+    } catch {
+        Fail "exe-prep proof failed for ${Path}: cannot read embedded icon: $($_.Exception.Message)"
+    }
+    if ($null -eq $icon -or $icon.Length -eq 0) { Fail "no RT_ICON payload embedded in $Path" }
+    if ($null -eq $group -or $group.Length -eq 0) { Fail "no RT_GROUP_ICON payload embedded in $Path" }
+    Write-Host "release-windows: icon OK - $Path embeds an icon ($($icon.Length) bytes) and icon group ($($group.Length) bytes)"
+    return $vi
 }
 
 # DLLs that betray a dynamically linked CRT. With +crt-static the UCRT and
@@ -215,6 +528,7 @@ function Cmd-Package {
     if (-not (Test-Path $binary -PathType Leaf)) { Fail "binary not found: $binary" }
 
     Assert-StaticCrt $binary | Out-Null
+    Assert-ExePrep $binary $version | Out-Null
 
     $asset = "kemon-agent-$version-windows-x86_64.exe"
     New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -242,13 +556,30 @@ function Cmd-VerifyImports {
     if (-not $binary) { Fail '--binary is required' }
     if (-not (Test-Path $binary -PathType Leaf)) { Fail "binary not found: $binary" }
     Assert-StaticCrt $binary | Out-Null
+    Assert-ExePrep $binary $null | Out-Null
     Write-Host "release-windows: verify-imports OK - $binary has no dynamic CRT imports"
+}
+
+function Cmd-Verify {
+    $o = Get-ParsedOptions @('--version', '--binary')
+    $version = $o['--version']
+    $binary = $o['--binary']
+    if (-not $version) { Fail '--version is required' }
+    if (-not $binary) { Fail '--binary is required' }
+    if (-not (Test-ValidVersion $version)) {
+        Fail "version '$version' is not a strict X.Y.Z version (no leading zeros)"
+    }
+    if (-not (Test-Path $binary -PathType Leaf)) { Fail "binary not found: $binary" }
+    Assert-StaticCrt $binary | Out-Null
+    Assert-ExePrep $binary $version | Out-Null
+    Write-Host "release-windows: verify OK - $binary is statically linked, GUI subsystem, version $version metadata, icon embedded"
 }
 
 if ($UnitTest) { return }
 
 switch ($Mode) {
     'package'        { Cmd-Package }
+    'verify'         { Cmd-Verify }
     'verify-imports' { Cmd-VerifyImports }
-    default          { Fail "usage: $PSCommandPath <package|verify-imports> ..." }
+    default          { Fail "usage: $PSCommandPath <package|verify|verify-imports> ..." }
 }

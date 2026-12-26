@@ -306,16 +306,23 @@ jobs:
   # toolchain as the Linux build (agent/rust-toolchain.toml, 1.100.1 - see
   # test-agent-windows for why the action ref carries the pin). Static CRT
   # (+crt-static) so the exe needs no Visual C++ Redistributable on a clean
-  # machine - there is no installer to chain one. The packaging script
-  # (.github/scripts/release-windows.ps1) proves it from the binary: the
-  # imported-DLL set is read from the PE import directory and from
-  # `dumpbin /DEPENDENTS`, and any VCRUNTIME140*.dll, MSVCP*.dll, api-ms-win-crt-*.dll or
-  # ucrtbase.dll fails the job (the Put-dumpbin step below puts dumpbin on
-  # PATH for this job - it is not there by default, dry-run 51875087984;
-  # the harness's not-found case SKIPs when a real dumpbin is reachable).
-  # Uploaded
-  # as a workflow artifact in BOTH modes (1-day retention in dry-run mode;
-  # in release mode W5's release job downloads it in the same run).
+  # machine - there is no installer to chain one. Issue #38 (A1) exe prep:
+  # the release-profile build (cargo build --release) carries the
+  # windows_subsystem attribute, strip=true and the embedded icon/version
+  # metadata (agent/build.rs derives the version from the Cargo package
+  # version, so a dry run here proves the 0.1.0 metadata too). The packaging
+  # script (.github/scripts/release-windows.ps1) proves all of it from the
+  # binary before copying: the imported-DLL set (PE import directory +
+  # `dumpbin /DEPENDENTS`) must carry no dynamic CRT (VCRUNTIME140*.dll,
+  # MSVCP*.dll, api-ms-win-crt-*.dll or ucrtbase.dll), the subsystem must be
+  # WINDOWS_GUI (2, no console window), the RT_VERSION strings/fixed info
+  # must match the verify-job version, and an icon + icon group must be
+  # embedded - every miss fails the job closed (the Put-dumpbin step below
+  # puts dumpbin on PATH for this job - it is not there by default, dry-run
+  # 51875087984; the harness's not-found case SKIPs when a real dumpbin is
+  # reachable). Uploaded as a workflow artifact in BOTH modes (1-day
+  # retention in dry-run mode; in release mode W5's release job downloads
+  # it in the same run).
   build-windows:
     name: Build Windows asset (static CRT)
     needs: [verify, test-agent-linux, test-agent-windows, test-android]
