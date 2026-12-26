@@ -4,11 +4,11 @@
 #   push of a vX.Y.Z tag -> release mode (gated by docs/releases/v{version}.md)
 #   workflow_dispatch    -> dry-run mode (identical gates; never publishes)
 #
-# This file currently provides the verify job, the signing-secret probe, the
-# test gates, the Linux build job (W2, issue #33) and the Windows build job
-# (W3, issue #34). The remaining build job (W4 Android) and the release job
-# (W5) slot in behind the gates; until they land, a tag push runs the gates
-# and publishes nothing, and a dry run reaches the placeholder artifact wiring.
+# This file currently provides the verify job, the test gates, the Linux
+# build job (W2, issue #33), the Windows build job (W3, issue #34) and the
+# Android build job (W4, issue #37). The release job (W5) slots in behind
+# the gates; until it lands, a tag push runs the gates and publishes
+# nothing, and a dry run reaches the placeholder artifact wiring.
 name: Release
 
 on:
@@ -24,8 +24,8 @@ permissions:
 
 jobs:
   # Fail-fast version/notes gate. No environment, no secrets: this job never
-  # touches the signing secrets (only the Android build job declares the
-  # `release` environment).
+  # touches the signing secrets (only build-android declares the `release`
+  # environment, below).
   verify:
     name: Verify (versions, release notes)
     runs-on: ubuntu-latest
@@ -52,31 +52,92 @@ jobs:
           --gradle app/build.gradle.kts
           --notes-dir docs/releases
 
-  # Placeholder for the Android build job (W4, issue #37), which replaces it
-  # wholesale. Until then this job only proves the signing secrets exist:
-  # it declares the `release` environment (where the secrets live) and fails
-  # early, before any test gate finishes, if either is missing. No keystore
-  # is decoded and no value is echoed here.
-  android-signing-probe:
-    name: Android signing secrets (probe)
-    needs: verify
+  # Android asset build and sign job (W4, issue #37) - replaces the former
+  # android-signing-probe job wholesale (every needs: reference below now
+  # points here). ubuntu-latest; this is the job that declares the `release`
+  # environment, where the signing secrets live - the release job (W5) never
+  # touches them. The `release` environment allows both v* tag refs and
+  # workflow_dispatch from main, so a dry run signs with the real key: a
+  # throwaway debug key would prove nothing about the real pipeline.
+  #
+  # Signing itself is Gradle's job (issue #41): app/build.gradle.kts decodes
+  # KEMON_RELEASE_KEYSTORE_BASE64 to a file under build/release-signing/
+  # and reads KEMON_RELEASE_KEYSTORE_PASSWORD, and assembleRelease fails
+  # closed when either is absent - so this job only passes the two secrets
+  # through the Gradle step's environment. No decode step here, and neither
+  # secret is ever echoed.
+  #
+  # .github/scripts/release-android.sh package then proves the certificate
+  # from the built APK (`apksigner verify --print-certs`, located under
+  # $ANDROID_HOME/build-tools/ - apksigner is not on the runner PATH) against
+  # the expected fingerprint committed below (public information - also
+  # published in the README), renames the APK to
+  # kemon-phone-{version}-android.apk, and re-proves the shipped copy.
+  # Uploaded as a workflow artifact in BOTH modes (1-day retention in
+  # dry-run mode; in release mode W5's release job downloads it in the same
+  # run) - this job only ever uploads artifacts, never creates a Release.
+  # Only the renamed APK file is uploaded, never build/ or any glob that
+  # could include it: the decoded keystore lives under build/release-signing/
+  # for the duration of the job.
+  build-android:
+    name: Build Android asset (signed release APK)
+    needs: [verify, test-agent-linux, test-agent-windows, test-android]
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: read
+    outputs:
+      asset_name: ${{ steps.package.outputs.asset_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check signing secrets are present
+      # Same JDK setup shape as test-android.
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+      # The packaging script's harness runs first, so a parsing or
+      # fingerprint-comparison regression fails before the build starts.
+      - name: Test the packaging script
+        run: bash .github/scripts/release-android-test.sh
+      - name: Build the release APK (signed)
         env:
           KEMON_RELEASE_KEYSTORE_BASE64: ${{ secrets.KEMON_RELEASE_KEYSTORE_BASE64 }}
           KEMON_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEMON_RELEASE_KEYSTORE_PASSWORD }}
-        run: bash .github/scripts/release-verify.sh probe
+        run: ./gradlew :app:assembleRelease
+      - name: Package and fingerprint-prove the APK
+        id: package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          # The expected release-certificate SHA-256 fingerprint (public
+          # information - also in the README). A mismatched, unsigned, or
+          # debug-signed build fails here.
+          EXPECTED_FINGERPRINT: 'FD:77:57:06:FD:A6:85:D8:E4:F8:6D:9B:A2:FC:D7:81:6C:BA:CD:9C:58:94:C7:B9:B9:E1:A2:74:35:24:80:44'
+        run: >-
+          bash .github/scripts/release-android.sh package
+          --version "$VERSION"
+          --apk app/build/outputs/apk/release/app-release.apk
+          --expected-fingerprint "$EXPECTED_FINGERPRINT"
+          --out-dir dist
+      # Both modes upload: dry-run so the asset can be inspected (1-day
+      # retention); release mode so W5 can download it in the same run.
+      # Exactly the renamed APK file - see the build/ warning above.
+      - name: Upload the Android APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.event_name == 'workflow_dispatch' && format('dryrun-{0}', steps.package.outputs.asset_name) || steps.package.outputs.asset_name }}
+          path: dist/${{ steps.package.outputs.asset_name }}
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 1 || 7 }}
+          if-no-files-found: error
 
   # cargo test for the agent on Linux, inside the pinned ubuntu:22.04
   # container - the same environment that builds the Linux asset (W2).
   test-agent-linux:
     name: Agent tests (Linux, pinned container)
-    needs: [verify, android-signing-probe]
+    needs: verify
     runs-on: ubuntu-latest
     # ubuntu:22.04 pinned by digest (amd64 manifest digest), updated
     # deliberately - never moved by tag alone. Inlined because `container`
@@ -124,7 +185,7 @@ jobs:
   # ships the Windows exe (W3 builds it with the same pinned toolchain).
   test-agent-windows:
     name: Agent tests (Windows)
-    needs: [verify, android-signing-probe]
+    needs: verify
     runs-on: windows-latest
     permissions:
       contents: read
@@ -146,7 +207,7 @@ jobs:
   # Android unit tests via Gradle on the Ubuntu runner.
   test-android:
     name: Android unit tests
-    needs: [verify, android-signing-probe]
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -175,7 +236,7 @@ jobs:
   # Release).
   build-linux:
     name: Build Linux asset (pinned container)
-    needs: [verify, android-signing-probe, test-agent-linux, test-agent-windows, test-android]
+    needs: [verify, test-agent-linux, test-agent-windows, test-android]
     runs-on: ubuntu-latest
     container: ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     permissions:
@@ -253,7 +314,7 @@ jobs:
   # in release mode W5's release job downloads it in the same run).
   build-windows:
     name: Build Windows asset (static CRT)
-    needs: [verify, android-signing-probe, test-agent-linux, test-agent-windows, test-android]
+    needs: [verify, test-agent-linux, test-agent-windows, test-android]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -314,12 +375,12 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 1 || 7 }}
           if-no-files-found: error
 
-  # Placeholder artifact wiring (dry-run only). W4-W5 replace this job with
-  # the remaining build and release jobs. Condition-guarded so it can never run
-  # or upload in release mode, and a Release is never created here.
+  # Placeholder artifact wiring (dry-run only). W5 replaces this job with
+  # the release job. Condition-guarded so it can never run or upload in
+  # release mode, and a Release is never created here.
   dryrun-placeholder:
     name: Dry-run placeholder artifact
-    needs: [verify, android-signing-probe, test-agent-linux, test-agent-windows, test-android]
+    needs: [verify, test-agent-linux, test-agent-windows, test-android]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
