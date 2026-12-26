@@ -14,7 +14,7 @@
     The exe was built with `+crt-static` (RUSTFLAGS in the workflow), so it
     must carry no dynamic C runtime. The imported-DLL set is read twice -
     parsed from the PE import directory, and from `dumpbin /DEPENDENTS` -
-    and their union is checked: any VCRUNTIME140.dll, api-ms-win-crt-*.dll
+    and their union is checked: any VCRUNTIME140*.dll, MSVCP*.dll, api-ms-win-crt-*.dll
     or ucrtbase.dll fails the job. A PE that cannot be parsed, a dumpbin
     that is missing or exits non-zero, or an empty import list all fail
     closed - the proof never passes vacuously.
@@ -40,6 +40,7 @@ function Fail([string]$Message) {
     exit 1
 }
 
+# X.Y.Z, no leading zeros, minor/patch < 100 (same as release-verify.sh)
 function Test-ValidVersion([string]$Version) {
     if ($Version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { return $false }
     $parts = $Version -split '\.'
@@ -158,7 +159,7 @@ function Get-DynamicCrtDlls([string[]]$Dlls) {
     $bad = @()
     foreach ($dll in $Dlls) {
         $l = $dll.Trim().ToLowerInvariant()
-        if ($l -eq 'vcruntime140.dll' -or $l -eq 'ucrtbase.dll' -or $l -like 'api-ms-win-crt-*.dll') {
+        if ($l -like 'vcruntime140*.dll' -or $l -like 'msvcp*.dll' -or $l -eq 'ucrtbase.dll' -or $l -like 'api-ms-win-crt-*.dll') {
             $bad += $dll
         }
     }
@@ -178,28 +179,33 @@ function Assert-StaticCrt([string]$Path) {
 
     $offenders = @(Get-DynamicCrtDlls $all)
     if ($offenders.Count -gt 0) {
-        Fail ("dynamic CRT detected in {0}: {1}. The release exe is built with +crt-static and must not import VCRUNTIME140.dll, api-ms-win-crt-*.dll or ucrtbase.dll (no Visual C++ Redistributable prerequisite)." -f $Path, ($offenders -join ', '))
+        Fail ("dynamic CRT detected in {0}: {1}. The release exe is built with +crt-static and must not import VCRUNTIME140*.dll, MSVCP*.dll, api-ms-win-crt-*.dll or ucrtbase.dll (no Visual C++ Redistributable prerequisite)." -f $Path, ($offenders -join ', '))
     }
     Write-Host ("release-windows: static CRT OK - {0} imports ({1} unique): {2}" -f $Path, $all.Count, ($all -join ', '))
     return $all
 }
 
-function Get-Option([string]$Name) {
-    # Reads "--name <value>" pairs from $Rest (script scope). Fails on a
-    # missing value so a truncated command line never silently defaults.
+# Parses "--name <value>" pairs from $Rest (script scope) into a hashtable.
+# Fails closed like the bash neighbours (release-linux.sh / release-verify.sh):
+# unknown, duplicate, or value-less arguments are errors, never silently
+# dropped.
+function Get-ParsedOptions([string[]]$Allowed) {
+    $opts = @{}
     for ($i = 0; $i -lt $Rest.Count; $i++) {
-        if ($Rest[$i] -eq $Name) {
-            if ($i + 1 -ge $Rest.Count) { Fail "$Name requires a value" }
-            return $Rest[$i + 1]
-        }
+        $tok = $Rest[$i]
+        if ($Allowed -notcontains $tok) { Fail "unknown argument: $tok" }
+        if ($opts.ContainsKey($tok)) { Fail "duplicate argument: $tok" }
+        if ($i + 1 -ge $Rest.Count) { Fail "$tok requires a value" }
+        $opts[$tok] = $Rest[++$i]
     }
-    return $null
+    return $opts
 }
 
 function Cmd-Package {
-    $version = Get-Option '--version'
-    $binary = Get-Option '--binary'
-    $outDir = Get-Option '--out-dir'
+    $o = Get-ParsedOptions @('--version', '--binary', '--out-dir')
+    $version = $o['--version']
+    $binary = $o['--binary']
+    $outDir = $o['--out-dir']
     if (-not $version) { Fail '--version is required' }
     if (-not $binary) { Fail '--binary is required' }
     if (-not $outDir) { Fail '--out-dir is required' }
@@ -231,7 +237,8 @@ function Cmd-Package {
 }
 
 function Cmd-VerifyImports {
-    $binary = Get-Option '--binary'
+    $o = Get-ParsedOptions @('--binary')
+    $binary = $o['--binary']
     if (-not $binary) { Fail '--binary is required' }
     if (-not (Test-Path $binary -PathType Leaf)) { Fail "binary not found: $binary" }
     Assert-StaticCrt $binary | Out-Null

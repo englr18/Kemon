@@ -94,11 +94,15 @@ function Write-Sources([string]$Dir) {
     Write-FixtureExe (Join-Path $Dir 'kemon-agent-api-ms.exe') 'api-ms-win-crt-runtime-l1-1-0.dll'
 }
 
-# Invoke-Script <args> <env hashtable> [-NoStub]
+# Invoke-Script <args> <env hashtable> [-NoStub] -> sets $script:RC, $script:OUT,
+# $script:GHOUT (the GITHUB_OUTPUT file for this invocation; empty file when
+# the script wrote nothing there).
 # Always (re)sets STUB_DEPS/STUB_FAIL so cases cannot leak into each other.
 function Invoke-Script {
     param([string[]]$ArgsList, [hashtable]$Env, [switch]$NoStub)
     $outFile = Join-Path $Tmp ("out-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+    $script:GHOUT = Join-Path $Tmp ("ghout-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType File -Path $script:GHOUT -Force | Out-Null
     $savedPath = $env:Path
     if ($NoStub) {
         $env:Path = (($savedPath -split ';' | Where-Object { $_ -ne $StubBin }) -join ';')
@@ -108,6 +112,7 @@ function Invoke-Script {
     Remove-Item Env:STUB_FAIL -ErrorAction SilentlyContinue
     Remove-Item Env:STUB_DEPS -ErrorAction SilentlyContinue
     $env:STUB_DEPS = 'KERNEL32.dll'
+    $env:GITHUB_OUTPUT = $script:GHOUT
     foreach ($kv in $Env.GetEnumerator()) { Set-Item -Path ("Env:" + $kv.Key) -Value $kv.Value }
     $ErrorActionPreference = 'Continue'
     & powershell -NoProfile -ExecutionPolicy Bypass -File $Script @ArgsList *>&1 | Out-File -FilePath $outFile -Encoding utf8
@@ -150,7 +155,8 @@ try {
     Report (Test-Path $Asset) 'package: asset has the versioned Windows name'
     if (Test-Path $Asset) {
         Report ((Get-FileHash $Asset).Hash -eq (Get-FileHash $Exe).Hash) 'package: asset bytes identical to the build output'
-        Report (Contains $OUT 'asset_name=kemon-agent-0.1.0-windows-x86_64.exe') 'package: asset_name emitted (log or GITHUB_OUTPUT)'
+        $ghoutText = Get-Content -Raw $GHOUT
+        Report (Contains $ghoutText 'asset_name=kemon-agent-0.1.0-windows-x86_64.exe') 'package: asset_name written to GITHUB_OUTPUT'
     }
 
     # --- package: dynamic CRT fails, detected from the dumpbin side -------------
@@ -178,6 +184,14 @@ try {
     $D = Join-Path $Tmp 'pkg-prefix'; Write-Sources $D
     Invoke-Script @('package', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent.exe'), '--out-dir', (Join-Path $D 'out')) @{ STUB_DEPS = 'api-ms-win-crt-time-l1-1-0.dll' }
     Report ($RC -ne 0) 'package: api-ms-win-crt-* fails'
+
+    $D = Join-Path $Tmp 'pkg-vcruntime1'; Write-Sources $D
+    Invoke-Script @('package', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent.exe'), '--out-dir', (Join-Path $D 'out')) @{ STUB_DEPS = 'VCRUNTIME140_1.dll' }
+    Report ($RC -ne 0) 'package: VCRUNTIME140_1.dll fails'
+
+    $D = Join-Path $Tmp 'pkg-msvcp'; Write-Sources $D
+    Invoke-Script @('package', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent.exe'), '--out-dir', (Join-Path $D 'out')) @{ STUB_DEPS = 'MSVCP140.dll' }
+    Report ($RC -ne 0) 'package: MSVCP140.dll fails'
 
     $D = Join-Path $Tmp 'pkg-apiother'; Write-Sources $D
     Invoke-Script @('package', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent.exe'), '--out-dir', (Join-Path $D 'out')) @{ STUB_DEPS = 'api-ms-win-core-file-l1-1-0.dll KERNEL32.dll' }
@@ -225,9 +239,18 @@ try {
     Report ($RC -eq 0) 'verify-imports: static binary passes'
     Report (Contains $OUT 'KERNEL32.dll') 'verify-imports: lists the imports it saw'
 
-    # --- Unknown mode fails loudly ----------------------------------------------------
+    # --- Unknown mode / unknown or duplicate option fails loudly ----------------------
     Invoke-Script @('frobnicate') @{}
     Report ($RC -ne 0) 'cli: unknown mode fails'
+
+    $D = Join-Path $Tmp 'cli-unknown-opt'; Write-Sources $D
+    Invoke-Script @('package', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent.exe'), '--out-dir', (Join-Path $D 'out'), '--bogus', 'x') @{ STUB_DEPS = $StaticDeps }
+    Report ($RC -ne 0) 'cli: unknown option to package fails'
+    Report (Contains $OUT 'unknown argument') 'cli: failure names the unknown argument'
+
+    $D = Join-Path $Tmp 'cli-dup-opt'; Write-Sources $D
+    Invoke-Script @('package', '--version', '0.1.0', '--version', '0.1.0', '--binary', (Join-Path $D 'kemon-agent.exe'), '--out-dir', (Join-Path $D 'out')) @{ STUB_DEPS = $StaticDeps }
+    Report ($RC -ne 0) 'cli: duplicate option fails'
 }
 finally {
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
