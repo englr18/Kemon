@@ -102,16 +102,20 @@ jobs:
             ca-certificates curl gcc libc6-dev libxkbcommon-dev pkg-config
       - name: Install pinned Rust toolchain
         run: |
+          # Pin the rustup/cargo homes under $HOME: in the container $HOME
+          # (/github/home) differs from the euid home (/root), and without
+          # this the installer writes its go-home to /root while later calls
+          # read $HOME (dry-run 51871377459). The toolchain file lives next
+          # to Cargo.toml; honor it explicitly.
+          export RUSTUP_HOME="$HOME/.rustup" CARGO_HOME="$HOME/.cargo"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain none --profile minimal
+            | sh -s -- -y --default-toolchain "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           # In a container job each step is a fresh shell: rustup alone is
           # not on PATH for later steps nor even here after the installer
           # (its profile.d hook does not apply), so export $HOME/.cargo/bin
           # for the rest of this step and every later step via $GITHUB_PATH.
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
-          rustup toolchain install --profile minimal
-          # The toolchain file lives next to Cargo.toml; honor it explicitly.
           rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
       - name: Test the agent
         run: cargo test --locked
@@ -187,14 +191,20 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             binutils ca-certificates curl gcc libc6-dev libxkbcommon-dev pkg-config
+      # Same working-directory shape as test-agent-linux: run from agent/,
+      # where rust-toolchain.toml lives. The installer drops its go-home in
+      # the euid home (/root), not $HOME (/github/home), so a bare `rustup`
+      # at repo root finds no default toolchain; from agent/ the toolchain
+      # file selects it (dry-run 51871377459 proved the divergence).
       - name: Install pinned Rust toolchain
+        working-directory: agent
         run: |
+          export RUSTUP_HOME="$HOME/.rustup" CARGO_HOME="$HOME/.cargo"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain none --profile minimal
+            | sh -s -- -y --default-toolchain "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
-          rustup toolchain install --profile minimal
-          rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' agent/rust-toolchain.toml)"
+          rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
       # The script's own harness runs first, in this same container: a
       # packaging regression fails before the build starts. The container
       # has real POSIX modes, so the exec-bit cases run instead of SKIP.
