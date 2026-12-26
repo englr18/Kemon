@@ -75,8 +75,9 @@ write_apk() { # write_apk <path>
 }
 
 # run_package <dir> <version> <expected-fingerprint> <stub-fp>
-# The stub apksigner is passed explicitly; STUB_* are scrubbed unless set by
-# the caller beforehand.
+# The stub apksigner is passed explicitly. STUB_FP/STUB_FAIL/STUB_TWO are
+# always (re)set per case (like the Windows harness), so an exported stub
+# var in the harness environment cannot leak into a later case.
 run_package() {
     local dir="$1" version="$2" expected="$3" stub_fp="$4"
     OUT="$dir/out.txt"; GHOUT="$dir/github-output.txt"
@@ -84,7 +85,7 @@ run_package() {
     : > "$GHOUT"
     mkdir -p "$dir/out"
     write_apk "$dir/src/app-release.apk"
-    STUB_FP="$stub_fp" GITHUB_OUTPUT="$GHOUT" \
+    STUB_FP="$stub_fp" STUB_FAIL=0 STUB_TWO=0 GITHUB_OUTPUT="$GHOUT" \
         bash "$SCRIPT" package \
             --version "$version" \
             --apk "$dir/src/app-release.apk" \
@@ -273,11 +274,24 @@ else
     report 0 "locate: no asset is produced when apksigner is not found"
 fi
 
-# --- Unknown mode / unknown or duplicate option fails loudly. -------------------
+# --- Unknown mode / unknown or valueless option fails loudly. -------------------
 OUT="$TMP/cli-out.txt"
 bash "$SCRIPT" frobnicate > "$OUT" 2>&1
 RC=$?
 expect_rc "cli: unknown mode fails" 1
+
+# A valueless trailing option must fail, not silently default - bash's `set
+# -u` makes the missing "$2" an error, and the script must not swallow it.
+D="$TMP/cli-valueless-opt"
+OUT="$D/out.txt"; GHOUT="$D/github-output.txt"
+mkdir -p "$D/out"; : > "$GHOUT"
+write_apk "$D/src/app-release.apk"
+GITHUB_OUTPUT="$GHOUT" bash "$SCRIPT" package \
+    --version "0.1.0" --apk "$D/src/app-release.apk" \
+    --expected-fingerprint "$GOOD_FP_COLON" --apksigner "$STUB" \
+    --out-dir > "$OUT" 2>&1
+RC=$?
+expect_rc "cli: valueless option fails" 1
 
 D="$TMP/cli-unknown-opt"
 OUT="$D/out.txt"; GHOUT="$D/github-output.txt"

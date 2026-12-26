@@ -28,9 +28,12 @@
 # ship, not just the build output they were copied from. The source APK is
 # copied, never moved.
 #
-# The fingerprint is public information (committed in the workflow, also
-# published in the README) - never a secret.
+# The fingerprint is public information (committed in the workflow;
+# publishing it in the README is W5/README work, issue #36) - never a secret.
 set -uo pipefail
+# No `set -e`: every failure path is explicit (fail() below, or a `|| fail`
+# guard), matching the neighbouring scripts - adding -e would change the
+# semantics of the `[[ ... ]] && ...` idioms used to scan candidates.
 
 fail() { echo "release-android: error: $*" >&2; exit 1; }
 
@@ -98,33 +101,45 @@ locate_apksigner() {
 }
 
 # printed_digests <apksigner> <apk>: the normalized SHA-256 digests apksigner
-# prints (one per signer), one per line. Fails the script when apksigner
-# itself fails - an unsigned APK makes `verify` exit non-zero.
+# prints (one per signer), one per line. Returns 1 (no exit, no message)
+# when apksigner itself fails - an unsigned APK makes `verify` exit
+# non-zero - or when it prints no digest at all; callers turn either into a
+# job failure with context. Refusing to pass vacuously lives in the caller.
 printed_digests() {
     local apksigner="$1" apk="$2" out
-    out="$("$apksigner" verify --print-certs "$apk" 2>&1)" \
-        || fail "apksigner verify --print-certs failed on $apk: $out"
+    out="$("$apksigner" verify --print-certs "$apk" 2>&1)" || return 1
     printf '%s\n' "$out" \
         | sed -n 's/.*certificate SHA-256 digest:[[:space:]]*\([^[:space:]]*\).*/\1/p' \
         | while IFS= read -r d; do normalize_fingerprint "$d"; echo; done
 }
 
 # assert_fingerprint <apksigner> <apk> <expected-normalized>
+# Prints the reason and returns 1 on any failure; never exits, so callers
+# decide what a failure leaves behind (cmd_package removes the copy it
+# just wrote when the post-copy proof fails).
 assert_fingerprint() {
     local apksigner="$1" apk="$2" expected="$3"
     local digests count actual
-    digests="$(printed_digests "$apksigner" "$apk")"
-    [[ -n "$digests" ]] \
-        || fail "apksigner printed no SHA-256 certificate digest for $apk; refusing to pass vacuously"
+    if ! digests="$(printed_digests "$apksigner" "$apk")"; then
+        echo "release-android: error: apksigner verify --print-certs failed on $apk (an unsigned APK fails verification)" >&2
+        return 1
+    fi
+    if [[ -z "$digests" ]]; then
+        echo "release-android: error: apksigner printed no SHA-256 certificate digest for $apk; refusing to pass vacuously" >&2
+        return 1
+    fi
     count="$(printf '%s\n' "$digests" | wc -l)"
     if [[ "$count" -ne 1 ]]; then
-        fail "$apk has $count signers; expected exactly one (the release key)"
+        echo "release-android: error: $apk has $count signers; expected exactly one (the release key)" >&2
+        return 1
     fi
     actual="$digests"
     if [[ "$actual" != "$expected" ]]; then
-        fail "certificate SHA-256 fingerprint mismatch for $apk: expected $expected, apksigner printed $actual (unsigned, debug-signed, or wrong-key builds fail here)"
+        echo "release-android: error: certificate SHA-256 fingerprint mismatch for $apk: expected $expected, apksigner printed $actual (unsigned, debug-signed, or wrong-key builds fail here)" >&2
+        return 1
     fi
     echo "release-android: fingerprint OK - $apk is signed with the expected release certificate ($actual)"
+    return 0
 }
 
 cmd_package() {
@@ -151,13 +166,17 @@ cmd_package() {
     expected="$(normalize_fingerprint "$expected_raw")"
     [[ -f "$apk" ]] || fail "APK not found: $apk"
 
+    # locate_apksigner fails inside the command substitution, so it exits
+    # only that subshell and yields an empty result here. Guard explicitly:
+    # an empty result must fail loudly, never flow into a vacuous verify.
     local apksigner
-    apksigner="$(locate_apksigner "$apksigner_arg")"
+    apksigner="$(locate_apksigner "$apksigner_arg")" || fail "apksigner location failed"
+    [[ -n "$apksigner" ]] || fail "apksigner location returned nothing; refusing to skip the fingerprint check"
     echo "release-android: using apksigner: $apksigner"
 
     # Proof on the build output first: a wrong-key APK fails before anything
     # is copied into dist/.
-    assert_fingerprint "$apksigner" "$apk" "$expected"
+    assert_fingerprint "$apksigner" "$apk" "$expected" || exit 1
 
     local asset="kemon-phone-${version}-android.apk"
     mkdir -p "$out_dir" || fail "cannot create out directory: $out_dir"
@@ -168,8 +187,14 @@ cmd_package() {
         fail "copied asset does not match the build output: $dest"
     fi
 
-    # Re-prove the exact bytes that ship.
-    assert_fingerprint "$apksigner" "$dest" "$expected"
+        # Re-prove the exact bytes that ship. On failure the copy is removed,
+    # so dist/ never holds an unproven asset (the job fails either way, and
+    # the upload step requires success - this keeps the invariant local
+    # rather than depending on the workflow's step ordering).
+    if ! assert_fingerprint "$apksigner" "$dest" "$expected"; then
+        rm -f "$dest"
+        fail "post-copy fingerprint proof failed; removed $dest"
+    fi
 
     if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
         echo "asset_name=$asset" >> "$GITHUB_OUTPUT"

@@ -53,9 +53,12 @@ jobs:
           --notes-dir docs/releases
 
   # Android asset build and sign job (W4, issue #37) - replaces the former
-  # android-signing-probe job wholesale (every needs: reference below now
-  # points here). ubuntu-latest; this is the job that declares the `release`
-  # environment, where the signing secrets live - the release job (W5) never
+  # android-signing-probe job wholesale: the probe is deleted, and no job
+  # needs it any more (the test gates and the other builds simply drop it;
+  # making them need build-android instead would be circular, since this
+  # job needs them). ubuntu-latest; this is the job that declares the
+  # `release` environment, where the signing secrets live - the release
+  # job (W5) never
   # touches them. The `release` environment allows both v* tag refs and
   # workflow_dispatch from main, so a dry run signs with the real key: a
   # throwaway debug key would prove nothing about the real pipeline.
@@ -70,8 +73,8 @@ jobs:
   # .github/scripts/release-android.sh package then proves the certificate
   # from the built APK (`apksigner verify --print-certs`, located under
   # $ANDROID_HOME/build-tools/ - apksigner is not on the runner PATH) against
-  # the expected fingerprint committed below (public information - also
-  # published in the README), renames the APK to
+  # the expected fingerprint committed below (public information; publishing
+  # it in the README is W5/README work, issue #36), renames the APK to
   # kemon-phone-{version}-android.apk, and re-proves the shipped copy.
   # Uploaded as a workflow artifact in BOTH modes (1-day retention in
   # dry-run mode; in release mode W5's release job downloads it in the same
@@ -113,8 +116,9 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           # The expected release-certificate SHA-256 fingerprint (public
-          # information - also in the README). A mismatched, unsigned, or
-          # debug-signed build fails here.
+          # information; publishing it in the README is W5/README work,
+          # issue #36). A mismatched, unsigned, or debug-signed build
+          # fails here.
           EXPECTED_FINGERPRINT: 'FD:77:57:06:FD:A6:85:D8:E4:F8:6D:9B:A2:FC:D7:81:6C:BA:CD:9C:58:94:C7:B9:B9:E1:A2:74:35:24:80:44'
         run: >-
           bash .github/scripts/release-android.sh package
