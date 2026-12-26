@@ -400,16 +400,15 @@ run_verify_tarball "$D/extra.tar.gz" "1.0.0"
 expect_rc "verify-tarball: extra eighth file fails" 1
 rm "$D/stage/kemon-agent-1.0.0-linux-x86_64/stray.txt"
 
-# A six-file tarball (THIRD_PARTY_NOTICES.md missing) must fail: the notices
-# file is part of the exact seven-file contract (issue #49).
-printf 'x\n' > "$D/stage/kemon-agent-1.0.0-linux-x86_64/stray.txt"
+# A six-file tarball (THIRD_PARTY_NOTICES.md missing, nothing else stray)
+# must fail: the notices file is part of the exact seven-file contract
+# (issue #49).
 mv "$D/stage/kemon-agent-1.0.0-linux-x86_64/THIRD_PARTY_NOTICES.md" "$D/notices.bak"
 tar -czf "$D/six.tar.gz" -C "$D/stage" "kemon-agent-1.0.0-linux-x86_64"
 run_verify_tarball "$D/six.tar.gz" "1.0.0"
 expect_rc "verify-tarball: six-file tarball without notices fails" 1
 contains "$OUT" "seven files"; report $? "verify-tarball: failure names the seven-file contract"
 mv "$D/notices.bak" "$D/stage/kemon-agent-1.0.0-linux-x86_64/THIRD_PARTY_NOTICES.md"
-rm "$D/stage/kemon-agent-1.0.0-linux-x86_64/stray.txt"
 
 run_verify_tarball "$D/does-not-exist.tar.gz" "1.0.0"
 expect_rc "verify-tarball: missing tarball fails" 1

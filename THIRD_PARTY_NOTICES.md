@@ -162,6 +162,7 @@ Google LLC (Conscrypt, Guava ListenableFuture, AutoValue annotations); JSpecify 
 | com.google.firebase:firebase-encoders | 16.1.0 |
 | com.google.guava:listenablefuture | 1.0 |
 | com.google.zxing:core | 3.5.3 |
+| javax.inject:javax.inject | 1 |
 | org.conscrypt:conscrypt-android | 2.5.3 |
 | org.jetbrains:annotations | 23.0.0 |
 | org.jetbrains.kotlin:kotlin-stdlib-common | 2.4.21 |
@@ -1329,231 +1330,235 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 ## 3. Desktop agent (Rust crates)
 
-Resolved from `agent/Cargo.lock` with `cargo metadata --locked` for each shipping
-target (x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc), normal
-dependencies only (dev-dependencies such as quircs and build-dependencies such as
-winresource are not linked into the shipped binaries and are excluded).
-A crate appearing in both columns ships in both agent binaries. License
-expressions are reproduced exactly as declared in each crate's Cargo.toml;
-where a crate offers a choice (MIT OR Apache-2.0 and similar), the full texts
-of every offered license are reproduced in section 3.2, and the choice is the
-downstream user's. Copyright holders are the `authors of each crate (see the
-crate's published metadata / Cargo.toml); the license expression governs.
+Resolved from `agent/Cargo.lock` with `cargo tree --locked --edges normal`
+for each shipping target (`x86_64-unknown-linux-gnu` and
+`x86_64-pc-windows-msvc`): only crates actually enabled and linked into each
+agent binary are listed (dev-dependencies such as `quircs` and
+build-dependencies such as `winresource` are not linked into the shipped
+binaries and are excluded; optional dependencies that no enabled feature
+turns on are likewise excluded). A crate marked as shipping in both agent
+binaries appears in both. License expressions are reproduced exactly as
+declared in each crate's Cargo.toml; where a crate offers a choice
+(`MIT OR Apache-2.0` and similar), the full texts of every offered license
+are reproduced in section 3.2, and the choice is the downstream user's. The
+Copyright holder(s) / authors column gives each crate's authors from its
+published metadata, taken from its packaged LICENSE/COPYRIGHT files where
+the metadata declares none, followed by its repository URL where published;
+the license expression governs.
 
-| Crate | Version | License (as declared in its Cargo.toml) | Ships in |
-| --- | --- | --- | --- |
-| ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | Linux agent |
-| ab_glyph | 0.2.33 | Apache-2.0 | Linux agent |
-| adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | Linux agent, Windows agent |
-| ahash | 0.8.17 | MIT OR Apache-2.0 | Linux agent |
-| arc-swap | 1.9.5 | MIT OR Apache-2.0 | Linux agent |
-| arrayref | 0.3.9 | BSD-2-Clause | Linux agent |
-| arrayvec | 0.7.9 | MIT OR Apache-2.0 | Linux agent |
-| as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 | Linux agent |
-| ashpd | 0.13.13 | MIT | Linux agent |
-| async-broadcast | 0.7.2 | MIT OR Apache-2.0 | Linux agent |
-| async-channel | 2.5.0 | Apache-2.0 OR MIT | Linux agent |
-| async-executor | 1.14.1 | Apache-2.0 OR MIT | Linux agent |
-| async-io | 2.6.0 | Apache-2.0 OR MIT | Linux agent |
-| async-lock | 3.5.0 | Apache-2.0 OR MIT | Linux agent |
-| async-process | 2.6.0 | Apache-2.0 OR MIT | Linux agent |
-| async-recursion | 1.2.0 | MIT OR Apache-2.0 | Linux agent |
-| async-signal | 0.2.15 | Apache-2.0 OR MIT | Linux agent |
-| async-task | 4.8.0 | Apache-2.0 OR MIT | Linux agent |
-| async-trait | 0.1.92 | MIT OR Apache-2.0 | Linux agent |
-| atomic-waker | 1.1.2 | Apache-2.0 OR MIT | Linux agent |
-| base64 | 0.22.1 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| bitflags | 2.13.2 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| bitvec | 1.1.1 | MIT | Linux agent |
-| block-buffer | 0.10.4 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| blocking | 1.7.0 | Apache-2.0 OR MIT | Linux agent |
-| bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | Linux agent, Windows agent |
-| byteorder-lite | 0.1.0 | Unlicense OR MIT | Linux agent, Windows agent |
-| calloop-wayland-source | 0.3.0 | MIT | Linux agent |
-| calloop | 0.13.0 | MIT | Linux agent |
-| cfg-if | 1.0.5 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | Linux agent |
-| cpufeatures | 0.2.17 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| crc32fast | 1.5.6 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| crossbeam-queue | 0.3.14 | MIT OR Apache-2.0 | Linux agent |
-| crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| crypto-common | 0.1.7 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| cursor-icon | 1.2.0 | MIT OR Apache-2.0 OR Zlib | Linux agent, Windows agent |
-| deranged | 0.5.9 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| digest | 0.10.7 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| dlib | 0.5.3 | MIT | Linux agent |
-| downcast-rs | 1.2.1 | MIT/Apache-2.0 | Linux agent |
-| dpi | 0.1.2 | Apache-2.0 AND MIT | Linux agent, Windows agent |
-| endi | 1.1.1 | MIT | Linux agent |
-| enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 | Linux agent |
-| enumflags2 | 0.7.12 | MIT OR Apache-2.0 | Linux agent |
-| equivalent | 1.0.3 | Apache-2.0 OR MIT | Linux agent |
-| errno | 0.3.15 | MIT OR Apache-2.0 | Linux agent |
-| evdev | 0.13.2 | Apache-2.0 OR MIT | Linux agent |
-| event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | Linux agent |
-| event-listener | 5.4.2 | Apache-2.0 OR MIT | Linux agent |
-| fastrand | 2.5.0 | Apache-2.0 OR MIT | Linux agent, Windows agent |
-| fdeflate | 0.3.7 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| flate2 | 1.1.11 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| flume | 0.12.0 | Apache-2.0/MIT | Linux agent, Windows agent |
-| funty | 2.0.0 | MIT | Linux agent |
-| futures-channel | 0.3.34 | MIT OR Apache-2.0 | Linux agent |
-| futures-core | 0.3.34 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| futures-io | 0.3.34 | MIT OR Apache-2.0 | Linux agent |
-| futures-lite | 2.7.0 | Apache-2.0 OR MIT | Linux agent |
-| futures-macro | 0.3.34 | MIT OR Apache-2.0 | Linux agent |
-| futures-sink | 0.3.34 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| futures-task | 0.3.34 | MIT OR Apache-2.0 | Linux agent |
-| futures-util | 0.3.34 | MIT OR Apache-2.0 | Linux agent |
-| generic-array | 0.14.7 | MIT | Linux agent, Windows agent |
-| gethostname | 1.1.0 | Apache-2.0 | Linux agent |
-| getrandom | 0.2.17 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| getrandom | 0.4.4 | MIT OR Apache-2.0 | Linux agent |
-| hashbrown | 0.17.2 | MIT OR Apache-2.0 | Linux agent |
-| hex | 0.4.3 | MIT OR Apache-2.0 | Linux agent |
-| hmac | 0.12.1 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| if-addrs | 0.15.0 | MIT OR BSD-3-Clause | Linux agent, Windows agent |
-| image | 0.25.10 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| indexmap | 2.15.0 | Apache-2.0 OR MIT | Linux agent |
-| itoa | 1.0.19 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| keyboard-types | 0.8.3 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| ksni | 0.3.9 | Unlicense | Linux agent |
-| libc | 0.2.191 | MIT OR Apache-2.0 | Linux agent |
-| libloading | 0.8.9 | ISC | Linux agent |
-| linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
-| linux-raw-sys | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
-| lock_api | 0.4.14 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| log | 0.4.35 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| mdns-sd | 0.23.0 | Apache-2.0 OR MIT | Linux agent, Windows agent |
-| memchr | 2.8.4 | Unlicense OR MIT | Linux agent, Windows agent |
-| memmap2 | 0.9.12 | MIT OR Apache-2.0 | Linux agent |
-| miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | Linux agent, Windows agent |
-| miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | Linux agent, Windows agent |
-| mio | 1.2.6 | MIT | Linux agent, Windows agent |
-| moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 | Linux agent, Windows agent |
-| muda | 0.22.2 | Apache-2.0 OR MIT | Linux agent, Windows agent |
-| nix | 0.29.0 | MIT | Linux agent |
-| num-conv | 0.2.2 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| num-traits | 0.2.19 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| once_cell | 1.21.4 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| ordered-stream | 0.2.0 | MIT OR Apache-2.0 | Linux agent |
-| owned_ttf_parser | 0.25.3 | Apache-2.0 | Linux agent |
-| parking | 2.2.1 | Apache-2.0 OR MIT | Linux agent |
-| pastey | 0.2.3 | MIT OR Apache-2.0 | Linux agent |
-| pem | 3.0.6 | MIT | Linux agent, Windows agent |
-| percent-encoding | 2.3.2 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | Linux agent, Windows agent |
-| piper | 0.2.5 | MIT OR Apache-2.0 | Linux agent |
-| png | 0.18.1 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| polling | 3.12.0 | Apache-2.0 OR MIT | Linux agent |
-| powerfmt | 0.2.1 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | Linux agent |
-| proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| pxfm | 0.2.2 | BSD-3-Clause OR Apache-2.0 | Linux agent, Windows agent |
-| qrcode | 0.15.0 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| quick-xml | 0.41.0 | MIT | Linux agent |
-| quote | 1.0.47 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| radium | 0.7.0 | MIT | Linux agent |
-| rand_chacha | 0.3.1 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| rand_core | 0.6.4 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| rand | 0.8.8 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Linux agent, Windows agent |
-| rcgen | 0.13.2 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| reis | 0.7.1 | MIT | Linux agent |
-| ring | 0.17.14 | Apache-2.0 AND ISC | Linux agent, Windows agent |
-| rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
-| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
-| rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| rustls-webpki | 0.103.17 | ISC | Linux agent, Windows agent |
-| rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT | Linux agent, Windows agent |
-| rustversion | 1.0.23 | MIT OR Apache-2.0 | Linux agent |
-| scoped-tls | 1.0.1 | MIT/Apache-2.0 | Linux agent |
-| scopeguard | 1.2.0 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| sctk-adwaita | 0.10.1 | MIT | Linux agent |
-| serde_core | 1.0.230 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| serde_derive | 1.0.230 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| serde_json | 1.0.157 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| serde_repr | 0.1.21 | MIT OR Apache-2.0 | Linux agent |
-| serde | 1.0.230 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| sha2 | 0.10.9 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| signal-hook-registry | 1.4.9 | MIT OR Apache-2.0 | Linux agent |
-| simd-adler32 | 0.3.10 | MIT | Linux agent, Windows agent |
-| slab | 0.4.12 | MIT | Linux agent |
-| smallvec | 1.16.6 | MIT OR Apache-2.0 | Linux agent |
-| smithay-client-toolkit | 0.19.2 | MIT | Linux agent |
-| smol_str | 0.2.2 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| socket-pktinfo | 0.4.3 | MIT | Linux agent, Windows agent |
-| socket2 | 0.6.7 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| spin | 0.9.9 | MIT | Linux agent, Windows agent |
-| strict-num | 0.1.1 | MIT | Linux agent |
-| subtle | 2.6.1 | BSD-3-Clause | Linux agent, Windows agent |
-| syn | 2.0.119 | MIT OR Apache-2.0 | Linux agent |
-| syn | 3.0.10 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| tap | 1.0.1 | MIT | Linux agent |
-| task-local | 0.1.1 | MIT OR Apache-2.0 | Linux agent |
-| thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | Linux agent |
-| thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| thiserror | 1.0.69 | MIT OR Apache-2.0 | Linux agent |
-| thiserror | 2.0.21 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| time-core | 0.1.9 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| time | 0.3.55 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| tiny-skia-path | 0.11.4 | BSD-3-Clause | Linux agent |
-| tiny-skia | 0.11.4 | BSD-3-Clause | Linux agent |
-| tokio-macros | 2.7.2 | MIT | Linux agent |
-| tokio | 1.54.2 | MIT | Linux agent |
-| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | Linux agent |
-| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | Linux agent |
-| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | Linux agent |
-| tracing-attributes | 0.1.32 | MIT | Linux agent, Windows agent |
-| tracing-core | 0.1.37 | MIT | Linux agent, Windows agent |
-| tracing | 0.1.45 | MIT | Linux agent, Windows agent |
-| tray-icon | 0.28.0 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| ttf-parser | 0.25.1 | MIT OR Apache-2.0 | Linux agent |
-| typenum | 1.20.1 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | Linux agent, Windows agent |
-| unicode-segmentation | 1.14.0 | MIT OR Apache-2.0 | Windows agent |
-| untrusted | 0.9.0 | ISC | Linux agent, Windows agent |
-| uuid | 1.29.3 | Apache-2.0 OR MIT | Linux agent |
-| wayland-backend | 0.3.17 | MIT | Linux agent |
-| wayland-client | 0.31.15 | MIT | Linux agent |
-| wayland-csd-frame | 0.3.0 | MIT | Linux agent |
-| wayland-cursor | 0.31.14 | MIT | Linux agent |
-| wayland-protocols-plasma | 0.3.12 | MIT | Linux agent |
-| wayland-protocols-wlr | 0.3.12 | MIT | Linux agent |
-| wayland-protocols | 0.32.13 | MIT | Linux agent |
-| wayland-scanner | 0.31.11 | MIT | Linux agent |
-| wayland-sys | 0.31.11 | MIT | Linux agent |
-| windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | Windows agent |
-| windows-link | 0.2.1 | MIT OR Apache-2.0 | Windows agent |
-| windows-sys | 0.52.0 | MIT OR Apache-2.0 | Windows agent |
-| windows-sys | 0.61.2 | MIT OR Apache-2.0 | Windows agent |
-| windows-targets | 0.52.6 | MIT OR Apache-2.0 | Windows agent |
-| winit | 0.30.13 | Apache-2.0 | Linux agent, Windows agent |
-| winnow | 1.0.5 | MIT | Linux agent |
-| wyz | 0.5.1 | MIT | Linux agent |
-| x11-dl | 2.21.0 | MIT | Linux agent |
-| x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | Linux agent |
-| x11rb-protocol | 0.14.0 | MIT OR Apache-2.0 | Linux agent |
-| x11rb | 0.13.2 | MIT OR Apache-2.0 | Linux agent |
-| x11rb | 0.14.0 | MIT OR Apache-2.0 | Linux agent |
-| xcursor | 0.3.12 | MIT | Linux agent |
-| xkbcommon-dl | 0.4.2 | MIT | Linux agent |
-| xkbcommon | 0.8.0 | MIT | Linux agent |
-| xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | Linux agent |
-| yasna | 0.5.2 | MIT OR Apache-2.0 | Linux agent, Windows agent |
-| zbus_macros | 5.19.0 | MIT | Linux agent |
-| zbus_names | 4.3.5 | MIT | Linux agent |
-| zbus | 5.19.0 | MIT | Linux agent |
-| zcheapstr | 1.4.0 | MIT | Linux agent |
-| zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | Linux agent, Windows agent |
-| zeroize | 1.9.2 | Apache-2.0 OR MIT | Linux agent, Windows agent |
-| zlib-rs | 0.6.9 | Zlib | Linux agent, Windows agent |
-| zmij | 1.0.23 | MIT | Linux agent, Windows agent |
-| zvariant_derive | 5.15.1 | MIT | Linux agent |
-| zvariant_utils | 4.2.0 | MIT | Linux agent |
-| zvariant | 5.15.1 | MIT | Linux agent |
+| Crate | Version | Copyright holder(s) / authors (+ repository where published) | License (as declared in its Cargo.toml) | Ships in |
+| --- | --- | --- | --- | --- |
+| ab_glyph | 0.2.33 | Alex Butler (https://github.com/alexheretic/ab-glyph) | Apache-2.0 | Linux agent |
+| ab_glyph_rasterizer | 0.1.10 | Alex Butler (https://github.com/alexheretic/ab-glyph) | Apache-2.0 | Linux agent |
+| adler2 | 2.0.1 | Jonas Schievink; oyvindln (https://github.com/oyvindln/adler2) | 0BSD OR MIT OR Apache-2.0 | Linux agent, Windows agent |
+| ahash | 0.8.17 | Tom Kaitchuck (https://github.com/tkaitchuck/ahash) | MIT OR Apache-2.0 | Linux agent |
+| arc-swap | 1.9.5 | Michal 'vorner' Vaner (https://github.com/vorner/arc-swap) | MIT OR Apache-2.0 | Linux agent |
+| arrayref | 0.3.9 | David Roundy (https://github.com/droundy/arrayref) | BSD-2-Clause | Linux agent |
+| arrayvec | 0.7.9 | bluss (https://github.com/bluss/arrayvec) | MIT OR Apache-2.0 | Linux agent |
+| as-raw-xcb-connection | 1.0.1 | as-raw-xcb-connection Contributors (https://github.com/psychon/as-raw-xcb-connection) | MIT OR Apache-2.0 | Linux agent |
+| ashpd | 0.13.13 | Bilal Elmoussaoui (https://github.com/bilelmoussaoui/ashpd) | MIT | Linux agent |
+| async-broadcast | 0.7.2 | Stjepan Glavina; Yoshua Wuyts; Zeeshan Ali Khan (https://github.com/smol-rs/async-broadcast) | MIT OR Apache-2.0 | Linux agent |
+| async-channel | 2.5.0 | Stjepan Glavina (https://github.com/smol-rs/async-channel) | Apache-2.0 OR MIT | Linux agent |
+| async-executor | 1.14.1 | Stjepan Glavina; John Nunley (https://github.com/smol-rs/async-executor) | Apache-2.0 OR MIT | Linux agent |
+| async-io | 2.6.0 | Stjepan Glavina (https://github.com/smol-rs/async-io) | Apache-2.0 OR MIT | Linux agent |
+| async-lock | 3.5.0 | Stjepan Glavina (https://github.com/smol-rs/async-lock) | Apache-2.0 OR MIT | Linux agent |
+| async-process | 2.6.0 | Stjepan Glavina (https://github.com/smol-rs/async-process) | Apache-2.0 OR MIT | Linux agent |
+| async-recursion | 1.2.0 | Robert Usher (https://github.com/dcchut/async-recursion) | MIT OR Apache-2.0 | Linux agent |
+| async-signal | 0.2.15 | John Nunley (https://github.com/smol-rs/async-signal) | Apache-2.0 OR MIT | Linux agent |
+| async-task | 4.8.0 | Stjepan Glavina (https://github.com/smol-rs/async-task) | Apache-2.0 OR MIT | Linux agent |
+| async-trait | 0.1.92 | David Tolnay (https://github.com/dtolnay/async-trait) | MIT OR Apache-2.0 | Linux agent |
+| atomic-waker | 1.1.2 | Stjepan Glavina; Contributors to futures-rs (https://github.com/smol-rs/atomic-waker) | Apache-2.0 OR MIT | Linux agent |
+| base64 | 0.22.1 | Marshall Pierce (https://github.com/marshallpierce/rust-base64) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| bitflags | 2.13.2 | The Rust Project Developers (https://github.com/bitflags/bitflags) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| bitvec | 1.1.1 | myrrlyn (Alexander Payne) (https://github.com/bitvecto-rs/bitvec) | MIT | Linux agent |
+| block-buffer | 0.10.4 | RustCrypto Developers (https://github.com/RustCrypto/utils) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| blocking | 1.7.0 | smol-rs contributors (https://github.com/smol-rs/blocking) | Apache-2.0 OR MIT | Linux agent |
+| bytemuck | 1.25.2 | Lokathor (https://github.com/Lokathor/bytemuck) | Zlib OR Apache-2.0 OR MIT | Linux agent, Windows agent |
+| byteorder-lite | 0.1.0 | Andrew Gallant (https://github.com/image-rs/byteorder-lite) | Unlicense OR MIT | Linux agent, Windows agent |
+| calloop | 0.13.0 | Elinor Berger (https://github.com/Smithay/calloop) | MIT | Linux agent |
+| calloop-wayland-source | 0.3.0 | Kirill Chibisov (https://github.com/smithay/calloop-wayland-source) | MIT | Linux agent |
+| cfg-if | 1.0.5 | Alex Crichton (https://github.com/rust-lang/cfg-if) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| concurrent-queue | 2.5.0 | Stjepan Glavina; Taiki Endo; John Nunley (https://github.com/smol-rs/concurrent-queue) | Apache-2.0 OR MIT | Linux agent |
+| cpufeatures | 0.2.17 | RustCrypto Developers (https://github.com/RustCrypto/utils) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| crc32fast | 1.5.6 | Sam Rijs; Alex Crichton (https://github.com/srijs/rust-crc32fast) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| crossbeam-channel | 0.5.17 | The Crossbeam Project Developers (https://github.com/crossbeam-rs/crossbeam) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| crossbeam-queue | 0.3.14 | The Crossbeam Project Developers (https://github.com/crossbeam-rs/crossbeam) | MIT OR Apache-2.0 | Linux agent |
+| crossbeam-utils | 0.8.23 | The Crossbeam Project Developers (https://github.com/crossbeam-rs/crossbeam) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| crypto-common | 0.1.7 | RustCrypto Developers (https://github.com/RustCrypto/traits) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| cursor-icon | 1.2.0 | Kirill Chibisov (https://github.com/rust-windowing/cursor-icon) | MIT OR Apache-2.0 OR Zlib | Linux agent, Windows agent |
+| deranged | 0.5.9 | Jacob Pratt (https://github.com/jhpratt/deranged) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| digest | 0.10.7 | RustCrypto Developers (https://github.com/RustCrypto/traits) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| dlib | 0.5.3 | Elinor Berger (https://github.com/elinorbgr/dlib) | MIT | Linux agent |
+| downcast-rs | 1.2.1 | Ashish Myles; Runji Wang (https://github.com/marcianx/downcast-rs) | MIT/Apache-2.0 | Linux agent |
+| dpi | 0.1.2 | Jorge Aparicio (winit project) (https://github.com/rust-windowing/winit) | Apache-2.0 AND MIT | Linux agent, Windows agent |
+| endi | 1.1.1 | Zeeshan Ali Khan (https://github.com/zeenix/endi) | MIT | Linux agent |
+| enumflags2 | 0.7.12 | maik klein; Maja Kądziołka (https://github.com/meithecatte/enumflags2) | MIT OR Apache-2.0 | Linux agent |
+| enumflags2_derive | 0.7.12 | maik klein; Maja Kądziołka (https://github.com/meithecatte/enumflags2) | MIT OR Apache-2.0 | Linux agent |
+| equivalent | 1.0.3 | equivalent contributors (https://github.com/indexmap-rs/equivalent) | Apache-2.0 OR MIT | Linux agent |
+| errno | 0.3.15 | Chris Wong; Dan Gohman (https://github.com/lambda-fairy/rust-errno) | MIT OR Apache-2.0 | Linux agent |
+| evdev | 0.13.2 | Corey Richardson (https://github.com/cmr/evdev) | Apache-2.0 OR MIT | Linux agent |
+| event-listener | 5.4.2 | Stjepan Glavina; John Nunley (https://github.com/smol-rs/event-listener) | Apache-2.0 OR MIT | Linux agent |
+| event-listener-strategy | 0.5.4 | John Nunley (https://github.com/smol-rs/event-listener-strategy) | Apache-2.0 OR MIT | Linux agent |
+| fastrand | 2.5.0 | Stjepan Glavina (https://github.com/smol-rs/fastrand) | Apache-2.0 OR MIT | Linux agent, Windows agent |
+| fdeflate | 0.3.7 | The image-rs Developers (https://github.com/image-rs/fdeflate) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| flate2 | 1.1.11 | Alex Crichton; Josh Triplett (https://github.com/rust-lang/flate2-rs) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| flume | 0.12.0 | Joshua Barretto (https://github.com/zesterer/flume) | Apache-2.0/MIT | Linux agent, Windows agent |
+| funty | 2.0.0 | myrrlyn (https://github.com/myrrlyn/funty) | MIT | Linux agent |
+| futures-channel | 0.3.34 | Alex Crichton; The Tokio Authors (https://github.com/rust-lang/futures-rs) | MIT OR Apache-2.0 | Linux agent |
+| futures-core | 0.3.34 | Alex Crichton; The Tokio Authors (https://github.com/rust-lang/futures-rs) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| futures-io | 0.3.34 | Alex Crichton; The Tokio Authors (https://github.com/rust-lang/futures-rs) | MIT OR Apache-2.0 | Linux agent |
+| futures-lite | 2.7.0 | Stjepan Glavina; Contributors to futures-rs (https://github.com/smol-rs/futures-lite) | Apache-2.0 OR MIT | Linux agent |
+| futures-macro | 0.3.34 | Alex Crichton; The Tokio Authors (https://github.com/rust-lang/futures-rs) | MIT OR Apache-2.0 | Linux agent |
+| futures-sink | 0.3.34 | Alex Crichton; The Tokio Authors (https://github.com/rust-lang/futures-rs) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| futures-task | 0.3.34 | Alex Crichton; The Tokio Authors (https://github.com/rust-lang/futures-rs) | MIT OR Apache-2.0 | Linux agent |
+| futures-util | 0.3.34 | Alex Crichton; The Tokio Authors (https://github.com/rust-lang/futures-rs) | MIT OR Apache-2.0 | Linux agent |
+| generic-array | 0.14.7 | Bartłomiej Kamiński; Aaron Trent (https://github.com/fizyk20/generic-array.git) | MIT | Linux agent, Windows agent |
+| gethostname | 1.1.0 | Sebastian Wiesner (https://codeberg.org/swsnr/gethostname.rs.git) | Apache-2.0 | Linux agent |
+| getrandom | 0.2.17 | The Rand Project Developers (https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| getrandom | 0.4.4 | The Rand Project Developers (https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 | Linux agent |
+| hashbrown | 0.17.2 | Amanieu d'Antras (https://github.com/rust-lang/hashbrown) | MIT OR Apache-2.0 | Linux agent |
+| hex | 0.4.3 | KokaKiwi (https://github.com/KokaKiwi/rust-hex) | MIT OR Apache-2.0 | Linux agent |
+| hmac | 0.12.1 | RustCrypto Developers (https://github.com/RustCrypto/MACs) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| if-addrs | 0.15.0 | MaidSafe Developers; Messense Lv (https://github.com/messense/if-addrs) | MIT OR BSD-3-Clause | Linux agent, Windows agent |
+| image | 0.25.10 | The image-rs Developers (https://github.com/image-rs/image) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| indexmap | 2.15.0 | indexmap contributors (https://github.com/indexmap-rs/indexmap) | Apache-2.0 OR MIT | Linux agent |
+| itoa | 1.0.19 | David Tolnay (https://github.com/dtolnay/itoa) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| keyboard-types | 0.8.3 | Pyfisch (https://github.com/rust-windowing/keyboard-types) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| ksni | 0.3.9 | iovxw (https://github.com/iovxw/ksni) | Unlicense | Linux agent |
+| libc | 0.2.191 | The Rust Project Developers (https://github.com/rust-lang/libc) | MIT OR Apache-2.0 | Linux agent |
+| libloading | 0.8.9 | Simonas Kazlauskas (https://github.com/nagisa/rust_libloading/) | ISC | Linux agent |
+| linux-raw-sys | 0.12.1 | Dan Gohman (https://github.com/sunfishcode/linux-raw-sys) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
+| linux-raw-sys | 0.4.15 | Dan Gohman (https://github.com/sunfishcode/linux-raw-sys) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
+| lock_api | 0.4.14 | Amanieu d'Antras (https://github.com/Amanieu/parking_lot) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| log | 0.4.35 | The Rust Project Developers (https://github.com/rust-lang/log) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| mdns-sd | 0.23.0 | Han Xu (https://github.com/keepsimple1/mdns-sd) | Apache-2.0 OR MIT | Linux agent, Windows agent |
+| memchr | 2.8.4 | Andrew Gallant; bluss (https://github.com/BurntSushi/memchr) | Unlicense OR MIT | Linux agent, Windows agent |
+| memmap2 | 0.9.12 | Dan Burkert; Yevhenii Reizner; The Contributors (https://github.com/RazrFalcon/memmap2-rs) | MIT OR Apache-2.0 | Linux agent |
+| miniz_oxide | 0.8.9 | Frommi; oyvindln; Rich Geldreich (https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | MIT OR Zlib OR Apache-2.0 | Linux agent, Windows agent |
+| miniz_oxide | 0.9.1 | Frommi; oyvindln; Rich Geldreich (https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | MIT OR Zlib OR Apache-2.0 | Linux agent, Windows agent |
+| mio | 1.2.6 | Carl Lerche; Thomas de Zeeuw; Tokio Contributors (https://github.com/tokio-rs/mio) | MIT | Linux agent, Windows agent |
+| moxcms | 0.8.2 | Radzivon Bartoshyk (https://github.com/awxkee/moxcms.git) | BSD-3-Clause OR Apache-2.0 | Linux agent, Windows agent |
+| muda | 0.22.2 | Tauri Programme within The Commons Conservancy (https://github.com/tauri-apps/muda) | Apache-2.0 OR MIT | Linux agent, Windows agent |
+| nix | 0.29.0 | The nix-rust Project Developers (https://github.com/nix-rust/nix) | MIT | Linux agent |
+| num-conv | 0.2.2 | Jacob Pratt (https://github.com/jhpratt/num-conv) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| num-traits | 0.2.19 | The Rust Project Developers (https://github.com/rust-num/num-traits) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| once_cell | 1.21.4 | Aleksey Kladov (https://github.com/matklad/once_cell) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| ordered-stream | 0.2.0 | Daniel De Graaf; Zeeshan Ali Khan (https://github.com/danieldg/ordered-stream) | MIT OR Apache-2.0 | Linux agent |
+| owned_ttf_parser | 0.25.3 | Alex Butler (https://github.com/alexheretic/owned-ttf-parser) | Apache-2.0 | Linux agent |
+| parking | 2.2.1 | Stjepan Glavina; The Rust Project Developers (https://github.com/smol-rs/parking) | Apache-2.0 OR MIT | Linux agent |
+| pastey | 0.2.3 | Aditya Kumar; David Tolnay (https://github.com/as1100k/pastey) | MIT OR Apache-2.0 | Linux agent |
+| pem | 3.0.6 | Jonathan Creekmore (https://github.com/jcreekmore/pem-rs.git) | MIT | Linux agent, Windows agent |
+| percent-encoding | 2.3.2 | The rust-url developers (https://github.com/servo/rust-url/) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| pin-project-lite | 0.2.19 | Taiki Endo (https://github.com/taiki-e/pin-project-lite) | Apache-2.0 OR MIT | Linux agent, Windows agent |
+| piper | 0.2.5 | Stjepan Glavina; John Nunley (https://github.com/smol-rs/piper) | MIT OR Apache-2.0 | Linux agent |
+| png | 0.18.1 | The image-rs Developers (https://github.com/image-rs/image-png) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| polling | 3.12.0 | Stjepan Glavina; John Nunley (https://github.com/smol-rs/polling) | Apache-2.0 OR MIT | Linux agent |
+| powerfmt | 0.2.1 | Jacob Pratt (https://github.com/jhpratt/powerfmt) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| ppv-lite86 | 0.2.21 | The CryptoCorrosion Contributors (https://github.com/cryptocorrosion/cryptocorrosion) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| proc-macro-crate | 3.5.0 | Bastian Köcher (https://github.com/bkchr/proc-macro-crate) | MIT OR Apache-2.0 | Linux agent |
+| proc-macro2 | 1.0.107 | David Tolnay; Alex Crichton (https://github.com/dtolnay/proc-macro2) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| pxfm | 0.2.2 | Radzivon Bartoshyk (https://github.com/awxkee/pxfm) | BSD-3-Clause OR Apache-2.0 | Linux agent, Windows agent |
+| qrcode | 0.15.0 | kennytm (https://github.com/kennytm/qrcode-rust) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| quick-xml | 0.41.0 | Johann Tuffe (https://github.com/tafia/quick-xml) | MIT | Linux agent |
+| quote | 1.0.47 | David Tolnay (https://github.com/dtolnay/quote) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| radium | 0.7.0 | Nika Layzell; myrrlyn (https://github.com/bitvecto-rs/radium) | MIT | Linux agent |
+| rand | 0.8.8 | The Rand Project Developers; The Rust Project Developers (https://github.com/rust-random/rand) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| rand_chacha | 0.3.1 | The Rand Project Developers; The Rust Project Developers; The CryptoCorrosion Contributors (https://github.com/rust-random/rand) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| rand_core | 0.6.4 | The Rand Project Developers; The Rust Project Developers (https://github.com/rust-random/rand) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| raw-window-handle | 0.6.2 | Osspial (https://github.com/rust-windowing/raw-window-handle) | MIT OR Apache-2.0 OR Zlib | Linux agent, Windows agent |
+| rcgen | 0.13.2 | est31 and contributors (https://github.com/rustls/rcgen) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| reis | 0.7.1 | ids1024 (https://github.com/ids1024/reis) | MIT | Linux agent |
+| ring | 0.17.14 | Brian Smith (https://github.com/briansmith/ring) | Apache-2.0 AND ISC | Linux agent, Windows agent |
+| rustix | 0.38.44 | Dan Gohman; Jakub Konka (https://github.com/bytecodealliance/rustix) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
+| rustix | 1.1.6 | Dan Gohman; Jakub Konka (https://github.com/bytecodealliance/rustix) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux agent |
+| rustls | 0.23.49 | Joseph Birr-Pixton (https://github.com/rustls/rustls) | Apache-2.0 OR ISC OR MIT | Linux agent, Windows agent |
+| rustls-pki-types | 1.16.0 | Dirkjan Ochtman (https://github.com/rustls/pki-types) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| rustls-webpki | 0.103.17 | Brian Smith (https://github.com/rustls/webpki) | ISC | Linux agent, Windows agent |
+| rustversion | 1.0.23 | David Tolnay (https://github.com/dtolnay/rustversion) | MIT OR Apache-2.0 | Linux agent |
+| scoped-tls | 1.0.1 | Alex Crichton (https://github.com/alexcrichton/scoped-tls) | MIT/Apache-2.0 | Linux agent |
+| scopeguard | 1.2.0 | bluss (https://github.com/bluss/scopeguard) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| sctk-adwaita | 0.10.1 | Poly (https://github.com/PolyMeilex/sctk-adwaita) | MIT | Linux agent |
+| serde | 1.0.230 | Erick Tryzelaar; David Tolnay (https://github.com/serde-rs/serde) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| serde_core | 1.0.230 | Erick Tryzelaar; David Tolnay (https://github.com/serde-rs/serde) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| serde_derive | 1.0.230 | Erick Tryzelaar; David Tolnay (https://github.com/serde-rs/serde) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| serde_json | 1.0.157 | Erick Tryzelaar; David Tolnay (serde project) (https://github.com/serde-rs/json) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| serde_repr | 0.1.21 | David Tolnay (https://github.com/dtolnay/serde-repr) | MIT OR Apache-2.0 | Linux agent |
+| sha2 | 0.10.9 | RustCrypto Developers (https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| signal-hook-registry | 1.4.9 | Michal 'vorner' Vaner; Masaki Hara (https://github.com/vorner/signal-hook) | MIT OR Apache-2.0 | Linux agent |
+| simd-adler32 | 0.3.10 | Marvin Countryman (https://github.com/mcountryman/simd-adler32) | MIT | Linux agent, Windows agent |
+| slab | 0.4.12 | Carl Lerche (https://github.com/tokio-rs/slab) | MIT | Linux agent |
+| smallvec | 1.16.6 | The Servo Project Developers (https://github.com/smallvec/smallvec) | MIT OR Apache-2.0 | Linux agent |
+| smithay-client-toolkit | 0.19.2 | Elinor Berger; i509VCB; Ashley Wulber (https://github.com/smithay/client-toolkit) | MIT | Linux agent |
+| smol_str | 0.2.2 | Aleksey Kladov (https://github.com/rust-analyzer/smol_str) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| socket-pktinfo | 0.4.3 | pixsperdavid (https://github.com/pixsper/socket-pktinfo) | MIT | Linux agent, Windows agent |
+| socket2 | 0.6.7 | Alex Crichton; Thomas de Zeeuw (https://github.com/rust-lang/socket2) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| spin | 0.9.9 | Mathijs van de Nes; John Ericson; Joshua Barretto (https://github.com/mvdnes/spin-rs.git) | MIT | Linux agent, Windows agent |
+| strict-num | 0.1.1 | Yevhenii Reizner (https://github.com/RazrFalcon/strict-num) | MIT | Linux agent |
+| subtle | 2.6.1 | Isis Lovecruft; Henry de Valence (https://github.com/dalek-cryptography/subtle) | BSD-3-Clause | Linux agent, Windows agent |
+| syn | 2.0.119 | David Tolnay (https://github.com/dtolnay/syn) | MIT OR Apache-2.0 | Linux agent |
+| syn | 3.0.10 | David Tolnay (https://github.com/dtolnay/syn) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| tap | 1.0.1 | Elliott Linder; myrrlyn (https://github.com/myrrlyn/tap) | MIT | Linux agent |
+| task-local | 0.1.1 | Bugen Zhao (https://github.com/BugenZhao/task-local) | MIT OR Apache-2.0 | Linux agent |
+| thiserror | 1.0.69 | David Tolnay (https://github.com/dtolnay/thiserror) | MIT OR Apache-2.0 | Linux agent |
+| thiserror | 2.0.21 | David Tolnay (https://github.com/dtolnay/thiserror) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| thiserror-impl | 1.0.69 | David Tolnay (https://github.com/dtolnay/thiserror) | MIT OR Apache-2.0 | Linux agent |
+| thiserror-impl | 2.0.21 | David Tolnay (https://github.com/dtolnay/thiserror) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| time | 0.3.55 | Jacob Pratt; Time contributors (https://github.com/time-rs/time) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| time-core | 0.1.9 | Jacob Pratt; Time contributors (https://github.com/time-rs/time) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| tiny-skia | 0.11.4 | Yevhenii Reizner (https://github.com/RazrFalcon/tiny-skia) | BSD-3-Clause | Linux agent |
+| tiny-skia-path | 0.11.4 | Yevhenii Reizner (https://github.com/RazrFalcon/tiny-skia/tree/master/path) | BSD-3-Clause | Linux agent |
+| tokio | 1.54.2 | Tokio Contributors (https://github.com/tokio-rs/tokio) | MIT | Linux agent |
+| tokio-macros | 2.7.2 | Tokio Contributors (https://github.com/tokio-rs/tokio) | MIT | Linux agent |
+| toml_datetime | 1.1.3+spec-1.1.0 | toml-rs individual contributors (https://github.com/toml-rs/toml) | MIT OR Apache-2.0 | Linux agent |
+| toml_edit | 0.25.21+spec-1.1.0 | toml-rs individual contributors (https://github.com/toml-rs/toml) | MIT OR Apache-2.0 | Linux agent |
+| toml_parser | 1.1.7+spec-1.1.0 | toml-rs individual contributors (https://github.com/toml-rs/toml) | MIT OR Apache-2.0 | Linux agent |
+| tracing | 0.1.45 | Eliza Weisman; Tokio Contributors (https://github.com/tokio-rs/tracing) | MIT | Linux agent, Windows agent |
+| tracing-attributes | 0.1.32 | Tokio Contributors; Eliza Weisman; David Barsky (https://github.com/tokio-rs/tracing) | MIT | Linux agent |
+| tracing-core | 0.1.37 | Tokio Contributors (https://github.com/tokio-rs/tracing) | MIT | Linux agent, Windows agent |
+| tray-icon | 0.28.0 | Tauri Programme within The Commons Conservancy (https://github.com/tauri-apps/tray-icon) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| ttf-parser | 0.25.1 | Caleb Maclennan; Laurenz Stampfl; Yevhenii Reizner; خالد حسني (Khaled Hosny) (https://github.com/harfbuzz/ttf-parser) | MIT OR Apache-2.0 | Linux agent |
+| typenum | 1.20.1 | Paho Lurie-Gregg (https://github.com/paholg/typenum) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| unicode-ident | 1.0.27 | David Tolnay (https://github.com/dtolnay/unicode-ident) | (MIT OR Apache-2.0) AND Unicode-3.0 | Linux agent, Windows agent |
+| unicode-segmentation | 1.14.0 | kwantam; Manish Goregaokar (https://github.com/unicode-rs/unicode-segmentation) | MIT OR Apache-2.0 | Windows agent |
+| untrusted | 0.9.0 | Brian Smith (https://github.com/briansmith/untrusted) | ISC | Linux agent, Windows agent |
+| uuid | 1.29.3 | The Rust Project Developers; Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon (https://github.com/uuid-rs/uuid) | Apache-2.0 OR MIT | Linux agent |
+| wayland-backend | 0.3.17 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| wayland-client | 0.31.15 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| wayland-csd-frame | 0.3.0 | Kirill Chibisov (https://github.com/rust-windowing/wayland-csd-frame) | MIT | Linux agent |
+| wayland-cursor | 0.31.14 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| wayland-protocols | 0.32.13 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| wayland-protocols-plasma | 0.3.12 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| wayland-protocols-wlr | 0.3.12 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| wayland-scanner | 0.31.11 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| wayland-sys | 0.31.11 | Elinor Berger (https://github.com/smithay/wayland-rs) | MIT | Linux agent |
+| windows_x86_64_msvc | 0.52.6 | Microsoft (https://github.com/microsoft/windows-rs) | MIT OR Apache-2.0 | Windows agent |
+| windows-link | 0.2.1 | Microsoft (https://github.com/microsoft/windows-rs) | MIT OR Apache-2.0 | Windows agent |
+| windows-sys | 0.52.0 | Microsoft (https://github.com/microsoft/windows-rs) | MIT OR Apache-2.0 | Windows agent |
+| windows-sys | 0.61.2 | Microsoft (https://github.com/microsoft/windows-rs) | MIT OR Apache-2.0 | Windows agent |
+| windows-targets | 0.52.6 | Microsoft (https://github.com/microsoft/windows-rs) | MIT OR Apache-2.0 | Windows agent |
+| winit | 0.30.13 | The winit contributors; Pierre Krieger (https://github.com/rust-windowing/winit) | Apache-2.0 | Linux agent, Windows agent |
+| winnow | 1.0.5 | winnow contributors (https://github.com/winnow-rs/winnow) | MIT | Linux agent |
+| wyz | 0.5.1 | myrrlyn (https://github.com/myrrlyn/wyz) | MIT | Linux agent |
+| x11-dl | 2.21.0 | daggerbot; Erle Pereira; AltF02 (https://github.com/AltF02/x11-rs.git) | MIT | Linux agent |
+| x11rb | 0.13.2 | Uli Schlachter; Eduardo Sánchez Muñoz; notgull (https://github.com/psychon/x11rb) | MIT OR Apache-2.0 | Linux agent |
+| x11rb | 0.14.0 | Uli Schlachter; Eduardo Sánchez Muñoz; notgull (https://github.com/psychon/x11rb) | MIT OR Apache-2.0 | Linux agent |
+| x11rb-protocol | 0.13.2 | Uli Schlachter; Eduardo Sánchez Muñoz; notgull (https://github.com/psychon/x11rb) | MIT OR Apache-2.0 | Linux agent |
+| x11rb-protocol | 0.14.0 | Uli Schlachter; Eduardo Sánchez Muñoz; notgull (https://github.com/psychon/x11rb) | MIT OR Apache-2.0 | Linux agent |
+| xcursor | 0.3.12 | Samuele Esposito (https://github.com/esposm03/xcursor-rs) | MIT | Linux agent |
+| xkbcommon | 0.8.0 | Remi THEBAULT (https://github.com/rust-x-bindings/xkbcommon-rs) | MIT | Linux agent |
+| xkbcommon-dl | 0.4.2 | Francesca Frangipane (https://github.com/rust-windowing/xkbcommon-dl) | MIT | Linux agent |
+| xkeysym | 0.2.1 | John Nunley (https://github.com/notgull/xkeysym) | MIT OR Apache-2.0 OR Zlib | Linux agent |
+| yasna | 0.5.2 | Masaki Hara (https://github.com/qnighy/yasna.rs) | MIT OR Apache-2.0 | Linux agent, Windows agent |
+| zbus | 5.19.0 | Zeeshan Ali Khan (https://github.com/z-galaxy/zbus/) | MIT | Linux agent |
+| zbus_macros | 5.19.0 | Marc-André Lureau; Zeeshan Ali Khan (https://github.com/z-galaxy/zbus/) | MIT | Linux agent |
+| zbus_names | 4.3.5 | Zeeshan Ali Khan (https://github.com/z-galaxy/zbus/) | MIT | Linux agent |
+| zcheapstr | 1.4.0 | Zeeshan Ali Khan (https://github.com/z-galaxy/zcheapstr/) | MIT | Linux agent |
+| zerocopy | 0.8.66 | The Fuchsia Authors (https://github.com/google/zerocopy) | BSD-2-Clause OR Apache-2.0 OR MIT | Linux agent, Windows agent |
+| zeroize | 1.9.2 | The RustCrypto Project Developers (https://github.com/RustCrypto/utils) | Apache-2.0 OR MIT | Linux agent, Windows agent |
+| zmij | 1.0.23 | David Tolnay (https://github.com/dtolnay/zmij) | MIT | Linux agent, Windows agent |
+| zvariant | 5.15.1 | Zeeshan Ali Khan (https://github.com/z-galaxy/zbus/) | MIT | Linux agent |
+| zvariant_derive | 5.15.1 | Zeeshan Ali Khan (https://github.com/z-galaxy/zbus/) | MIT | Linux agent |
+| zvariant_utils | 4.2.0 | Zeeshan Ali Khan; turbocooler (https://github.com/z-galaxy/zbus/) | MIT | Linux agent |
 
 ### 3.1 Notes on specific crates
 
@@ -1608,7 +1613,7 @@ Apache License 2.0: see the full text in section 1.1 above (identical text).
 #### BSD 2-Clause License (example text as shipped by arrayref; zerocopy ships the same terms)
 
 ```
-Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+Copyright (c) 2015 David Roundy
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -1686,7 +1691,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
 OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
-#### Zlib License (as shipped by zlib-rs)
+#### Zlib License (as shipped by the Zlib-licensed crates in the table above)
 
 ```
 (C) 2024 Trifecta Tech Foundation 
@@ -1740,7 +1745,7 @@ For more information, please refer to <http://unlicense.org/>
 #### 0BSD License (as shipped by adler2)
 
 ```
-Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
+Copyright (C) Jonas Schievink
 
 Permission to use, copy, modify, and/or distribute this software for
 any purpose with or without fee is hereby granted.
@@ -2025,5 +2030,5 @@ Generated for Kemon issue #49 (1.0 release A7). Inventory sources:
 gradle/libs.versions.toml + app/build.gradle.kts, gradlew :app:dependencies
 --configuration releaseRuntimeClasspath, published POM licenses blocks (Maven
 Central / Google Maven) including parent POMs, `app/src/main/assets/fonts/OFL-*.txt`,
-and `cargo metadata --locked` over `agent/Cargo.lock`. Re-verify when dependencies
+and `cargo tree --locked --edges normal` over `agent/Cargo.lock`. Re-verify when dependencies
 or versions change.
