@@ -6,22 +6,21 @@ import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Issue #26 acceptance 5: the link target and the QR payload both follow the
- * one named [AgentDownload.RELEASES_URL] constant, and the constant's value
- * stays a clearly marked placeholder until the release ticket sets it.
+ * Issue #26 acceptance 5 (value set by issue #40): the link target and the
+ * QR payload both follow the one named [AgentDownload.RELEASES_URL]
+ * constant, whose value is exactly the published GitHub Releases URL — any
+ * future edit to the baked-in URL fails this test deliberately.
  */
 class AgentDownloadQrTest {
 
     @Test
-    fun `the placeholder is clearly marked for the release ticket`() {
-        assertTrue(
-            "AgentDownload.RELEASES_URL must stay a TODO(release) placeholder " +
-                "until the release ticket sets the final URL",
-            AgentDownload.RELEASES_URL.startsWith("TODO(release)"),
+    fun `RELEASES_URL is exactly the GitHub releases URL`() {
+        assertEquals(
+            "https://github.com/englr18/Kemon/releases/latest",
+            AgentDownload.RELEASES_URL,
         )
     }
 
