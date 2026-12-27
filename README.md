@@ -12,8 +12,8 @@ telemetry are not.
 - `agent/` — desktop agent: one Rust binary for Windows and Linux. It advertises itself over
   mDNS, runs a TLS 1.3 control server for Pairing, and has a tray icon for the pairing actions.
 
-The product spec is [SPEC.md](./SPEC.md); the cross-platform pairing wire format and
-Verification Value algorithm are in [docs/protocol/pairing.md](./docs/protocol/pairing.md).
+The cross-platform pairing wire format and Verification Value algorithm are in
+[docs/protocol/pairing.md](./docs/protocol/pairing.md).
 Third-party license notices for the shipped binaries are in
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 Discovery is issue #2; manual connection is issue #3; Pairing is issue #4; the scaffold is issue #15.
@@ -241,8 +241,7 @@ Running the binary adds a tray icon. The first line is the connection status
 Attempt is open, `#2EAD4B` while a Phone is connected, `#6E706D` while
 paused, `#D03238` when input is unavailable — the state is always also in
 the text); hovering shows the PC name and port. The agent is a user-level
-background app per
-[ADR-0002](./docs/adr/0002-user-level-tray-agent-with-documented-uac-limitation.md), so it
+background app, so it
 cannot inject input into elevated windows or UAC prompts — that limitation is
 deliberate and documented, not a bug.
 
@@ -266,9 +265,7 @@ The Linux tray uses the StatusNotifierItem (D-Bus) backend, so it works on both 
 without GTK development packages at build time. KDE shows the icon natively; GNOME needs the
 "AppIndicator and KStatusNotifierItem Support" shell extension for the icon to be visible.
 
-### Linux input injection (FR-12, SPEC section 7)
-
-Per [ADR-0003](./docs/adr/0003-linux-input-injection-xtest-on-x11-portal-eis-on-wayland.md):
+### Linux input injection (FR-12)
 
 - **X11** — XTest is the primary path. Unicode text is typed through the X
   keyboard mapping: existing keysyms are used directly, and characters with

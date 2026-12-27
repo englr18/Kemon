@@ -2,13 +2,12 @@
 
 This document is the normative, cross-platform definition of the Pairing wire
 protocol and the Verification Value. Both the Android Phone and the Rust agent
-implement it exactly; `SPEC.md` section 6 and ADR-0001 remain authoritative for
-the product and security rationale. Do not change a constant or a byte order
+implement it exactly. Do not change a constant or a byte order
 here without bumping the version and re-pairing every Paired Device.
 
 ## Vocabulary
 
-Use the terms in `GLOSSARY.md`: Phone, PC, Device Identity, Paired Device,
+Use these terms: Phone, PC, Device Identity, Paired Device,
 Pairing, Pairing Attempt, Verification Value, Session, Revocation, Display Name.
 A "certificate fingerprint" is the 32-byte SHA-256 of the self-signed X.509
 certificate's DER encoding, represented as 64 lowercase hex characters.
@@ -166,8 +165,8 @@ Ordering:
    - Match: the PC replies `resume_result{accepted:true, epoch}` — the
      epoch identifies this Session's movement datagrams, see the Movement
      channel section — and opens the Session. Opening a Session
-     **preempts** the running Session, if any
-     (ADR-0004): the old Session ends, its held keys and mouse buttons are
+     **preempts** the running Session, if any:
+     the old Session ends, its held keys and mouse buttons are
      released, and its connection's subsequent `input` is rejected with
      `error{reason:"no-session"}` and its `heartbeat` with
      `error{reason:"preempted"}` (step 5).
@@ -212,7 +211,7 @@ PC is active on the same subnet:
 ## Paired-device management (FR-11)
 
 A Paired Device can be listed, renamed and revoked from **both** sides.
-It is part of the exact 1.0 settings subset (SPEC section 11), alongside
+It is part of the exact 1.0 settings subset, alongside
 scroll-direction inversion (FR-05).
 
 - **List.** The PC lists every Paired Device bound to a Device Identity —
@@ -245,8 +244,8 @@ scroll-direction inversion (FR-05).
   removal), so revoking an unreachable PC still leaves no entry to
   reconnect to.
 - Revocation is not a ban: the same Phone may pair again later with a
-  fresh Pairing Attempt and code (SPEC section 6.7). There is no
-  silent name-based replacement in either direction (SPEC section 6.8).
+  fresh Pairing Attempt and code. There is no
+  silent name-based replacement in either direction.
 
 ## QR payload
 
@@ -299,7 +298,7 @@ datagram = nonce[12] || AES-256-GCM(movementKey, nonce, plaintext)[len(plaintext
 ### Acceptance and discard rules
 
 The Phone only sends movement while its Session lives, and only one Session
-runs per PC (ADR-0004), so the receiver keeps a single acceptance window:
+runs per PC, so the receiver keeps a single acceptance window:
 
 1. Decrypt with every Paired Device's `movementKey`; the key that succeeds
    identifies the sending Paired Device (this is also the unpaired gate:
@@ -339,8 +338,8 @@ newline-free JSON:
 ```
 
 `button` is `"left"` or `"right"`. A press is held inside the Session and
-released on Session end, preemption or revocation, exactly like held keys
-(SPEC section 8); a new Session starts with no held buttons.
+released on Session end, preemption or revocation, exactly like held keys;
+a new Session starts with no held buttons.
 
 ### Text (FR-07)
 
@@ -353,13 +352,13 @@ Committed keyboard text travels on the **reliable control channel** as
 
 - `text` — the inserted text as Unicode characters (letters, numbers,
   symbols, accented characters, emoji), never as host keycodes, so the PC
-  keyboard layout does not change the result (SPEC section 5). On Windows
+  keyboard layout does not change the result. On Windows
   the agent injects each UTF-16 code unit with `KEYEVENTF_UNICODE`; an
   emoji's surrogate pair is two units in order. On Linux X11 the same text
   is typed through the X keyboard mapping (Unicode keysyms, with spare
   keycodes temporarily bound for unmapped characters); on Linux Wayland it
   goes through the portal EIS (`ei_text.utf8` where offered, otherwise the
-  compositor keymap) — see SPEC section 7 / ADR-0003.
+  compositor keymap).
 - `deleteBefore` — grapheme clusters deleted on the PC first (Backspace
   presses), replaying a local deletion such as a backspace or an IME
   autocorrect replacement before the insertion. Required on the wire.
@@ -376,8 +375,8 @@ Committed keyboard text travels on the **reliable control channel** as
   may leave part of a cluster behind — inherent to Backspace replay.
 
 Text is accepted only inside the open Session of a Paired Device — the
-same gate as clicks — and is never logged or stored on either device
-(SPEC section 12); agent log lines redact it. The Phone-side mirror of
+same gate as clicks — and is never logged or stored on either device;
+agent log lines redact it. The Phone-side mirror of
 sent text is transient in-memory UI state (bounded, never persisted).
 The agent bounds a single edit (`deleteBefore` ≤ 100000, `text` ≤ 1 MiB)
 and rejects anything larger, or a missing `deleteBefore`, as `bad-input`.
@@ -387,7 +386,7 @@ and rejects anything larger, or a missing `deleteBefore`, as `bad-input`.
 Special keys travel on the **reliable control channel** as `input`
 messages whose payload is newline-free JSON, sent as logical key codes —
 never as characters — so the PC keyboard layout does not change the
-result (SPEC section 5):
+result:
 
 ```json
 {"kind": "key", "key": "escape", "down": true}
@@ -400,7 +399,7 @@ result (SPEC section 5):
 - `down` — press (`true`) or release (`false`). A press is held inside
   the Session until its release, exactly like a mouse button: the agent
   releases held keys on Session end, preemption or revocation, and a new
-  Session starts with no held keys (SPEC section 8).
+  Session starts with no held keys.
 
 On Windows the agent injects the key's virtual-key code with
 `SendInput`, flagging the navigation cluster and arrows as extended
@@ -446,7 +445,7 @@ text):
   release, exactly like a button or key: the agent releases held modifiers
   on Session end — drop, preemption, heartbeat timeout or revocation —
   and a new Session starts with none, never restoring held state across a
-  reconnect (SPEC section 8).
+  reconnect.
 
 **Combinations are emergent, not encoded.** The Phone presses the modifier
 first, so the PC key state already holds it when the partner key arrives:
@@ -457,8 +456,8 @@ why a letter must arrive as a real key press and never as FR-07 Unicode
 text: injected Unicode text types *beside* the held modifier instead of
 triggering the shortcut with it.
 
-On the Phone, the modifier buttons sit in the keyboard's bottom row (SPEC
-section 11): touch-down presses, lift releases, and a quick **double-tap
+On the Phone, the modifier buttons sit in the keyboard's bottom row:
+touch-down presses, lift releases, and a quick **double-tap
 latches** a modifier — it stays down without a finger on it and the button
 shows the active tint; tapping a latched button unlatches. While any
 modifier is held or latched, one committed ASCII letter is sent as a letter

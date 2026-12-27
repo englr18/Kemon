@@ -19,3 +19,12 @@ spike/*/target/
 # OS
 .DS_Store
 Thumbs.db
+
+# Private development material (local only, never uploaded)
+.scratch/
+/.obsidian/
+/AGENTS.md
+/CLAUDE.md
+/GLOSSARY.md
+docs/agents/
+docs/adr/
