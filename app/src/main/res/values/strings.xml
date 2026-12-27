@@ -23,6 +23,8 @@
     <string name="discovery_error">Discovery error: %1$s</string>
     <string name="status_online">Online</string>
     <string name="status_offline">Offline</string>
+    <!-- Display-name ticket: a Paired row's last-connected subtitle. -->
+    <string name="devices_last_connected">Last connected %1$s</string>
 
     <!-- FR-03 Pairing -->
     <string name="pair_device">Pair device</string>

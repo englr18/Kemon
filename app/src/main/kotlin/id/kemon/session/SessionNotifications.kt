@@ -29,14 +29,16 @@ internal object SessionNotifications {
         )
     }
 
-    fun build(context: Context, status: SessionStatus, connectedHost: String?): Notification {
+    fun build(context: Context, status: SessionStatus, connectedPcName: String?): Notification {
         val text = when (status) {
             SessionStatus.Disconnected ->
                 context.getString(R.string.session_status_disconnected)
             SessionStatus.Reconnecting ->
                 context.getString(R.string.session_notification_reconnecting)
             SessionStatus.Connected ->
-                context.getString(R.string.session_notification_connected, connectedHost ?: "")
+                // Display-name ticket: the notification headlines the PC's
+                // Display Name, never its address.
+                context.getString(R.string.session_notification_connected, connectedPcName ?: "")
         }
         val open = PendingIntent.getActivity(
             context,
@@ -61,8 +63,8 @@ internal object SessionNotifications {
             .build()
     }
 
-    fun update(context: Context, status: SessionStatus, connectedHost: String?) {
+    fun update(context: Context, status: SessionStatus, connectedPcName: String?) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(SessionService.NOTIFICATION_ID, build(context, status, connectedHost))
+        manager.notify(SessionService.NOTIFICATION_ID, build(context, status, connectedPcName))
     }
 }

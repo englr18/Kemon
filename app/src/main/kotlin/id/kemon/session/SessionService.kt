@@ -11,6 +11,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import id.kemon.discovery.DiscoveredPc
 import id.kemon.discovery.NsdDeviceDiscovery
+import id.kemon.discovery.PcDisplay
 import id.kemon.input.InputTransport
 import id.kemon.input.MOVEMENT_PORT_OFFSET
 import id.kemon.input.SessionInputTransport
@@ -110,7 +111,7 @@ class SessionService : Service() {
                     SessionNotifications.build(
                         this,
                         SessionStatus.Disconnected,
-                        connectedHost = null,
+                        connectedPcName = null,
                     ),
                 )
                 setStatus(SessionStatus.Disconnected)
@@ -121,7 +122,7 @@ class SessionService : Service() {
         }
 
         startForegroundWith(
-            SessionNotifications.build(this, SessionStatus.Reconnecting, connectedHost = null),
+            SessionNotifications.build(this, SessionStatus.Reconnecting, connectedPcName = null),
         )
         // SPEC section 8: one live Session at a time, so exactly one loop —
         // a rotated/recreated Activity re-delivering the start intent must
@@ -132,7 +133,11 @@ class SessionService : Service() {
                 ?: CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scope = it }
             active.launch {
                 status.collect { status ->
-                    SessionNotifications.update(this@SessionService, status, connectedHost.value)
+                    SessionNotifications.update(
+                        this@SessionService,
+                        status,
+                        PcDisplay.pairedTitle(_connectedDevice.value),
+                    )
                 }
             }
             active.launch { runLoop() }
@@ -190,11 +195,12 @@ class SessionService : Service() {
                                 lastUsedAtMs = System.currentTimeMillis(),
                             ),
                         )
-                        _status.value = SessionStatus.Connected
-                        _connectedHost.value = result.sessionHost
                         // FR-11: publish which Paired Device owns the live
                         // Session, so Settings can revoke it (and only it).
+                        // Before the Connected status, so collectors never
+                        // observe Connected with no device to name.
                         _connectedDevice.value = device
+                        _status.value = SessionStatus.Connected
 
                         // FR-05: publish the live Session's input transport —
                         // movement datagrams batched per frame on the
@@ -321,7 +327,6 @@ class SessionService : Service() {
     private fun setStatus(next: SessionStatus) {
         _status.value = next
         if (next != SessionStatus.Connected) {
-            _connectedHost.value = null
             _connectedDevice.value = null
         }
     }
@@ -426,7 +431,6 @@ class SessionService : Service() {
         private val _status = MutableStateFlow(SessionStatus.Disconnected)
         private val _disconnectedReason = MutableStateFlow<DisconnectedReason?>(null)
         private val _revokedPairingRoute = MutableStateFlow<RevokedPairingRoute?>(null)
-        private val _connectedHost = MutableStateFlow<String?>(null)
         private val _input = MutableStateFlow<InputTransport?>(null)
 
         /** FR-11: the Paired Device owning the live Session, when connected. */
@@ -448,9 +452,6 @@ class SessionService : Service() {
          * Cleared when consumed; never keeps a Paired entry.
          */
         val revokedPairingRoute: StateFlow<RevokedPairingRoute?> = _revokedPairingRoute.asStateFlow()
-
-        /** The host the current Session runs against, when connected. */
-        val connectedHost: StateFlow<String?> = _connectedHost.asStateFlow()
 
         /**
          * FR-05: the live Session's input transport, published while the
