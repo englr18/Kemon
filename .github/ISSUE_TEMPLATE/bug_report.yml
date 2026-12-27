@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in Kemon does not work as expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not paste pairing codes,
+        private keys, or other secrets into this form.
+  - type: input
+    id: phone-version
+    attributes:
+      label: Kemon version on the phone
+      description: Shown in the app, for example 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version on the computer
+      description: The version in the downloaded file name, for example 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: computer-os
+    attributes:
+      label: Computer operating system
+      options:
+        - Windows 10
+        - Windows 11
+        - Linux (GNOME, Wayland)
+        - Linux (KDE Plasma, Wayland)
+        - Linux (X11)
+        - Other Linux
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: e.g. Pixel 8, Android 15
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, step by step, starting from opening the app
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected to happen
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What actually happened
+      description: Include the exact wording of any error message or status you saw
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots are welcome. Remove anything private first.
+    validations:
+      required: false
