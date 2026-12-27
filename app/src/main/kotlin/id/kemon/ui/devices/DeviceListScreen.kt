@@ -524,7 +524,7 @@ private fun PairedDeviceRow(
                         val lastConnected = entry.lastUsedAtMs ?: entry.pairedDevice?.lastUsedAtMs
                         Text(
                             text = lastConnected?.let {
-                                stringResource(R.string.devices_last_connected, formatLastConnected(it))
+                                stringResource(R.string.devices_last_connected, formatLastConnectedShort(it))
                             } ?: stringResource(R.string.pc_details_never_connected),
                             style = type.monoSmall,
                             color = colors.onSurfaceVariant,
