@@ -160,6 +160,10 @@ class SessionService : Service() {
                 return
             }
             setStatus(SessionStatus.Reconnecting)
+            // Publish the target at pick time so the headers/card can name
+            // the PC throughout Reconnecting, not only once Connected;
+            // cleared when the Session ends Disconnected (setStatus below).
+            _connectedDevice.value = device
 
             val open: suspend (String, Int, Long) -> OpenOutcome = { host, port, budgetMs ->
                 withContext(Dispatchers.IO) {
@@ -265,7 +269,10 @@ class SessionService : Service() {
                             ticker.cancel()
                             transport?.close()
                             _input.value = null
-                            _connectedDevice.value = null
+                            // _connectedDevice stays published: the loop
+                            // re-publishes its pick next iteration (or the
+                            // Disconnected paths below clear it), so the
+                            // PC's name does not flicker between Sessions.
                             result.session.close()
                         }
                         val decision = SessionEndPlanner.plan(endOutcome)
@@ -326,7 +333,7 @@ class SessionService : Service() {
 
     private fun setStatus(next: SessionStatus) {
         _status.value = next
-        if (next != SessionStatus.Connected) {
+        if (next == SessionStatus.Disconnected) {
             _connectedDevice.value = null
         }
     }
@@ -460,9 +467,33 @@ class SessionService : Service() {
          */
         val input: StateFlow<InputTransport?> = _input.asStateFlow()
 
-        /** FR-11: the Paired Device of the live Session, for Settings revoke. */
+        /**
+         * FR-11: the Paired Device owning the live Session, for Settings
+         * revoke — published when the loop picks its target (so it is also
+         * set while Reconnecting, naming the PC on screen), cleared when
+         * the Session ends Disconnected.
+         */
         val connectedDevice: StateFlow<id.kemon.pairing.PairedDevice?> =
             _connectedDevice.asStateFlow()
+
+        /**
+         * Re-read the published Paired Device from the store by id and
+         * re-publish it (and refresh the notification), so a rename made
+         * in A9 is reflected on every surface naming the connected PC
+         * without waiting for the next reconnect. No-op when nothing is
+         * published or the entry has left the store.
+         */
+        fun refreshConnectedDevice(context: Context) {
+            val current = _connectedDevice.value ?: return
+            val fresh = SharedPreferencesPairedDeviceStore(context)
+                .findByDeviceId(current.deviceId) ?: return
+            _connectedDevice.value = fresh
+            SessionNotifications.update(
+                context,
+                _status.value,
+                PcDisplay.pairedTitle(fresh),
+            )
+        }
 
         /**
          * FR-11: after a Paired Device is removed locally (A9), its Session

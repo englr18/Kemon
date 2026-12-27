@@ -45,8 +45,6 @@ import id.kemon.ui.theme.KemonTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.DateFormat
-import java.util.Date
 
 /**
  * A9 PC details (UX-SPEC A9, issue #19): editable Display Name, address,
@@ -187,6 +185,9 @@ fun PcDetailsScreen(
                         onClick = {
                             if (manager.rename(device.deviceId, draft) != null) {
                                 storeTick++
+                                // Every surface naming the connected PC
+                                // re-reads the published entry on rename.
+                                SessionService.refreshConnectedDevice(context)
                             }
                         },
                         variant = KemonButtonVariant.Secondary,
@@ -267,10 +268,5 @@ fun PcDetailsScreen(
         )
     }
 }
-
-/** Locale-aware date/time for the A9 last-connected line. */
-private fun formatLastConnected(lastConnectedMs: Long): String =
-    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-        .format(Date(lastConnectedMs))
 
 private const val REMOVE_TIMEOUT_MS = 3_000

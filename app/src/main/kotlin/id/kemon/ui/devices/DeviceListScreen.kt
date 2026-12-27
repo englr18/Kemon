@@ -72,8 +72,6 @@ import id.kemon.ui.components.KemonPresenceDot
 import id.kemon.ui.components.KemonStatusBadge
 import id.kemon.ui.theme.KemonDimens
 import id.kemon.ui.theme.KemonTheme
-import java.text.DateFormat
-import java.util.Date
 
 /**
  * FR-01 device list with the Sage & Lime theme applied. Discovery is owned by
@@ -245,15 +243,6 @@ private fun SessionStatusCard(
     val revokedRoute by SessionService.revokedPairingRoute.collectAsState()
     val connectedDevice by SessionService.connectedDevice.collectAsState()
     val context = LocalContext.current
-    val pairedStore = remember { SharedPreferencesPairedDeviceStore(context) }
-    // Display-name ticket: resolve the live Paired Device against the store
-    // by id so an A9 rename is reflected here too (this card's composition
-    // is disposed while A9 covers Devices, so the re-read happens on return).
-    val displayDevice = remember(connectedDevice) {
-        connectedDevice?.let { device ->
-            pairedStore.findByDeviceId(device.deviceId) ?: device
-        }
-    }
     // Issue #24 AC4: a cold relaunched preempted Phone never starts the
     // service, so Devices reads the persisted reason at composition — the
     // in-memory flow above is null on that path.
@@ -266,7 +255,7 @@ private fun SessionStatusCard(
     }
     val disconnectedReason = liveReason ?: persisted
     val hasPaired = remember(status) {
-        pairedStore.all().isNotEmpty()
+        SharedPreferencesPairedDeviceStore(context).all().isNotEmpty()
     }
     // No Paired Device: the Disconnected entry condition with nothing to
     // connect (UX-SPEC section 2) — the card hides. While suppressed (explicit
@@ -293,9 +282,8 @@ private fun SessionStatusCard(
     // now share one clean top row in every state; the Connect action drops
     // full-width below them with a gap, so nothing can squeeze or overlap
     // in Connected, Reconnecting, or Disconnected.
-    // Display-name ticket: while Connected the title is the connected PC's
-    // Display Name (the badge beside it carries the state, as today) and no
-    // address appears; in the other states the title stays the state label.
+    // The title is the connected PC's Display Name (the badge beside it
+    // carries the state, as today) and no address appears.
     KemonCard(variant = KemonCardVariant.Elevated) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -314,11 +302,10 @@ private fun SessionStatusCard(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (status == SessionStatus.Connected) {
-                        PcDisplay.pairedTitle(displayDevice) ?: label
-                    } else {
-                        label
-                    },
+                    // The connected/target PC's Display Name whenever the
+                    // service publishes one (Connected or Reconnecting);
+                    // the state label otherwise (Disconnected clears it).
+                    text = PcDisplay.pairedTitle(connectedDevice) ?: label,
                     style = type.titleMedium,
                     color = colors.onSurface,
                     maxLines = 1,
@@ -519,27 +506,34 @@ private fun PairedDeviceRow(
                 ) {
                     KemonPresenceDot(status = status, contentDescription = statusLabel)
                     Text(
-                        text = entry.pc.name,
+                        // Display Name when usable; the state model already
+                        // fell back to the advertised name there, and the
+                        // stored address remains only when no name is known.
+                        text = PcDisplay.pairedTitle(entry.pairedDevice) ?: entry.pc.name,
                         style = type.titleMedium,
                         color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                // Display-name ticket: a Paired row's subtitle is its
-                // last-connected information, never the address/port (the
-                // address stays on the A9 detail screen).
-                if (PcDisplay.rowSubtitle(entry) == DeviceRowSubtitle.LastConnected) {
-                    val lastConnected = entry.lastUsedAtMs ?: entry.pairedDevice?.lastUsedAtMs
-                    Text(
-                        text = lastConnected?.let {
-                            stringResource(R.string.devices_last_connected, formatLastConnected(it))
-                        } ?: stringResource(R.string.pc_details_never_connected),
-                        style = type.monoSmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                // A Paired row's subtitle is its last-connected
+                // information, never the address/port (the address stays
+                // on the A9 detail screen).
+                when (PcDisplay.rowSubtitle(entry)) {
+                    DeviceRowSubtitle.LastConnected -> {
+                        val lastConnected = entry.lastUsedAtMs ?: entry.pairedDevice?.lastUsedAtMs
+                        Text(
+                            text = lastConnected?.let {
+                                stringResource(R.string.devices_last_connected, formatLastConnected(it))
+                            } ?: stringResource(R.string.pc_details_never_connected),
+                            style = type.monoSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    DeviceRowSubtitle.Address,
+                    DeviceRowSubtitle.None -> Unit
                 }
             }
             Spacer(Modifier.width(KemonDimens.GutterSm))
@@ -622,17 +616,19 @@ private fun DiscoveredDeviceRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                // Display-name ticket: a Discovered PC that reports its name
-                // shows no address subtitle; the address remains only where
-                // no name is known yet (a manually typed PC).
-                if (PcDisplay.rowSubtitle(entry) == DeviceRowSubtitle.Address) {
-                    Text(
+                // A Discovered PC that reports its name shows no address
+                // subtitle; the address remains only where no name is
+                // known yet (a manually typed PC).
+                when (PcDisplay.rowSubtitle(entry)) {
+                    DeviceRowSubtitle.Address -> Text(
                         text = "${entry.pc.host}:${entry.pc.port} · v${entry.pc.protocolVersion}",
                         style = type.monoSmall,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    DeviceRowSubtitle.LastConnected,
+                    DeviceRowSubtitle.None -> Unit
                 }
             }
         }
@@ -741,11 +737,6 @@ private fun EmptyState(
         }
     }
 }
-
-/** Locale-aware date/time for a Paired row's last-connected subtitle (same format as A9). */
-private fun formatLastConnected(lastConnectedMs: Long): String =
-    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-        .format(Date(lastConnectedMs))
 
 /** True when the Phone is on Wi-Fi (the transport mDNS discovery needs). */
 private fun isWifiConnected(context: android.content.Context): Boolean {

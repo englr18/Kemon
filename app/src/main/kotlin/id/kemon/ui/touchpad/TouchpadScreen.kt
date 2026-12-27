@@ -58,7 +58,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -87,7 +86,6 @@ import id.kemon.input.ScrollStripGestures
 import id.kemon.input.SpecialKey
 import id.kemon.input.TextEdits
 import id.kemon.input.TouchpadGestures
-import id.kemon.pairing.SharedPreferencesPairedDeviceStore
 import id.kemon.session.DisconnectedReason
 import id.kemon.session.HeaderOverflow
 import id.kemon.session.HeaderOverflowAction
@@ -136,19 +134,11 @@ fun TouchpadScreen(
     val revokedRoute by SessionService.revokedPairingRoute.collectAsState()
     val connectedDevice by SessionService.connectedDevice.collectAsState()
     val transport by SessionService.input.collectAsState()
-    // Display-name ticket: the header headlines the PC's Display Name, not
-    // its address. The service publishes the Paired Device it picked when
-    // the reconnect loop started; re-reading the store by its id keeps a
-    // rename made in A9 (reached via Devices, which disposes this screen)
-    // reflected here, as it is after a reconnect picks the entry afresh.
-    val context = LocalContext.current
-    val pairedStore = remember { SharedPreferencesPairedDeviceStore(context) }
-    val displayDevice = remember(connectedDevice) {
-        connectedDevice?.let { device ->
-            pairedStore.findByDeviceId(device.deviceId) ?: device
-        }
-    }
-    val pcTitle = PcDisplay.pairedTitle(displayDevice)
+    // The header headlines the PC's Display Name, not its address. The
+    // service publishes the Paired Device it targets (re-picked from the
+    // store each reconnect round and refreshed on an A9 rename), so the
+    // name here tracks renames and reconnects alike.
+    val pcTitle = PcDisplay.pairedTitle(connectedDevice)
     // The hidden IME editor's mirror (FR-07): hoisted here, above the
     // Keyboard/Touchpad mode switch below, keyed on the transport — a mode
     // switch unmounts KeyboardArea, so a mirror held inside it alone was

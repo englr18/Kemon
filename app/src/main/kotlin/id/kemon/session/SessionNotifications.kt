@@ -36,8 +36,8 @@ internal object SessionNotifications {
             SessionStatus.Reconnecting ->
                 context.getString(R.string.session_notification_reconnecting)
             SessionStatus.Connected ->
-                // Display-name ticket: the notification headlines the PC's
-                // Display Name, never its address.
+                // The notification headlines the PC's Display Name,
+                // never its address.
                 context.getString(R.string.session_notification_connected, connectedPcName ?: "")
         }
         val open = PendingIntent.getActivity(

@@ -45,8 +45,15 @@ data class DeviceListState(
         val paired = previous?.pairedDevice
         val entry = DeviceListEntry(
             // The Paired row shows the Phone-side Display Name (per-side
-            // cosmetic label, UX-SPEC A2/Q18), not the advertised name.
-            pc = if (paired != null) pc.copy(name = paired.displayName) else pc,
+            // cosmetic label, UX-SPEC A2/Q18), not the advertised name —
+            // unless the stored Display Name carries no usable name (the
+            // address it was paired at), where the advertised name titles
+            // the row instead. Stored identity is untouched either way.
+            pc = if (paired != null) {
+                pc.copy(name = PcDisplay.pairedTitle(paired) ?: pc.name)
+            } else {
+                pc
+            },
             isOnline = true,
             lastUsedAtMs = paired?.lastUsedAtMs ?: previous?.lastUsedAtMs,
             pairedDevice = paired,
@@ -152,7 +159,11 @@ data class DeviceListState(
             }
             if (existing != null) {
                 updated[existing.pc.instanceId] = existing.copy(
-                    pc = existing.pc.copy(name = device.displayName),
+                    // Same display choice as upsert: Display Name when
+                    // usable, otherwise the row's existing (advertised) name.
+                    pc = existing.pc.copy(
+                        name = PcDisplay.pairedTitle(device) ?: existing.pc.name,
+                    ),
                     pairedDevice = device,
                     lastUsedAtMs = device.lastUsedAtMs ?: existing.lastUsedAtMs,
                 )
