@@ -170,7 +170,7 @@ rm ~/.local/bin/kemon-agent ~/.local/bin/kemon-launch \
 ### First pairing
 
 Install both sides, put the Phone and the PC on the same Wi-Fi, and follow
-the in-app onboarding to pair them.
+the pairing flow in the app to pair them.
 
 ## Verify your download
 
@@ -285,6 +285,7 @@ cargo build --release             # or `cargo run` for a debug build
 
 The single binary is `agent/target/release/kemon-agent.exe` on Windows and
 `agent/target/release/kemon-agent` on Linux. `Cargo.lock` is checked in for reproducibility.
+Unit tests run with `cargo test` in `agent/`.
 
 The agent advertises itself on the local network, runs a TLS control
 server for pairing, and has a tray icon for the pairing actions. For
